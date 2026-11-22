@@ -34,4 +34,9 @@ Where the plan says to introduce a problem on purpose (N+1, stampede, connection
 Watch context size. At a clean boundary (right after a commit) or when the user says "handoff": update `PROGRESS.md`, then output ONE ready-to-paste continuation prompt in a code block containing: goal, plan location, these rules, done (by Initiative/Phase), exact next step, key architecture decisions and ADR names, how to run/test, open issues, weak quiz topics. It must tell the new chat to read CLAUDE.md, PROGRESS.md and the relevant Initiative in docs/PLAN.md first.
 
 ## Run / test
-(Filled in as the build system is created.)
+Build: Maven multi-module, Spring Boot 3.5.16, Java 21.
+```
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+mvn -B verify        # build + all tests
+```
+Packaging: package-by-feature (rules, cache, consumer, budget, experiment), base package `com.platform1.discount`.

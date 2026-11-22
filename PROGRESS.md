@@ -5,7 +5,7 @@ Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`.
 ## Status
 - [x] Setup: read plan, CLAUDE.md, PROGRESS.md
 - [ ] Setup: environment ready (JDK 21 installed but not default; k6 missing until Phase 8)
-- [ ] Setup: repo skeleton approved
+- [x] Setup: repo skeleton approved and built (Maven multi-module, Spring Boot 3.5.16; `mvn verify` green on JDK 21)
 
 ## Initiative 1: Discount Service
 - [ ] Phase 1: Domain model and data design
@@ -28,7 +28,7 @@ Not started. (3b, 3c stretch: ask first.)
 - Hardware: Apple Silicon (arm64), 16 GB RAM
 
 ## Open issues
-- Make JDK 21 the default (JAVA_HOME) for this project
+- JDK 21 must be selected per shell: export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 
 ## Quiz weak topics
 None yet.
