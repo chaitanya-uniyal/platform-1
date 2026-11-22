@@ -1,0 +1,34 @@
+# Progress
+
+Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`.
+
+## Status
+- [x] Setup: read plan, CLAUDE.md, PROGRESS.md
+- [ ] Setup: environment ready (JDK 21 installed but not default; k6 missing until Phase 8)
+- [ ] Setup: repo skeleton approved
+
+## Initiative 1: Discount Service
+- [ ] Phase 1: Domain model and data design
+- [ ] Phase 2: Core read API
+- [ ] Phase 3: Storage and caching
+- [ ] Phase 4: Write path through Kafka
+- [ ] Phase 5: Budgets and redemption
+- [ ] Phase 6: Experimentation
+- [ ] Phase 7: Rollout machinery
+- [ ] Phase 8: Load testing and tuning
+
+## Initiative 2 / 3a / 4
+Not started. (3b, 3c stretch: ask first.)
+
+## Environment (checked 2026-11-22)
+- Java: default is 17.0.17; JDK 21.0.8 is installed at /Library/Java/JavaVirtualMachines/jdk-21.jdk (set JAVA_HOME)
+- Docker 29.9.3 present
+- Maven 3.9.12 present; Gradle absent
+- git 2.50.1; Node 24; k6 absent
+- Hardware: Apple Silicon (arm64), 16 GB RAM
+
+## Open issues
+- Make JDK 21 the default (JAVA_HOME) for this project
+
+## Quiz weak topics
+None yet.
