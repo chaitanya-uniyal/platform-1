@@ -5,6 +5,10 @@ Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`. Mode: autonomous lead engineer since 2
 ## Status
 - [x] Setup: plan read, CLAUDE.md, PROGRESS.md, Maven multi-module skeleton (Spring Boot 3.5.16, Java 21)
 
+## Checkpoints
+- System in place (docs/checkpoints/, `/checkpoint`, commit hook). Written: setup step 00 (dry run).
+- Missing: step/phase checkpoints for Initiative 1 Phases 1-4 (work predates the system).
+
 ## Initiative 1: Discount Service (module `discount-service`)
 - [x] Phase 1: Domain model and data design (ADR 0001, 0002) — `docs/initiative-1/phase-1-domain-model.md`
 - [x] Phase 2: Core read API (ADR 0003) — `phase-2-core-read-api.md`

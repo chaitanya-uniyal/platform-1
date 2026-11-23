@@ -33,8 +33,16 @@ Failure-driven work stays: where the plan says to introduce a problem, actually 
 - Never claim something works unless it was run. Show failures.
 - Label all synthetic data as synthetic. Fill each initiative's "Where it differs from production" truthfully.
 
-## Handoff
-Watch context size. At a clean boundary after a commit, or when the user says "handoff": update `PROGRESS.md` and output ONE ready-to-paste continuation prompt in a code block with: goal, plan location, these rules, done (by Initiative/Phase), exact next step, key decisions and ADR names, how to run/test, open issues. It must tell the new chat to read CLAUDE.md, PROGRESS.md and the relevant Initiative in docs/PLAN.md first.
+## Checkpoints and handoff (routine, not optional)
+Command: `/checkpoint step|phase|initiative|session` (`.claude/commands/checkpoint.md` holds the procedure).
+- Continuously append to `docs/checkpoints/LIVE-LOG.md` AS EVENTS HAPPEN: every error (verbatim + the command that caused it), failed attempt, dead end, wrong assumption, decision, surprising finding, measurement (command, hardware, date). Short dated bullets, never rewrite old entries.
+- After every step's commit, run the step checkpoint BEFORE asking or moving on.
+- When a phase's last step is committed, run the phase checkpoint.
+- When an initiative finishes, run the initiative checkpoint.
+- When context reaches about 60%, when the user says "handoff" or "checkpoint", or before the session ends: run the session checkpoint and print the continuation prompt.
+- Checkpoints are compiled from LIVE-LOG.md plus git, never from memory. `[UNVERIFIED]` for anything unverifiable, `[TBD]` for anything unmeasured. Never soften failures.
+- Checkpoint files live only in `docs/checkpoints/`. Do not put checkpoint content anywhere else.
+- A PostToolUse hook (`.claude/settings.json` → `.claude/hooks/checkpoint-reminder.sh`) reminds after each `git commit`; it is a reminder only, the rules above apply regardless.
 
 ## Run / test
 Build: Maven multi-module, Spring Boot 3.5.16, Java 21.
