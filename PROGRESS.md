@@ -1,37 +1,36 @@
 # Progress
 
-Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`.
+Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`. Mode: autonomous lead engineer since 2026-11-23 (quizzes only on request).
 
 ## Status
-- [x] Setup: read plan, CLAUDE.md, PROGRESS.md
-- [ ] Setup: environment ready (JDK 21 installed but not default; k6 missing until Phase 8)
-- [x] Setup: repo skeleton approved and built (Maven multi-module, Spring Boot 3.5.16; `mvn verify` green on JDK 21)
+- [x] Setup: plan read, CLAUDE.md, PROGRESS.md, Maven multi-module skeleton (Spring Boot 3.5.16, Java 21)
 
-## Initiative 1: Discount Service
-- [x] Phase 1: Domain model and data design (ADR 0001, 0002; 23 tests green)
-- [x] Phase 2: Core read API (ADR 0003; 53 tests green; verified with a real curl run)
-- [x] Phase 3: Storage and caching (ADR 0004, 0005; 62 unit + 15 IT green; stampede shown 32 -> 1)
-- [x] Phase 4: Write path through Kafka (ADR 0006, 0007; 64 unit + 21 IT green)
-- [ ] Phase 5: Budgets and redemption
+## Initiative 1: Discount Service (module `discount-service`)
+- [x] Phase 1: Domain model and data design (ADR 0001, 0002) — `docs/initiative-1/phase-1-domain-model.md`
+- [x] Phase 2: Core read API (ADR 0003) — `phase-2-core-read-api.md`
+- [x] Phase 3: Storage and caching (ADR 0004, 0005) — `phase-3-storage-and-caching.md`; stampede demo 32 -> 1 DB reads
+- [x] Phase 4: Write path through Kafka (ADR 0006, 0007) — `phase-4-kafka-write-path.md`
+- [ ] Phase 5: Budgets and redemption  <-- NEXT
 - [ ] Phase 6: Experimentation
 - [ ] Phase 7: Rollout machinery
-- [ ] Phase 8: Load testing and tuning
+- [ ] Phase 8: Load testing and tuning (needs `brew install k6`)
+
+Last verified build (2026-11-23): `mvn -B verify` -> 64 unit tests + 21 integration tests, 0 failures.
 
 ## Initiative 2 / 3a / 4
-Not started. (3b, 3c stretch: ask first.)
+Not started. (3b, 3c stretch: ask the user first.)
 
-## Environment (checked 2026-11-22)
-- Java: default is 17.0.17; JDK 21.0.8 is installed at /Library/Java/JavaVirtualMachines/jdk-21.jdk (set JAVA_HOME)
-- Docker 29.9.3 present
-- Maven 3.9.12 present; Gradle absent
-- git 2.50.1; Node 24; k6 absent
-- Hardware: Apple Silicon (arm64), 16 GB RAM, Docker Desktop 8 GB
+## Environment (checked 2026-11-22/23)
+- Default `java` on PATH is 17. JDK 21.0.8 at /Library/Java/JavaVirtualMachines/jdk-21.jdk.
+  Always: `export JAVA_HOME=$(/usr/libexec/java_home -v 21)`; run jars with `$JAVA_HOME/bin/java`.
+- Docker 29.9.3 (Docker Desktop, 8 GB, 10 CPU), Compose v5.7.1, Maven 3.9.12, git 2.50.1, Node 24. k6 absent.
+- Hardware: Apple Silicon (arm64), 16 GB RAM.
 
-## Open issues
-- `processed_events` retention job not built (Phase 4 follow-up)
-- DLT replay tool not built (operational follow-up)
-- Kafka image pinned to 3.8.1 (3.9.0 fails under Testcontainers 1.21.4)
-- JDK 21 must be selected per shell: export JAVA_HOME=$(/usr/libexec/java_home -v 21)
-
-## Mode
-Autonomous lead-engineer mode since 2026-11-23 (see CLAUDE.md). Quizzes only on request.
+## Open issues / follow-ups
+- `processed_events` retention job not built (Phase 4 follow-up).
+- DLT replay tool not built (operational follow-up).
+- Kafka image pinned to `apache/kafka:3.8.1` (3.9.0 fails under Testcontainers 1.21.4; ADR 0007).
+- Rule validation at write time (bad rule params currently fail at evaluation; Phase 3 note).
+- Same-type, same-priority rules tie nondeterministically (enforce distinct priorities when rule writes exist).
+- No CI (GitHub Actions), Dockerfile or coverage floor yet. Add when first needed (latest: Phase 8 / Initiative 4).
+- No Prometheus/Grafana in compose yet (needed by Phase 7 shadow-mismatch metric / Phase 8 tuning).
