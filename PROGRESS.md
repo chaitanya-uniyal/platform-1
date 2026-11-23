@@ -7,7 +7,7 @@ Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`. Mode: autonomous lead engineer since 2
 
 ## Checkpoints
 - Entry point: `docs/checkpoints/INDEX.md` (vocabulary + start→finish roadmap).
-- Written: steps S01-S10, phases I1-P1..I1-P4, Session 1 (log + continuation prompt). Session 2 in progress; last step S14.
+- Written: steps S01-S10, phases I1-P1..I1-P4, Session 1 (log + continuation prompt). Session 2 in progress; last step S15.
 - Not yet: Initiative 1 retrospective (written when all 8 phases are done).
 
 ## Initiative 1: Discount Service (module `discount-service`)
@@ -15,7 +15,7 @@ Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`. Mode: autonomous lead engineer since 2
 - [x] Phase 2: Core read API (ADR 0003) — `phase-2-core-read-api.md`
 - [x] Phase 3: Storage and caching (ADR 0004, 0005) — `phase-3-storage-and-caching.md`; stampede demo 32 -> 1 DB reads
 - [x] Phase 4: Write path through Kafka (ADR 0006, 0007) — `phase-4-kafka-write-path.md`
-- [ ] Phase 5: Budgets and redemption  <-- IN PROGRESS (S11 Option A, S12 Option B, S13 idempotent redemptions, S14 A-vs-B measured; review pending)
+- [ ] Phase 5: Budgets and redemption  <-- IN PROGRESS (S11 Option A, S12 Option B, S13 idempotent redemptions, S14 A-vs-B measured, S15 review fixes; phase checkpoint next)
 - [ ] Phase 6: Experimentation
 - [ ] Phase 7: Rollout machinery
 - [ ] Phase 8: Load testing and tuning (needs `brew install k6`)

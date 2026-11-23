@@ -1,6 +1,6 @@
 # S14 · Initiative 1 › Phase 5 · Option A vs Option B throughput and consistency, measured
 
-`Session 2 › Initiative 1 › Phase 5 › Step S14 (4th in phase)` · prev: [← S13](S13-I1-P5-idempotent-redemptions.md) · next: S15 (review fixes)
+`Session 2 › Initiative 1 › Phase 5 › Step S14 (4th in phase)` · prev: [← S13](S13-I1-P5-idempotent-redemptions.md) · next: [S15 →](S15-I1-P5-review-fixes.md)
 Written 2026-11-23, right after the commit.
 
 ## What we did
