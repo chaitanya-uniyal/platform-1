@@ -21,7 +21,7 @@ Status: accepted (2026-11-23). Plan reference: Initiative 1, Phase 5, Option B.
 | Crash between spend and recording | Impossible (one transaction) | Budget leaks (spent in Redis, no redemption) until reload; safe direction |
 | Redis data loss (AOF everysec ≈ 1 s) | n/a | Rebuild from redemptions: no overspend; in-flight spends come back |
 | Pause takes effect | Immediately (status in the WHERE) | Only after `invalidate` |
-| Hot-campaign throughput | Serialized on one row lock | No DB lock; bounded by Redis single-thread speed (measured in S14) |
+| Hot-campaign throughput (measured S14, laptop) | ledger 1719-2073 ops/s @8 threads, no gain @32; end to end 630-1184 | ledger 10370-17208 ops/s; end to end 2660-3747 (bounded by the PG insert) |
 
 ## Alternatives rejected
 - `WATCH`/`MULTI` optimistic transactions: retries storm under contention on a hot key.
