@@ -9,7 +9,7 @@ Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`.
 
 ## Initiative 1: Discount Service
 - [x] Phase 1: Domain model and data design (ADR 0001, 0002; 23 tests green)
-- [ ] Phase 2: Core read API
+- [x] Phase 2: Core read API (ADR 0003; 53 tests green; verified with a real curl run)
 - [ ] Phase 3: Storage and caching
 - [ ] Phase 4: Write path through Kafka
 - [ ] Phase 5: Budgets and redemption

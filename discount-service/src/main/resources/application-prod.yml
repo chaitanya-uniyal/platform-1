@@ -1,0 +1,5 @@
+# JSON logs (ECS format) for log aggregation; MDC keys such as correlationId are included automatically.
+logging:
+  structured:
+    format:
+      console: ecs

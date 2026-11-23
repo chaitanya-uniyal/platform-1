@@ -1,0 +1,14 @@
+package com.platform1.discount.rules;
+
+import java.util.Optional;
+
+/**
+ * Strategy pattern: one implementation per {@link RuleType}. Adding a rule type means adding a class
+ * and an enum constant, without touching the engine (open/closed).
+ */
+public interface DiscountRule {
+
+    RuleType type();
+
+    Optional<RuleMatch> match(EvaluationContext context, String productId, DiscountRuleDefinition definition);
+}

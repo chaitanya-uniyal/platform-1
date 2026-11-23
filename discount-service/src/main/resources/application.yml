@@ -1,0 +1,28 @@
+spring:
+  application:
+    name: discount-service
+  mvc:
+    problemdetails:
+      enabled: true          # RFC 7807 for framework-raised errors
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+server:
+  shutdown: graceful          # finish in-flight requests on SIGTERM instead of cutting them off
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true         # /actuator/health/liveness and /readiness for the orchestrator
+
+discount:
+  max-percent: 50             # hard ceiling for any single discount
+
+logging:
+  pattern:
+    correlation: "[%X{correlationId:-}] "
