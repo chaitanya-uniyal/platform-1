@@ -39,7 +39,8 @@ Running records: [LIVE-LOG.md](LIVE-LOG.md) (append-only journal) · [ERRORS.md]
   - [S07](steps/S07-I1-P3-rule-cache-io-budget.md) JVM rule cache, I/O budget · `6602a44` · tests 62/0 + IT 15/0
 - Phase 4 · [I1-P4 Kafka write path](phases/I1-P4-kafka-write-path.md) ✅
   - [S08](steps/S08-I1-P4-kafka-consumer.md) Idempotent consumer, retry, DLT · `d709b61` · tests 64/0 + IT 21/0
-- Phase 5 · Budgets and redemption ⏳ **next** (will start at S11)
+- Phase 5 · Budgets and redemption ⏳ in progress (Session 2)
+  - [S11](steps/S11-I1-P5-sql-ledger.md) Option A SQL ledger; naive race: 400 accepted on a budget of 100 → Option A exactly 100 · `dfdbcec` · IT 7/0
 - Phases 6-8 · not started
 
 **Housekeeping**
@@ -48,11 +49,15 @@ Running records: [LIVE-LOG.md](LIVE-LOG.md) (append-only journal) · [ERRORS.md]
 
 **Finish of Session 1:** the backfill checkpoint commit; full suite 64/0 unit + 21/0 IT (2026-11-23 23:19 IST).
 
+### Session 2 · 2026-11-23 → (in progress)
+Steps S11 onward. See Initiative 1 › Phase 5 above.
+
 Initiatives 2, 3a, 4: not started. 3b, 3c are stretch modules and need the user's go-ahead.
 
 ## All checkpoint files (newest first)
 | Written | Level | Name | File | Commits covered |
 |---------|-------|------|------|-----------------|
+| 2026-11-23 | step | S11 SQL ledger + naive race | [steps/S11-I1-P5-sql-ledger.md](steps/S11-I1-P5-sql-ledger.md) | dfdbcec |
 | 2026-11-23 | session | Session 1 | [sessions/session-1-2026-11-23.md](sessions/session-1-2026-11-23.md) | e3e51e8 … 468678a |
 | 2026-11-23 | phase | I1-P4 Kafka write path | [phases/I1-P4-kafka-write-path.md](phases/I1-P4-kafka-write-path.md) | d709b61 |
 | 2026-11-23 | phase | I1-P3 Storage and caching | [phases/I1-P3-storage-and-caching.md](phases/I1-P3-storage-and-caching.md) | ce781ef, 434a9f8, 6602a44 |
