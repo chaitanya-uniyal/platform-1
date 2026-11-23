@@ -1,6 +1,6 @@
 # Phase checkpoint · Initiative 1 › Phase 4 · The write path through Kafka
 
-`Session 1 › Initiative 1 › Phase 4 (of 8)` · steps: [S08](../steps/S08-I1-P4-kafka-consumer.md) · prev: [← I1-P3](I1-P3-storage-and-caching.md) · next phase: I1-P5 (not started)
+`Session 1 › Initiative 1 › Phase 4 (of 8)` · steps: [S08](../steps/S08-I1-P4-kafka-consumer.md) · prev: [← I1-P3](I1-P3-storage-and-caching.md) · next: [I1-P5 →](I1-P5-budgets-and-redemption.md)
 Design doc: [phase-4-kafka-write-path.md](../../initiative-1/phase-4-kafka-write-path.md) · Status: **complete** at `d709b61`
 
 ## Summary

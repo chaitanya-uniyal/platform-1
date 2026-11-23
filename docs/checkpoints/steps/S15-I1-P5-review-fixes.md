@@ -1,7 +1,7 @@
 # S15 · Initiative 1 › Phase 5 · Fixes from the adversarial review
 
 `Session 2 › Initiative 1 › Phase 5 › Step S15 (5th and last in phase)` · prev: [← S14](S14-I1-P5-throughput-experiment.md) · phase: [I1-P5](../phases/I1-P5-budgets-and-redemption.md)
-Written 2026-11-24 (work 2026-11-23 23:47 → 2026-11-24 00:0x), right after the commit.
+Written 2026-11-24 (work 2026-11-23 23:47 → 2026-11-24 00:00), right after the commit.
 
 ## What we did
 Review workflow `wf_7226a8fd-3fc`: 5 read-only lenses, then 2 refuting skeptics per finding, 41 agents in total. It
@@ -20,7 +20,7 @@ The plan's idempotency guarantee ("a client retry with the same key returns the 
 concurrency when the cap or budget was tight. The Redis compensation path could invent money.
 
 ## Commit
-`4d922ac` (2026-11-24 00:0x) fix(budget): claim idempotency key before reserving and fence Redis reloads.
+`4d922ac` (2026-11-24 00:00) fix(budget): claim idempotency key before reserving and fence Redis reloads.
 
 ## Tests (failure first, then fixed)
 | Scenario (16 concurrent same-key requests) | Before: wrongly Rejected | After |

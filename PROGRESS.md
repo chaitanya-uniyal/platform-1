@@ -15,12 +15,12 @@ Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`. Mode: autonomous lead engineer since 2
 - [x] Phase 2: Core read API (ADR 0003) — `phase-2-core-read-api.md`
 - [x] Phase 3: Storage and caching (ADR 0004, 0005) — `phase-3-storage-and-caching.md`; stampede demo 32 -> 1 DB reads
 - [x] Phase 4: Write path through Kafka (ADR 0006, 0007) — `phase-4-kafka-write-path.md`
-- [ ] Phase 5: Budgets and redemption  <-- IN PROGRESS (S11 Option A, S12 Option B, S13 idempotent redemptions, S14 A-vs-B measured, S15 review fixes; phase checkpoint next)
-- [ ] Phase 6: Experimentation
+- [x] Phase 5: Budgets and redemption (ADR 0008, 0009) — `phase-5-budgets-and-redemption.md`; naive overspend 300.00 → 0; review fixes S15
+- [ ] Phase 6: Experimentation  <-- NEXT (waits for user's go)
 - [ ] Phase 7: Rollout machinery
 - [ ] Phase 8: Load testing and tuning (needs `brew install k6`)
 
-Last verified build (2026-11-23): `mvn -B verify` -> 64 unit tests + 21 integration tests, 0 failures.
+Last verified build (2026-11-24 00:00 IST): `mvn -B verify` -> 71 unit tests + 60 integration tests, 0 failures.
 
 ## Initiative 2 / 3a / 4
 Not started. (3b, 3c stretch: ask the user first.)
@@ -34,6 +34,8 @@ Not started. (3b, 3c stretch: ask the user first.)
 ## Open issues / follow-ups
 - `processed_events` retention job not built (Phase 4 follow-up).
 - DLT replay tool not built (operational follow-up).
+- Option B (Redis ledger): reload during in-flight reservations can overspend by the in-flight amount (unfixed; needs reservation-record-first)
+- No reconciliation job (budget_total − SUM(redemptions) vs ledger); no campaign admin API calling invalidate()
 - Kafka image pinned to `apache/kafka:3.8.1` (3.9.0 fails under Testcontainers 1.21.4; ADR 0007).
 - Rule validation at write time (bad rule params currently fail at evaluation; Phase 3 note).
 - Same-type, same-priority rules tie nondeterministically (enforce distinct priorities when rule writes exist).
