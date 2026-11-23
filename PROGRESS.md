@@ -11,7 +11,7 @@ Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`.
 - [x] Phase 1: Domain model and data design (ADR 0001, 0002; 23 tests green)
 - [x] Phase 2: Core read API (ADR 0003; 53 tests green; verified with a real curl run)
 - [x] Phase 3: Storage and caching (ADR 0004, 0005; 62 unit + 15 IT green; stampede shown 32 -> 1)
-- [ ] Phase 4: Write path through Kafka
+- [x] Phase 4: Write path through Kafka (ADR 0006, 0007; 64 unit + 21 IT green)
 - [ ] Phase 5: Budgets and redemption
 - [ ] Phase 6: Experimentation
 - [ ] Phase 7: Rollout machinery
@@ -28,6 +28,9 @@ Not started. (3b, 3c stretch: ask first.)
 - Hardware: Apple Silicon (arm64), 16 GB RAM, Docker Desktop 8 GB
 
 ## Open issues
+- `processed_events` retention job not built (Phase 4 follow-up)
+- DLT replay tool not built (operational follow-up)
+- Kafka image pinned to 3.8.1 (3.9.0 fails under Testcontainers 1.21.4)
 - JDK 21 must be selected per shell: export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 
 ## Mode

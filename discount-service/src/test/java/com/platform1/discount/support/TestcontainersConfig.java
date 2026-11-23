@@ -5,9 +5,10 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.kafka.KafkaContainer;
 
 /**
- * Real PostgreSQL and Redis for integration tests. @ServiceConnection wires the datasource automatically.
+ * Real PostgreSQL, Redis and Kafka for integration tests. @ServiceConnection wires the datasource automatically.
  * Because every test class imports this same configuration, Spring reuses one context and one
  * container for the whole suite (fast), instead of one per class.
  */
@@ -24,5 +25,13 @@ public class TestcontainersConfig {
     @ServiceConnection(name = "redis")
     GenericContainer<?> redis() {
         return new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+    }
+
+    @Bean
+    @ServiceConnection
+    KafkaContainer kafka() {
+        // Pinned to 3.8.1: with 3.9.0, Testcontainers 1.21.4's listener setup fails at broker start with
+        // "advertised.listeners cannot use the nonroutable meta-address 0.0.0.0" (reproduced 2026-11-23).
+        return new KafkaContainer("apache/kafka:3.8.1");
     }
 }

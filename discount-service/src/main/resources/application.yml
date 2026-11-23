@@ -10,6 +10,21 @@ spring:
       connection-timeout: 1000   # fail fast (ms) instead of piling up requests when the pool is exhausted
   flyway:
     enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: discount-service
+      auto-offset-reset: earliest
+      enable-auto-commit: false      # offsets are committed by the container, only after the listener returns
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+    listener:
+      ack-mode: record               # commit after each record's listener returns (i.e. after the DB commit)
+      concurrency: 3
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -51,3 +66,10 @@ cache:
     jitter: 0.2               # +/-20% spread so keys written together do not expire together
   rules:
     refresh-after: 30s        # rules are few and hot: served from the JVM, refreshed in the background
+
+events:
+  orders-placed:
+    topic: orders.placed
+    partitions: 3
+    max-attempts: 4            # 1 original + 3 retries, then dead-letter
+    retry-delay-ms: 5000
