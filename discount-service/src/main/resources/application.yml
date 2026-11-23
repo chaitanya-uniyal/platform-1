@@ -52,6 +52,9 @@ management:
       probes:
         enabled: true         # /actuator/health/liveness and /readiness for the orchestrator
 
+budget:
+  ledger: sql                 # sql = Option A (conditional UPDATE), redis = Option B (Lua); see ADR 0009
+
 discount:
   max-percent: 50             # hard ceiling for any single discount
 

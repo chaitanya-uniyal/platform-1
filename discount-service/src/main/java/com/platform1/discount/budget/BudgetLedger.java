@@ -22,4 +22,12 @@ public interface BudgetLedger {
     BigDecimal remaining(String campaignId);
 
     String name();
+
+    /**
+     * True if {@link #reserve} joins the caller's database transaction (so a rollback undoes the spend). False means
+     * the spend lives outside PostgreSQL and must be compensated with {@link #release} if the caller fails afterwards.
+     */
+    default boolean transactional() {
+        return false;
+    }
 }

@@ -47,6 +47,11 @@ public class SqlBudgetLedger implements BudgetLedger {
     }
 
     @Override
+    public boolean transactional() {
+        return true;
+    }
+
+    @Override
     @Transactional
     public void reserve(String campaignId, String userId, BigDecimal amount) {
         BigDecimal amt = Money.requirePositiveCents(amount);
