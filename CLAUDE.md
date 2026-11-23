@@ -35,6 +35,7 @@ Failure-driven work stays: where the plan says to introduce a problem, actually 
 
 ## Checkpoints and handoff (routine, not optional)
 Command: `/checkpoint step|phase|initiative|session` (`.claude/commands/checkpoint.md` holds the procedure).
+Vocabulary (never mix these up): **Initiative** = a plan project (I1-I4) · **Phase** = a numbered part of an initiative (I1-P1..P8) · **Step** = one work commit, numbered globally S01, S02, ... (scope: Setup, a phase, or Housekeeping) · **Session** = one working sitting, numbered globally; it ends at its session checkpoint. Entry point for reading: `docs/checkpoints/INDEX.md`.
 - Continuously append to `docs/checkpoints/LIVE-LOG.md` AS EVENTS HAPPEN: every error (verbatim + the command that caused it), failed attempt, dead end, wrong assumption, decision, surprising finding, measurement (command, hardware, date). Short dated bullets, never rewrite old entries.
 - After every step's commit, run the step checkpoint BEFORE asking or moving on.
 - When a phase's last step is committed, run the phase checkpoint.

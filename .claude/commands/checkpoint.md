@@ -35,20 +35,27 @@ Run and keep the output:
 
 ## 2. Write the checkpoint for the level
 
-### step → `docs/checkpoints/steps/<YYYY-MM-DD>-<initiative>-<phase>-<slug>.md` (max ~40 lines)
+Vocabulary (see the "How to read" section of `docs/checkpoints/INDEX.md`). Never mix these up:
+- **Initiative** = one of the plan's big projects (I1..I4). **Phase** = a numbered part of an initiative (I1-P1..P8).
+- **Step** = exactly one work commit inside a phase (or inside Setup / Housekeeping). Numbered globally in order: S01, S02, ...
+- **Session** = one working sitting; it ends at its session checkpoint. Numbered globally: session 1, 2, ...
+Every checkpoint file starts with a breadcrumb line and prev/next links, e.g.
+`Session 1 › Initiative 1 › Phase 3 › Step S06 (2 of 3 in phase)` and `← S05 · S07 →`.
+
+### step → `docs/checkpoints/steps/S<NN>-<scope>-<slug>.md` (scope = `setup`, `I<N>-P<M>`, or `housekeeping`; max ~40 lines)
 What we did · Why (production reason) · Commit hash(es) · Files changed (from diff --stat) · Tests run (exact command)
 and real result · Errors hit (link ERRORS.md rows) · Decisions / ADR names · Next step.
 
-### phase → `docs/checkpoints/phases/initiative-<N>-phase-<M>-<name>.md`
+### phase → `docs/checkpoints/phases/I<N>-P<M>-<slug>.md` (list its steps S.. with links)
 Summary · What was built · Decisions and alternatives (ADRs) · Errors and fixes · Dead ends · Failure-driven
 experiments with before/after · Measurements (command, hardware, date, else [TBD]) · Test state (full suite output
 totals) · Where it differs from production · Interview questions answered · Things to revisit.
 
-### initiative → `docs/checkpoints/initiatives/initiative-<N>-retrospective.md`
+### initiative → `docs/checkpoints/initiatives/I<N>-retrospective.md` (list its phases with links)
 Architecture as built vs the plan (deviations + ADRs) · All ADRs · Aggregated errors and lessons · Measurement table ·
 Production gap · "What you can defend" list · Technical debt.
 
-### session → `docs/checkpoints/sessions/<YYYY-MM-DD>-session-<N>.md` (N = next free number for that date)
+### session → `docs/checkpoints/sessions/session-<N>-<YYYY-MM-DD>.md` (N = next global session number; date = end date; list the steps covered)
 Exactly these sections: 1 Summary · 2 Scope (start and end point) · 3 Chronological log with commit hashes ·
 4 Decisions with alternatives and ADR names · 5 Errors and problems (verbatim message, trigger command, root cause, what
 we tried including failures, the fix, how it was verified) · 6 Dead ends · 7 Failure-driven experiments ·
@@ -62,7 +69,7 @@ instruction: "Read CLAUDE.md, PROGRESS.md, the session log and the relevant Init
 anything, then confirm your understanding in 5 lines before starting."
 
 ## 3. Finish (always)
-1. Add a row at the TOP of the table in `docs/checkpoints/INDEX.md` (newest first): date, level, name, file link, commit(s) covered.
+1. In `docs/checkpoints/INDEX.md`: add the item to the ordered "Roadmap" (start → finish) and a row at the TOP of "All checkpoint files (newest first)".
 2. Add new errors from the period to `docs/checkpoints/ERRORS.md` (date, verbatim error, trigger, root cause, fix, link to this checkpoint).
 3. Update `PROGRESS.md`.
 4. `git add docs/checkpoints PROGRESS.md && git commit -m "docs(checkpoint): <level> <name>"` (with the attribution trailer).
