@@ -43,6 +43,7 @@ Running records: [LIVE-LOG.md](LIVE-LOG.md) (append-only journal) · [ERRORS.md]
   - [S11](steps/S11-I1-P5-sql-ledger.md) Option A SQL ledger; naive race: 400 accepted on a budget of 100 → Option A exactly 100 · `dfdbcec` · IT 7/0
   - [S12](steps/S12-I1-P5-redis-ledger.md) Option B Redis Lua ledger; shared contract; load-once guard removed → 112/83/77 accepted on a budget of 50 · `fe80e7d` · IT 8/0 + 11/0
   - [S13](steps/S13-I1-P5-idempotent-redemptions.md) Idempotent redemptions + API; 20 concurrent same-key → 1 spend · `6172bb1` · IT 12/0, unit 5/0
+  - [S14](steps/S14-I1-P5-throughput-experiment.md) A vs B measured: ledger 1.7-2.1k vs 10-17k ops/s; end to end 0.6-1.2k vs 2.7-3.7k · `353cbe8`
 - Phases 6-8 · not started
 
 **Housekeeping**
@@ -59,6 +60,7 @@ Initiatives 2, 3a, 4: not started. 3b, 3c are stretch modules and need the user'
 ## All checkpoint files (newest first)
 | Written | Level | Name | File | Commits covered |
 |---------|-------|------|------|-----------------|
+| 2026-11-23 | step | S14 Throughput experiment | [steps/S14-I1-P5-throughput-experiment.md](steps/S14-I1-P5-throughput-experiment.md) | 353cbe8 |
 | 2026-11-23 | step | S13 Idempotent redemptions | [steps/S13-I1-P5-idempotent-redemptions.md](steps/S13-I1-P5-idempotent-redemptions.md) | 6172bb1 |
 | 2026-11-23 | step | S12 Redis ledger | [steps/S12-I1-P5-redis-ledger.md](steps/S12-I1-P5-redis-ledger.md) | fe80e7d |
 | 2026-11-23 | step | S11 SQL ledger + naive race | [steps/S11-I1-P5-sql-ledger.md](steps/S11-I1-P5-sql-ledger.md) | dfdbcec |

@@ -1,6 +1,6 @@
 # S13 · Initiative 1 › Phase 5 · Idempotent redemptions and `POST /v1/redemptions`
 
-`Session 2 › Initiative 1 › Phase 5 › Step S13 (3rd in phase)` · prev: [← S12](S12-I1-P5-redis-ledger.md) · next: S14
+`Session 2 › Initiative 1 › Phase 5 › Step S13 (3rd in phase)` · prev: [← S12](S12-I1-P5-redis-ledger.md) · next: [S14 →](S14-I1-P5-throughput-experiment.md)
 Written 2026-11-23, right after the commit.
 
 ## What we did
