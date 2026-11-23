@@ -8,7 +8,7 @@ Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`.
 - [x] Setup: repo skeleton approved and built (Maven multi-module, Spring Boot 3.5.16; `mvn verify` green on JDK 21)
 
 ## Initiative 1: Discount Service
-- [ ] Phase 1: Domain model and data design
+- [x] Phase 1: Domain model and data design (ADR 0001, 0002; 23 tests green)
 - [ ] Phase 2: Core read API
 - [ ] Phase 3: Storage and caching
 - [ ] Phase 4: Write path through Kafka
@@ -30,5 +30,5 @@ Not started. (3b, 3c stretch: ask first.)
 ## Open issues
 - JDK 21 must be selected per shell: export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 
-## Quiz weak topics
-None yet.
+## Mode
+Autonomous lead-engineer mode since 2026-11-23 (see CLAUDE.md). Quizzes only on request.
