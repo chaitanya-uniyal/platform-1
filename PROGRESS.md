@@ -10,7 +10,7 @@ Plan: `docs/PLAN.md`. Rules: `CLAUDE.md`.
 ## Initiative 1: Discount Service
 - [x] Phase 1: Domain model and data design (ADR 0001, 0002; 23 tests green)
 - [x] Phase 2: Core read API (ADR 0003; 53 tests green; verified with a real curl run)
-- [ ] Phase 3: Storage and caching
+- [x] Phase 3: Storage and caching (ADR 0004, 0005; 62 unit + 15 IT green; stampede shown 32 -> 1)
 - [ ] Phase 4: Write path through Kafka
 - [ ] Phase 5: Budgets and redemption
 - [ ] Phase 6: Experimentation
@@ -25,7 +25,7 @@ Not started. (3b, 3c stretch: ask first.)
 - Docker 29.9.3 present
 - Maven 3.9.12 present; Gradle absent
 - git 2.50.1; Node 24; k6 absent
-- Hardware: Apple Silicon (arm64), 16 GB RAM
+- Hardware: Apple Silicon (arm64), 16 GB RAM, Docker Desktop 8 GB
 
 ## Open issues
 - JDK 21 must be selected per shell: export JAVA_HOME=$(/usr/libexec/java_home -v 21)

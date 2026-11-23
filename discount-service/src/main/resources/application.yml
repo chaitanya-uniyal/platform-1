@@ -49,3 +49,5 @@ cache:
     ttl: 10m
     negative-ttl: 30s         # short: a brand-new user's first order must become visible quickly
     jitter: 0.2               # +/-20% spread so keys written together do not expire together
+  rules:
+    refresh-after: 30s        # rules are few and hot: served from the JVM, refreshed in the background
