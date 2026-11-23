@@ -49,7 +49,8 @@ class RedemptionControllerTest {
     void firstCallCreatesAndARetryReplays() throws Exception {
         String c = campaign("10.00"), k = key();
         redeem(k, c, "2.00").andExpect(status().isCreated())
-                .andExpect(header().exists("Location"))
+                .andExpect(header().doesNotExist("Location"))
+                .andExpect(jsonPath("$.redemptionId").exists())
                 .andExpect(jsonPath("$.amount").value(2.0));
         redeem(k, c, "2.00").andExpect(status().isOk())
                 .andExpect(header().string("Idempotent-Replayed", "true"));
@@ -83,5 +84,22 @@ class RedemptionControllerTest {
         redeem("bad key with spaces!", c, "1.00").andExpect(status().isBadRequest());
         redeem(key(), c, "0.00").andExpect(status().isBadRequest());
         redeem(key(), c, "1.005").andExpect(status().isBadRequest());
+    }
+
+    /** Review finding: with a constrained header, body errors arrive as HandlerMethodValidationException; keep the list. */
+    @Test
+    void bodyValidationErrorsListTheFieldEvenWithAConstrainedHeader() throws Exception {
+        redeem(key(), campaign("10.00"), "0.00").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("amount"));
+        redeem("bad key!", campaign("10.00"), "1.00").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("Idempotency-Key"));
+    }
+
+    /** Review finding: U+0000 passed @NotBlank and made PostgreSQL fail with a 500. */
+    @Test
+    void controlCharactersInIdsAre400NotA500() throws Exception {
+        mvc.perform(post("/v1/redemptions").header("Idempotency-Key", key()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":\"u\\u0000x\",\"campaignId\":\"c1\",\"amount\":1.00}"))
+                .andExpect(status().isBadRequest());
     }
 }

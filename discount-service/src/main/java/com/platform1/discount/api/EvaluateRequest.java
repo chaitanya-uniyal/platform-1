@@ -6,6 +6,7 @@ import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.util.List;
@@ -15,12 +16,12 @@ import java.util.List;
  * giant request would blow the latency budget for everyone.
  */
 public record EvaluateRequest(
-        @NotBlank @Size(max = 64) String userId,
+        @NotBlank @Pattern(regexp = Ids.PATTERN, message = Ids.MESSAGE) String userId,
         @NotEmpty @Size(max = EvaluateRequest.MAX_ITEMS) List<@NotNull @Valid Item> items) {
 
     public static final int MAX_ITEMS = 50;
 
     public record Item(
-            @NotBlank @Size(max = 64) String productId,
+            @NotBlank @Pattern(regexp = Ids.PATTERN, message = Ids.MESSAGE) String productId,
             @NotNull @DecimalMin("0.00") @Digits(integer = 7, fraction = 2) BigDecimal listPrice) {}
 }

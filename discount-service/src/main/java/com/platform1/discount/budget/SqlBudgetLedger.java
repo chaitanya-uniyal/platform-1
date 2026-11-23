@@ -53,7 +53,7 @@ public class SqlBudgetLedger implements BudgetLedger {
 
     @Override
     @Transactional
-    public void reserve(String campaignId, String userId, BigDecimal amount) {
+    public long reserve(String campaignId, String userId, BigDecimal amount) {
         BigDecimal amt = Money.requirePositiveCents(amount);
         CampaignLimits limits = limits(campaignId)
                 .orElseThrow(() -> new BudgetRejectedException(RejectionReason.CAMPAIGN_NOT_FOUND));
@@ -79,11 +79,12 @@ public class SqlBudgetLedger implements BudgetLedger {
                     .map(l -> RejectionReason.CAMPAIGN_NOT_ACTIVE)
                     .orElse(RejectionReason.INSUFFICIENT_BUDGET));
         }
+        return 0;
     }
 
     @Override
     @Transactional
-    public void release(String campaignId, String userId, BigDecimal amount) {
+    public void release(String campaignId, String userId, BigDecimal amount, long token) {
         // Not needed by the SQL path (a failed transaction rolls back), kept for interface symmetry and for
         // operational refunds.
         BigDecimal amt = Money.requirePositiveCents(amount);

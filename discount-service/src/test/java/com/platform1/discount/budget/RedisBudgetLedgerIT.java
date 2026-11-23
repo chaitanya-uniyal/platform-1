@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -68,5 +69,27 @@ class RedisBudgetLedgerIT extends BudgetLedgerContract {
         assertThat(o.accepted()).isEqualTo(50);
         assertThat(o.errors()).isZero();
         assertThat(ledger().remaining(c)).isEqualByComparingTo("0.00");
+    }
+
+    /** Review finding: a release() for a reservation made before a reload must not credit budget the reload never debited. */
+    @Test
+    void releaseOfAPreReloadReservationDoesNotInventBudget() {
+        String c = campaigns.create("10.00", "10.00");
+        long token = ledger().reserve(c, "u1", new BigDecimal("4.00")); // in Redis only, never recorded
+        redisLedger.invalidate(c);
+        ledger().reserve(c, "u2", new BigDecimal("1.00"));      // reload from PostgreSQL: 10.00 → 9.00
+        ledger().release(c, "u1", new BigDecimal("4.00"), token); // late compensation for the forgotten reservation
+        assertThat(ledger().remaining(c)).isEqualByComparingTo("9.00");
+    }
+
+    /** Review finding: a loader that read PostgreSQL before a pause/edit must not re-install the old ACTIVE state. */
+    @Test
+    void loaderThatReadBeforeAnInvalidateCannotInstallStaleState() {
+        String c = campaigns.create("10.00", "5.00");
+        long genSeenByLoader = redisLedger.currentGen(c);       // loader reads the generation, then PostgreSQL...
+        redisLedger.invalidate(c);                              // ...meanwhile the campaign is paused or edited
+        boolean installed = redisLedger.tryLoad(c, genSeenByLoader, 1000, 500, List.of(), List.of());
+        assertThat(installed).isFalse();
+        assertThat(redis.hasKey(RedisBudgetLedger.campaignKey(c))).isFalse();
     }
 }

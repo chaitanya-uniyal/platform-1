@@ -9,7 +9,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.validation.method.ParameterErrors;
+import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
@@ -31,6 +35,33 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                 .toList();
         problem.setProperty("errors", errors);
         return handleExceptionInternal(ex, problem, headers, status, request);
+    }
+
+    /**
+     * Spring MVC 6.1+ raises this instead of MethodArgumentNotValidException when a handler has constraints on
+     * other parameters (e.g. the Idempotency-Key header), INCLUDING for @Valid body errors. Without this override the
+     * {field, message} list promised by ADR 0003 was missing (review wf_7226a8fd-3fc).
+     */
+    @Override
+    protected ResponseEntity<Object> handleHandlerMethodValidationException(
+            HandlerMethodValidationException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        List<Map<String, String>> errors = new java.util.ArrayList<>();
+        for (ParameterValidationResult r : ex.getParameterValidationResults()) {
+            if (r instanceof ParameterErrors pe) {
+                pe.getFieldErrors().forEach(fe -> errors.add(Map.of("field", fe.getField(),
+                        "message", String.valueOf(fe.getDefaultMessage()))));
+            } else {
+                RequestHeader header = r.getMethodParameter().getParameterAnnotation(RequestHeader.class);
+                String name = header != null && !header.value().isEmpty() ? header.value()
+                        : String.valueOf(r.getMethodParameter().getParameterName());
+                r.getResolvableErrors().forEach(e -> errors.add(Map.of("field", name,
+                        "message", String.valueOf(e.getDefaultMessage()))));
+            }
+        }
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Request validation failed");
+        problem.setTitle("Invalid request");
+        problem.setProperty("errors", errors);
+        return handleExceptionInternal(ex, problem, headers, HttpStatus.BAD_REQUEST, request);
     }
 
     /** Defence in depth: constraint violations raised outside MVC binding are still the caller's fault (400), not ours. */

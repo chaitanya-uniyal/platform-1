@@ -83,8 +83,8 @@ abstract class BudgetLedgerContract {
     @Test
     void releaseGivesBackBudgetAndUserSpend() {
         String c = campaigns.create("10.00", "5.00");
-        ledger().reserve(c, "u1", new BigDecimal("4.00"));
-        ledger().release(c, "u1", new BigDecimal("4.00"));
+        long token = ledger().reserve(c, "u1", new BigDecimal("4.00"));
+        ledger().release(c, "u1", new BigDecimal("4.00"), token);
         assertThat(ledger().remaining(c)).isEqualByComparingTo("10.00");
         assertThat(spentBy("u1", c)).isEqualByComparingTo("0");
     }

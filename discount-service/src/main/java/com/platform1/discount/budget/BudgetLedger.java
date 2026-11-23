@@ -9,14 +9,27 @@ import java.math.BigDecimal;
 public interface BudgetLedger {
 
     /**
+     * Called before the caller opens its database transaction. Redis loads the campaign state here, so the load's
+     * SUM(redemptions) runs on autocommit and cannot see the caller's own uncommitted redemption row (which would
+     * otherwise be counted twice). SQL: nothing to do.
+     *
+     * @throws BudgetRejectedException if the campaign is missing or not active
+     */
+    default void prepare(String campaignId) {}
+
+    /**
      * Atomically checks and spends {@code amount}.
      *
+     * @return a fencing token for {@link #release} (Redis: the load epoch; SQL: unused, 0)
      * @throws BudgetRejectedException if the spend is refused (nothing is spent)
      */
-    void reserve(String campaignId, String userId, BigDecimal amount);
+    long reserve(String campaignId, String userId, BigDecimal amount);
 
-    /** Gives back a spend that was reserved but could not be recorded (compensation). */
-    void release(String campaignId, String userId, BigDecimal amount);
+    /**
+     * Gives back a spend that was reserved but could not be recorded (compensation). Implementations ignore a token
+     * from an older state (for example, before a Redis reload), because that state no longer contains the spend.
+     */
+    void release(String campaignId, String userId, BigDecimal amount, long token);
 
     /** Current remaining budget as this ledger sees it (PostgreSQL for Option A, Redis for Option B). */
     BigDecimal remaining(String campaignId);

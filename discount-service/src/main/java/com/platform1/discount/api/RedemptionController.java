@@ -6,7 +6,6 @@ import com.platform1.discount.budget.RedemptionService;
 import com.platform1.discount.budget.RejectionReason;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
-import java.net.URI;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -43,8 +42,9 @@ public class RedemptionController {
             @Valid @RequestBody RedeemRequest body) {
         RedemptionOutcome outcome = service.redeem(new RedeemCommand(key, body.userId(), body.campaignId(), body.amount()));
         return switch (outcome) {
-            case RedemptionOutcome.Created c -> ResponseEntity
-                    .created(URI.create("/v1/redemptions/" + c.redemption().redemptionId()))
+            // No Location header: there is no GET /v1/redemptions/{id} in the plan's scope, and pointing at a 404 is worse
+            // than omitting it. The body carries redemptionId.
+            case RedemptionOutcome.Created c -> ResponseEntity.status(HttpStatus.CREATED)
                     .body(RedemptionResponse.of(c.redemption()));
             case RedemptionOutcome.Replayed r -> ResponseEntity.ok()
                     .header(REPLAYED_HEADER, "true")
