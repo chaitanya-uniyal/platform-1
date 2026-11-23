@@ -10,6 +10,12 @@ spring:
       connection-timeout: 1000   # fail fast (ms) instead of piling up requests when the pool is exhausted
   flyway:
     enabled: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 100ms          # a slow cache must not become a slow service: fail fast, fall back to the DB
+      connect-timeout: 200ms
   application:
     name: discount-service
   mvc:
@@ -37,3 +43,9 @@ discount:
 logging:
   pattern:
     correlation: "[%X{correlationId:-}] "
+
+cache:
+  entitlement:
+    ttl: 10m
+    negative-ttl: 30s         # short: a brand-new user's first order must become visible quickly
+    jitter: 0.2               # +/-20% spread so keys written together do not expire together
