@@ -1,0 +1,22 @@
+package com.platform1.discount.budget;
+
+import java.math.BigDecimal;
+
+/**
+ * Spends from a campaign budget, enforcing the campaign total and the per-user cap atomically.
+ * Two implementations (plan Phase 5): {@link SqlBudgetLedger} (Option A) and RedisBudgetLedger (Option B).
+ */
+public interface BudgetLedger {
+
+    /**
+     * Atomically checks and spends {@code amount}.
+     *
+     * @throws BudgetRejectedException if the spend is refused (nothing is spent)
+     */
+    void reserve(String campaignId, String userId, BigDecimal amount);
+
+    /** Gives back a spend that was reserved but could not be recorded (compensation). */
+    void release(String campaignId, String userId, BigDecimal amount);
+
+    String name();
+}

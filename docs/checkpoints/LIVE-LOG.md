@@ -43,3 +43,13 @@ transcript (tool output still visible to the assistant). They are not contempora
 - 2026-11-23 [MEASUREMENT] Session 1 checkpoint: `mvn -B verify` at 468678a + uncommitted checkpoint docs, 23:19 IST, Apple Silicon 16 GB → unit 64/0, IT 21/0, BUILD SUCCESS, 46.8 s.
 - 2026-11-23 [DECISION] Added the step/phase/initiative/session vocabulary to CLAUDE.md and INDEX.md; checkpoint filenames: steps/S<NN>-<scope>-<slug>.md, phases/I<N>-P<M>-<slug>.md, initiatives/I<N>-retrospective.md, sessions/session-<N>-<date>.md.
 - 2026-11-23 [FINDING] Initiative 1 retrospective not written: only 4 of 8 phases done (per rules, it is written when the initiative finishes).
+
+## Session 2 · 2026-11-23 → · Initiative 1, Phase 5 (Budgets and redemption)
+- 2026-11-23 [DECISION] User: S11 onward = I1-P5. Show the overspend with a naive read-then-write ledger first, then Option A (SQL) and Option B (Redis Lua). Phase checkpoint gets a "Defend it" section. Stop after the I1-P5 checkpoint.
+- 2026-11-23 [DECISION] Ultracode on: implement inline (sequential, shared files); before the phase checkpoint run a multi-agent adversarial review workflow over the Phase 5 diff, then fix what it confirms.
+- 2026-11-23 [DECISION] Step plan: S11 ledger port + naive (test-only) + Option A + V4 user_campaign_spend + race experiment; S12 Option B Redis Lua; S13 redemption service + idempotency keys + API; S14 A-vs-B throughput/consistency experiment + docs; review fixes as their own step if needed.
+- 2026-11-23 [DECISION] Per-user cap atomicity needs a counter row per (user, campaign): new table `user_campaign_spend` (deviation from the plan's table list → ADR 0008). Rejected: SUM(redemptions) (racy without a lock, O(n)); SELECT ... FOR UPDATE on campaigns (serializes everything).
+- 2026-11-23 [DECISION] Naive ledger lives in test sources only (it exists to demonstrate the bug, never shippable).
+- 2026-11-23 [MEASUREMENT] `mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=SqlBudgetLedgerIT` → 7/0 incl. races (100 attempts/32 threads on 10.00 → 10 accepted; 40 same-user/16 threads on cap 3.00 → 3 accepted).
+- 2026-11-23 23:29 IST [MEASUREMENT] BudgetRaceExperiment (`-Dit.test=BudgetRaceExperiment`), Apple Silicon 16 GB, Docker Desktop Postgres 16; budget 100.00, 400 attempts × 1.00, 32 threads, 5 runs. naive: accepted 400 every run, overspend 300.00, remaining left at 79.00/78.00/55.00/59.00/73.00 (lost updates hide the decrements). sql (Option A): accepted 100, overspend 0.00, remaining 0.00 every run; 163-254 ms per run.
+- 2026-11-23 [FINDING] Naive overspend did not need any injected delay: 32 threads against local Postgres is enough. The CHECK (budget_remaining >= 0) never fired, because every value naive writes is >= 0.
