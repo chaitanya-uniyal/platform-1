@@ -89,6 +89,12 @@ public class SqlBudgetLedger implements BudgetLedger {
                 .param("amount", amt).param("userId", userId).param("campaignId", campaignId).update();
     }
 
+    @Override
+    public BigDecimal remaining(String campaignId) {
+        return jdbc.sql("SELECT budget_remaining FROM campaigns WHERE campaign_id = :id").param("id", campaignId)
+                .query(BigDecimal.class).optional().orElse(BigDecimal.ZERO);
+    }
+
     private Optional<CampaignLimits> limits(String campaignId) {
         return jdbc.sql("SELECT status, per_user_cap FROM campaigns WHERE campaign_id = :id")
                 .param("id", campaignId)

@@ -46,7 +46,7 @@ class BudgetRaceExperiment {
                 RaceHarness.Outcome o = RaceHarness.race(ledger, c, i -> "u" + i, AMOUNT, ATTEMPTS, THREADS);
                 BigDecimal spentByAcceptance = AMOUNT.multiply(BigDecimal.valueOf(o.accepted()));
                 BigDecimal overspend = spentByAcceptance.subtract(BUDGET).max(BigDecimal.ZERO);
-                BigDecimal remaining = ledgerRemaining(ledger, campaigns, c);
+                BigDecimal remaining = ledger.remaining(c);
                 String line = String.join(",", Instant.now().toString(), ledger.name(), String.valueOf(run),
                         String.valueOf(ATTEMPTS), String.valueOf(THREADS), String.valueOf(o.accepted()),
                         String.valueOf(o.rejected()), String.valueOf(o.errors()), overspend.toPlainString(),
@@ -55,11 +55,6 @@ class BudgetRaceExperiment {
                 append(line);
             }
         }
-    }
-
-    /** Hook for ledgers whose remaining budget does not live in PostgreSQL (Option B overrides this in S12). */
-    BigDecimal ledgerRemaining(BudgetLedger ledger, Campaigns campaigns, String campaignId) {
-        return campaigns.remaining(campaignId);
     }
 
     private static void append(String line) throws IOException {

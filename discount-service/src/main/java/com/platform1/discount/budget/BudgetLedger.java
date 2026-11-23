@@ -18,5 +18,8 @@ public interface BudgetLedger {
     /** Gives back a spend that was reserved but could not be recorded (compensation). */
     void release(String campaignId, String userId, BigDecimal amount);
 
+    /** Current remaining budget as this ledger sees it (PostgreSQL for Option A, Redis for Option B). */
+    BigDecimal remaining(String campaignId);
+
     String name();
 }
