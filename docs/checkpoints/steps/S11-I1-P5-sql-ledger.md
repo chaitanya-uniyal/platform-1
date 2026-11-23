@@ -1,6 +1,6 @@
 # S11 · Initiative 1 › Phase 5 · Option A SQL ledger and the naive-race demonstration
 
-`Session 2 › Initiative 1 › Phase 5 › Step S11 (1 of ? in phase)` · prev: [← S10](S10-housekeeping-checkpoint-system.md) · next: S12 (Option B)
+`Session 2 › Initiative 1 › Phase 5 › Step S11 (1st in phase)` · prev: [← S10](S10-housekeeping-checkpoint-system.md) · next: [S12 →](S12-I1-P5-redis-ledger.md)
 Written 2026-11-23, right after the commit.
 
 ## What we did
