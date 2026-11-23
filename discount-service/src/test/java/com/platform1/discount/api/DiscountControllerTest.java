@@ -6,7 +6,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.platform1.discount.entitlement.Entitlement;
-import com.platform1.discount.entitlement.InMemoryEntitlementStore;
+import com.platform1.discount.entitlement.EntitlementRepository;
+import com.platform1.discount.support.TestcontainersConfig;
 import com.platform1.discount.entitlement.RepeatTier;
 import java.time.Instant;
 import java.util.stream.Collectors;
@@ -19,12 +20,13 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest
+@org.springframework.context.annotation.Import(TestcontainersConfig.class)
 @AutoConfigureMockMvc
 @org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability
 class DiscountControllerTest {
 
     @Autowired MockMvc mvc;
-    @Autowired InMemoryEntitlementStore store;
+    @Autowired EntitlementRepository store;
 
     private static String body(String userId, String items) {
         return "{\"userId\":\"" + userId + "\",\"items\":" + items + "}";
@@ -46,7 +48,7 @@ class DiscountControllerTest {
 
     @Test
     void returningUserGetsTierDiscount() throws Exception {
-        store.put(new Entitlement("gold-user", false, RepeatTier.GOLD, 12, Instant.now()));
+        store.upsertIfNewer(new Entitlement("gold-user", false, RepeatTier.GOLD, 12, Instant.now()));
         evaluate(body("gold-user", "[{\"productId\":\"p1\",\"listPrice\":200.00}]"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[0].rule").value("repeat-tier-default"))

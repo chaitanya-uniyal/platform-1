@@ -1,4 +1,15 @@
+# Credentials come from the environment (no defaults, no secrets in code). For local dev use the
+# "local" profile (application-local.yml, infra/docker-compose.yml).
 spring:
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 1000   # fail fast (ms) instead of piling up requests when the pool is exhausted
+  flyway:
+    enabled: true
   application:
     name: discount-service
   mvc:

@@ -1,0 +1,19 @@
+# Local development stack. Services are added as the plan first needs them.
+# Credentials are for local use only and match discount-service/src/main/resources/application-local.yml.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: discount
+      POSTGRES_USER: discount
+      POSTGRES_PASSWORD: discount
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U discount -d discount"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
