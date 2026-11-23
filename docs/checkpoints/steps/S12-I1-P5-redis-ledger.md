@@ -1,6 +1,6 @@
 # S12 · Initiative 1 › Phase 5 · Option B Redis Lua ledger and the shared ledger contract
 
-`Session 2 › Initiative 1 › Phase 5 › Step S12 (2nd in phase)` · prev: [← S11](S11-I1-P5-sql-ledger.md) · next: S13
+`Session 2 › Initiative 1 › Phase 5 › Step S12 (2nd in phase)` · prev: [← S11](S11-I1-P5-sql-ledger.md) · next: [S13 →](S13-I1-P5-idempotent-redemptions.md)
 Written 2026-11-23, right after the commit.
 
 ## What we did
