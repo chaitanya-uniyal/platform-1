@@ -17,6 +17,6 @@ public record EvaluateResponse(
             String rule,
             String reason) {}
 
-    /** Populated from Phase 6 when an experiment applies. */
+    /** Present only when the user is in a running experiment's traffic (Phase 6); omitted from the JSON otherwise. */
     public record ExperimentInfo(String experimentId, String variant) {}
 }

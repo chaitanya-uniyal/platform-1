@@ -7,6 +7,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import com.platform1.discount.entitlement.EntitlementRepository;
+import com.platform1.discount.experiment.ExperimentRepository;
 import com.platform1.discount.rules.JdbcRuleCatalog;
 import com.platform1.discount.support.TestcontainersConfig;
 import java.math.BigDecimal;
@@ -28,6 +29,7 @@ class EvaluateIoBudgetIT {
     @Autowired EvaluationService service;
     @MockitoSpyBean EntitlementRepository entitlementRepo;
     @MockitoSpyBean JdbcRuleCatalog ruleDb;
+    @MockitoSpyBean ExperimentRepository experimentDb;
 
     private EvaluateRequest request(String user, int items) {
         return new EvaluateRequest(user, IntStream.range(0, items)
@@ -37,12 +39,13 @@ class EvaluateIoBudgetIT {
     @Test
     void fortyItemsCostOneEntitlementLookupAndNoRuleQueriesOnceWarm() {
         service.evaluate(request("io-user", 1));   // warm: loads rules, caches the (absent) user
-        clearInvocations(entitlementRepo, ruleDb);
+        clearInvocations(entitlementRepo, ruleDb, experimentDb);
 
         assertThat(service.evaluate(request("io-user", 40)).items()).hasSize(40);
 
         verify(entitlementRepo, never()).find("io-user");     // served from Redis (negative cache)
         verify(ruleDb, never()).allRules();                   // served from the JVM cache
+        verify(experimentDb, never()).findRunning();          // experiment definition: JVM cache too
     }
 
     @Test
