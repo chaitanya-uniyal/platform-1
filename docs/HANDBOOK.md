@@ -16,6 +16,8 @@ while the optional Redis ledger has one known window (see Open issues). It is a 
 **Architecture (Initiative 1 as built)**
 ```
 catalog/page view ──POST /v1/discounts/evaluate──► discount-service ──► rules engine (rules cached in the JVM)
+                                                        ├── experiment: murmur3(user|experiment) mod 100 → variant
+                                                        │     → rule overrides; exposure → async, deduped ──► exposure_log
                                                         │
                                    entitlement lookup ──┤──► Redis (cache-aside) ──miss──► PostgreSQL (source of truth)
                                                         │
@@ -25,6 +27,7 @@ Kafka orders.placed ──► idempotent consumer ──► PostgreSQL entitleme
         ├── retryable failure (e.g. user not known yet) ──► orders.placed.retry ──► ... ──► orders.placed.dlt
         └── invalid payload (poison pill) ──────────────────────────────────────────────► orders.placed.dlt
 Prometheus metrics at /actuator/prometheus; health at /actuator/health/{liveness,readiness}
+analysis/ab_analysis.py: exposures + orders (CSV) ──► SRM check ──► two-proportion z-test
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -48,10 +51,22 @@ docker compose -f infra/docker-compose.yml down -v     # stop and wipe local dat
 Checked on 2026-11-24 on a fresh stack: evaluate returned 15.99 and 70.00, the first redeem returned 201, and repeating it returned 200
 with `Idempotent-Replayed: true`. The data persists across `down` (without `-v`). A second run on old data returned 18.99, because u1 had
 meanwhile become a BRONZE buyer through a Kafka event, and the redeem returned 200 (replay). Use a new key, or `down -v`, to start clean.
-Experiments (not part of `mvn verify`; they measure, they do not assert):
-`mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=BudgetRaceExperiment` (or `BudgetThroughputExperiment`).
+Run an A/B test locally (checked 2026-11-24 on the same stack: demo-a got `treatment` and 25%, demo-b/c/d got
+`control` and 20%, 4 rows in `exposure_log`; an independent Python Murmur3 gave the same buckets, 82 / 45 / 34 / 38):
+```bash
+docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -c "INSERT INTO experiments VALUES ('first-order-pct', 'first order 20 vs 25', '[{\"name\":\"control\",\"weight\":50},{\"name\":\"treatment\",\"weight\":50,\"overrides\":{\"first-order-default\":{\"percent\":25}}}]', 100, 'RUNNING') ON CONFLICT DO NOTHING;"
+curl -s -X POST localhost:8080/v1/discounts/evaluate -H 'Content-Type: application/json' \
+  -d '{"userId":"demo-a","items":[{"productId":"p1","listPrice":100.00}]}'   # ..."experiment":{"experimentId":"first-order-pct","variant":"treatment"}
+```
+A running app picks up a new or stopped experiment within `experiments.refresh-after` (30 s).
 
-**Status** (last verified 2026-11-24 00:00 IST, `mvn -B verify`, Apple M4, 10 cores, 16 GB)
+Experiments (not part of `mvn verify`; they measure, they do not assert), each run with
+`mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=<name>` from `discount-service/`:
+`BudgetRaceExperiment`, `BudgetThroughputExperiment`, `BucketingExperiment`, and `ConversionSimulationExperiment`
+(add `-Dsim.scenario=aa|ab|ab-broken`; it prints the `python3 analysis/ab_analysis.py ...` command to run next).
+Analysis tests: `python3 -m unittest discover -s discount-service/analysis -v`.
+
+**Status** (last verified 2026-11-24 21:36 IST, `mvn -B verify`, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -59,11 +74,12 @@ Experiments (not part of `mvn verify`; they measure, they do not assert):
 | I1 P3 Storage and caching | done | 62 / 15 |
 | I1 P4 Kafka write path | done | 64 / 21 |
 | I1 P5 Budgets and redemption | done | 71 / 60 |
-| I1 P6 Experimentation · P7 Rollout · P8 Load testing | not started | – |
+| I1 P6 Experimentation | done | 129 / 75 (+ 18 Python) |
+| I1 P7 Rollout · P8 Load testing | not started | – |
 | Initiatives 2, 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
-**The 10 things to understand**
+**The 11 things to understand**
 1. Reads vastly outnumber writes, so the answer is **precomputed** (the entitlement) and cached. The order service is never called on the read path.
 2. "First order" has an explicit definition: refunds count, cancellations don't, guest orders count only once linked.
 3. Order events carry a **snapshot plus a version**, not "something changed". Applying only newer versions makes duplicates and reordering harmless.
@@ -73,7 +89,9 @@ The P1-P4 counts come from re-running `mvn -B verify` at each phase's final comm
 7. **Check and decrement must be one atomic operation.** The naive read-then-write gave away 4× the budget in our test.
 8. An **idempotency key** plus a UNIQUE constraint is what makes retries safe. Claim the key *before* touching the budget.
 9. The Redis budget is faster but has failure windows SQL does not have. SQL is the default for that reason.
-10. Every number in this file was measured on a laptop through Docker Desktop. It shows the mechanism, not production capacity.
+10. Experiments: **hash the user into a bucket** (no stored assignment), log the exposure **at assignment**, and run the
+    **SRM check before any conversion test**. A broken split means the arms are no longer comparable.
+11. Every number in this file was measured on a laptop through Docker Desktop. It shows the mechanism, not production capacity.
 
 ---
 
@@ -569,62 +587,298 @@ that has already written (it reads your own uncommitted row); (3) compensating w
 
 ## Initiative 1, Phase 6: Experimentation
 
-> WORK IN PROGRESS (started 2026-11-24). Notes are added as things happen; the final section replaces this block.
+### What we built
+A/B testing for discount levels, built into the evaluate path, plus the tools to analyse a test. Key files:
+- `experiment/Bucketing`: `murmur3_x86_32(utf8(userId + "|" + experimentId), seed 0)`, read as unsigned, mod 100.
+- `experiment/Experiment`, `Variant`: the definition, its validation, and a **ramp-stable** split of the 100 buckets.
+  A variant can override rule params (for example the first-order percent).
+- `experiment/ExperimentCatalog`: the running experiment, cached in the JVM and validated against the current rules.
+- `experiment/ExposureLogger`, `ExposureRepository`: one exposure per user per experiment, deduplicated, written in
+  the background.
+- `experiment/ExperimentService` + `api/EvaluationService`: assign the user, record the exposure, apply the variant,
+  and return `"experiment": {"experimentId", "variant"}` in the evaluate response.
+- `db/migration/V5__experiment_constraints.sql`: at most one RUNNING experiment, and an index for the analysis export.
+- `rules/*Rule.validate` / `paramNames`: an override is checked when the experiment loads, not when a user hits the rule.
+- `analysis/ab_analysis.py` (Python 3.9, standard library only): the SRM check, then a two-proportion z-test.
+- Test-only: `ConversionSimulationExperiment` (the simulator) and `BucketingExperiment`. Raw data is in `docs/data/phase-6-*`.
+- Metrics: `experiment.requests` and `experiment.users` per variant; `experiment.exposures{result}` and
+  `experiment.exposures.queued`; `experiments.invalid`, `experiments.load.failures`, `experiments.unavailable` and
+  `experiments.definition.age`.
 
-Planned steps: (1) Murmur3 bucketing with ramp-stable variant ranges; (2) experiment catalog (V5 migration, validation,
-JVM cache); (3) deduplicated, asynchronous exposure logging; (4) variants change prices in evaluate and fill the
-`experiment` field; (5) simulator + analysis script (two-proportion z-test, SRM check); (6) failure experiments;
-(7) adversarial review.
+### Why it exists
+Product wants to know whether a bigger first-order discount (25% instead of 20%) brings in enough extra buyers to pay
+for itself. A controlled experiment answers that, and it needs three things done right:
+1. **Assignment.** The same user always sees the same variant, on every instance, without a lookup.
+2. **Exposure.** We know exactly who saw which variant, once per user.
+3. **Analysis.** We can tell a real difference from noise, and we notice when the data itself is broken.
 
-Notes so far:
-- Steps 1-4 committed (9308077, 7d1a97f, 12b572f, 219c10c). `mvn -B verify` after step 4: 122 unit + 73 integration, 0 failures.
-- Murmur3 test vectors come from an independent pure-Python implementation (scratchpad, not committed) that first
-  reproduced the published vectors. commons-codec's one-argument `hash32x86(byte[])` uses seed 104729, not 0.
-- Catalog refusal reasons checked in the log, one per invalid case. The null-param case first logged only `null`
-  (NPE inside `Map.copyOf`); fixed with an explicit check that names the field.
-- Wrong assumptions in my first analysis tests (`python3 -m unittest discover -s discount-service/analysis -v`, 2026-11-24):
-  - `AssertionError: 1 != 2` in `test_only_orders_at_or_after_the_first_exposure_count`: I counted u9 as "ordered but
-    not exposed", but the fixture gives u9 no order. The code was right; the expectation was wrong.
-  - `AssertionError: 0.005212748006570094 not less than 0.001` in `test_uses_the_effective_split_not_the_nominal_weights`:
-    I assumed using nominal 34/33/33 instead of the effective 17/16/16 split would trip SRM at 49,000 users. It gives
-    p=0.0052, which is short of the 0.001 alarm. The bias of the wrong expectation is small per user and needs a larger sample
-    (the test now uses 490,000 users).
-- Calibration (same command, Apple M4, Python 3.9.6, SYNTHETIC): A/A 95/2000 = 0.0475 flagged at alpha 0.05;
-  power 369/400 = 0.922 simulated vs 0.929 normal-approximation theory (n=10,000/arm, 10.0% vs 11.5%);
-  SRM false alarms 1/2000 at p<0.001.
-- Step 5: analysis script fa87558, simulator 5c535bf. Simulation `ab` reran identically (diff of user/variant and order
-  user columns between two runs: no differences).
-- F1 `BucketingExperiment` (2026-11-24, Apple M4). **Wrong assumption:** I expected `String.hashCode` on sequential IDs
-  to be lumpy and to follow signup order. It is the opposite: too even (chi2 3.232 on df 99; lower-tail probability
-  9.95e-55 computed with `ab_analysis._gamma_series`; Murmur3 86.788, p=0.80) and with less cohort drift than Murmur3 (max
-  |share−0.5| per 10k block 0.0012 vs 0.0113). The real defect is cross-experiment correlation: 0.97992 of users land in
-  the same arm of exp-a and exp-b (Murmur3 0.49952), because `h(s+"a")` and `h(s+"b")` differ by exactly 1.
-  Ramp 10→20→50→100%: ramp-stable ranges switched 0 enrolled users at every step; the naive split switched
-  0.509 / 0.491 / 0.505.
-- F2 SRM from a variant-specific failure, scenario `ab-broken` (treatment typo `"campaign-demo": {"percent": "35%"}`),
-  20,000 users, seed 20261124. Faults applied by hand, then reverted (`git diff -- discount-service/src` empty afterwards):
-  R1 = `validateOverrides(...)` commented out + `recordExposure` moved after the item loop; R2 = validation still off,
-  exposure back at assignment. Results: R1 treatment 999 HTTP 500s (all deal-seekers), 8,985 exposure rows for 9,984
-  assigned, SRM chi2 55.942 p=7.46e-14 → exit 2, and the untrusted comparison +0.0116 (p=0.0117); R2 9,984 rows, SRM
-  p=0.821, +0.0055 (p=0.208); final code refuses the experiment (`experiments.invalid`=1, 0 exposures, 0 errors).
-- Step 7 adversarial review (workflow wf_a8304377-6d6: 3 reviewers + 1 skeptic): 18 findings, 14 confirmed (C1 and P1 are
-  one root cause), 4 refuted (S4 commit wording, P2 shutdown ordering is correct, P3 documented operator rule, C4 overriding an
-  inactive rule is legitimate). Confirmed: C1/P1 no JDBC timeout + unbounded final flush; C2 a failed exposure is
-  re-recorded only if the user returns, with a later ts (my "no bias" Javadoc claim was **false**); C3 test cleanup
-  races the background writer (FK); C5 merged-param validation also rejects harmless base-rule keys, so a base-rule edit
-  can stop a running experiment; S1 an arm with 0 users crashes the script (exit 1, not 2); S2 variants missing from
-  `--expected` are silently dropped; S3 nanosecond / `+00` timestamps fail to parse on Python 3.9; P4
-  `experiment.assignments` counts requests, not users; P5 failed catalog refreshes are invisible in metrics; P6 an explicit
-  0 silently means "default"; P7 the analysis-reports header points at diffs the handbook did not contain.
-- Errors while fixing: `ExposureLoggerTest.aFailedWriteIsRetriedWithTheOriginalTimestampWithoutWaitingForTheUser:106 »
-  ArrayIndexOutOfBounds Index 0 out of bounds for length 0` (`mvn -B verify -pl discount-service -Dtest=... -Dit.test=...`):
-  re-stubbing with `when(repo.insert...(anyList()))` CALLS the earlier answer once with an empty list; fixed with
-  `doThrow().doAnswer().when()`. `AssertionError: 0 != 2` in `test_an_empty_arm_is_reported_as_srm_not_a_crash`: my
-  fixture had 2 users, and 2 vs 0 is chi2 2, p 0.16, which is no SRM; the fixed code returned 0 correctly, so the test now uses 30.
-  Regenerating the reports with a wrong path showed that a missing file escaped as a traceback; `main` now catches it (exit 1).
-- After the fixes (2026-11-24 21:36 IST): `mvn -B verify` 129 unit + 75 integration, 0 failures, 1:01 min; Python 18/18;
-  the pg_sleep trigger test shows the write cancelled by the 1 s timeout (log: "canceling statement due to user request");
-  simulations ab / aa / ab-broken reran with identical counts, and the ab user/variant/order columns match the first run.
+### How it works
+**Bucketing.** `bucket = unsigned(murmur3(userId + "|" + experimentId)) mod 100`. Murmur3 scatters similar inputs
+(its "avalanche" property), so a user's bucket in one experiment says nothing about their bucket in another.
+- The experiment ID is part of the key, so each experiment shuffles users independently.
+- `|` is not allowed in IDs, so the key is unambiguous ("ab"+"c" and "a"+"bc" differ).
+- The hash is read as **unsigned**. `Math.abs(Integer.MIN_VALUE)` is negative, and a signed `floorMod` disagrees with
+  other languages (bucket 81 instead of 77 for `user-42|first-order-pct`).
+- Seed 0 is passed explicitly, because commons-codec's one-argument `hash32x86(byte[])` uses seed 104729.
+- There is no stored assignment: any service, or the analysis, can recompute a user's variant.
+
+**Allocation that survives a ramp.** Variant *i* owns buckets `[start_i, start_i + floor(weight_i × traffic / 100))`,
+where `start_i` is the sum of the earlier weights. For a 50/50 test:
+
+| traffic | control | treatment | not in the test |
+|---|---|---|---|
+| 10% | 0-4 | 50-54 | 5-49, 55-99 |
+| 100% | 0-49 | 50-99 | none |
+
+- **Ramping never moves anyone.** Raising traffic only adds buckets to each range, so nobody already in the test switches variant.
+- **The effective split can differ from the weights.** The floor rounds down, so 34/33/33 at 50% gives 17/16/16
+  buckets. `bucketsPerVariant()` returns that effective split, and the SRM check must use it.
+- **Weights must not change while a test runs.** Changing them moves range boundaries, so a new split means a new experiment ID.
+
+**Catalog.**
+- **Where the experiment comes from.** The served experiment is the `experiments` row with `status = 'RUNNING'`.
+  There can be at most one, enforced by a partial unique index.
+- **Caching.** The definition is cached in the JVM with `refreshAfterWrite` (30 s), like the rule cache, so there is
+  no database call on the hot path.
+- **Failed refresh.** A failed refresh keeps the old definition, and `experiments.definition.age` shows how stale it is.
+- **Fail closed on bad config.** A definition is NOT served if it:
+  - does not parse;
+  - has an unknown JSON field (`overides`);
+  - names a rule that does not exist;
+  - uses an override key the rule does not read (`pct`, `GLOD`);
+  - makes the merged params invalid (`"35%"`).
+
+  It is logged and counted as `experiments.invalid`, and users get normal prices.
+- **Fail open on an outage.** If the first load fails, the request is served without an experiment
+  (`experiments.unavailable`) instead of failing.
+
+**Evaluate.**
+1. Load the entitlement (as before).
+2. `assign(user)`: a pure calculation from the cached definition.
+3. **Record the exposure now, before any rule runs.** This is "intent to treat": a failure later in the request
+   cannot remove the user from one arm (see F2).
+4. Apply the variant's overrides to the **current** rules. Override keys win; the rule's other params are kept.
+5. Evaluate as before, and return the experiment and the variant.
+
+**Exposure log** (`ExposureLogger`).
+1. **Repeat views.** An in-JVM set of (experiment, user) pairs (Caffeine, 100,000 entries, 1 h) skips repeat views
+   with no I/O (`result=duplicate`).
+2. **New pairs.** A new pair goes into a bounded queue (10,000 entries). If the queue is full, the exposure is dropped and
+   counted (`dropped`); the request is never blocked.
+3. **Writes.** A background writer runs every 200 ms and inserts batches of 500 with
+   `ON CONFLICT (user_id, experiment_id) DO NOTHING`. The primary key is the real deduplication across instances and
+   restarts, and the first write wins (`logged` / `already_logged`).
+4. **Failed writes.** If a batch fails (database down, or the 5 s statement timeout), the original exposures, with
+   their original timestamps, go back on the queue (`retried`). They are given up after 5 attempts (`failed`). A
+   connection failure ends the run instead of trying every batch. A data error (such as a foreign key) is retried row
+   by row, so one bad row cannot sink a batch, and that row is given up at once.
+5. **Shutdown.** The writer's lifecycle phase stops after the web server has drained its requests, and before the
+   DataSource closes. It then flushes for at most `shutdown-timeout` (5 s).
+
+**Analysis** (`ab_analysis.py`). It joins exposures with orders. A user converts if they have an order at or after
+their first exposure; an earlier order cannot have been caused by the variant.
+1. **SRM check first.** A chi-square goodness-of-fit test compares the observed users per variant with the effective
+   split. If p < 0.001, the report says NOT TRUSTWORTHY and the script exits 2: the arms are no longer comparable,
+   whatever the conversion numbers say.
+2. **Two-proportion z-test** for each variant against control. z and p use the pooled standard error, which assumes
+   no difference; the 95% confidence interval of the difference uses the unpooled one.
+
+Exit codes: 0 = analysed; 2 = SRM; 1 = bad input (a variant missing from `--expected`, an unreadable file or timestamp).
+
+**Simulator** (`ConversionSimulationExperiment`, SYNTHETIC).
+- **Setup.** The real service runs on a random port, with real PostgreSQL and Redis.
+- **Users.** Each new user views one page of 40 products over HTTP. 10% are deal-seekers, whose page also contains `promo-sku-1` (30% campaign).
+- **Conversion.** A user converts with probability `0.04 + 0.003 × d` (plus 0.03 for deal-seekers), where `d` is
+  the highest discount the API actually returned (0 on an error). It never reads the variant name, so a variant only moves
+  conversion if the service really changed prices. Expected rates: control 10.6%, treatment 11.95%.
+- **Reproducibility.** There is one random-number generator per user, seeded from (seed, user index), so reruns are identical.
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| Murmur3 from commons-codec (**new dependency**; version from the Spring Boot BOM, no transitive dependencies) | Hand-rolled Murmur3; Guava; `String.hashCode` | A tested library, pinned by test vectors from an independent implementation; Guava is large; `String.hashCode` correlates experiments (F1) |
+| Key `userId + "\|" + experimentId`, unsigned, seed 0 | Plain concatenation; `Math.abs` / `floorMod` | An unambiguous key; the same bucket in every language |
+| Ramp-stable ranges | Split the enrolled buckets by weight; a second hash for traffic | The naive split moved ~50% of enrolled users per ramp step, ours 0 (F1); one hash keeps the plan's formula |
+| 100 buckets | 10,000 | The plan's formula; 1% steps are enough here; the floor's effect is documented and handled by the SRM split |
+| At most one RUNNING experiment, enforced by a partial unique index (**a deviation**: V5 is not in the plan, and the plan does not restrict this) | Several experiments, or "layers" of mutually exclusive traffic | No interaction between experiments; the response has a single `experiment` field; layers are listed as the production version |
+| A variant = param overrides merged into the CURRENT rules per request | Separate rule rows per variant; a frozen copy of the rules | Rules stay data, and a rule change reaches every arm at the same moment |
+| Fail closed on an invalid experiment | Serve it and let bad params fail | A typo gave 999 errors in one arm (F2) |
+| Check only the override's keys, but the merged values | Check every key of the merged rule (the first version) | The first version let a harmless base-rule edit stop a running experiment (review C5) |
+| Exposure at assignment (intent to treat) | After a successful response | Variant-specific errors then silently remove users: SRM p=7.46e-14 (F2) |
+| Asynchronous batched writes + in-JVM dedupe + the primary key | A synchronous INSERT per request; a Kafka topic; Redis `SET NX` | No database write on the hot path; the key is the guarantee; Kafka for exposures is not in the plan |
+| Retry the original exposure from the queue | Forget it and wait for the user's next request (the first version) | That version lost users who never returned and moved the timestamp later, which biases the result (review C2) |
+| Statement timeout, pgjdbc `socketTimeout`, a bounded final flush | Rely on Hikari's `connection-timeout` | That only bounds borrowing a connection; a stuck write held the writer and could hang shutdown (review C1) |
+| Conversion = an order at or after the first exposure | Any order | An earlier order cannot be caused by the variant |
+| Analysis in Python, standard library only | Java; scipy | The language analysts use; scipy is not installed here; independent of the service's code; verified against closed forms and by calibration |
+| SRM alarm at p < 0.001 | 0.05 | The check runs on every experiment and a false alarm stops it; at 0.001 we saw 1 false alarm in 2,000 runs |
+| Simulated conversion driven by the discount actually returned | A fixed rate per variant label | It proves the service changed prices; each variant still has its own underlying rate, as the plan asks |
+| Simulator as a test-tree `*Experiment` with Testcontainers | A standalone tool against Compose | The same convention as Phase 5; reproducible with one command |
+
+### Wrong assumptions and what actually happened
+| Assumed | What was true |
+|---|---|
+| `String.hashCode` on sequential IDs would be lumpy and follow signup order | It is **too** even (chi2 3.232 on df 99), and drifts less than Murmur3. The real flaw: 97.99% of users land in the same arm of two experiments |
+| Lost exposures do not bias the result (my first Javadoc) | **False.** Recovery depended on the user returning, and returning can depend on the variant (review C2) |
+| Hikari's `connection-timeout` protects the writer | It only bounds borrowing; a stuck statement had no timeout (review C1) |
+| Checking every key of the merged rule is harmless | A base-rule key that pricing ignores made every experiment on that rule invalid (review C5) |
+| Using the nominal 34/33/33 instead of the effective 17/16/16 would trip SRM at 49,000 users | p = 0.0052, short of the 0.001 alarm; the wrong expectation only shows at larger samples (490,000) |
+| 2 users vs 0 is an SRM | chi2 = 2, p = 0.16: not detectable; the test now uses 30 users |
+| Re-stubbing with `when(mock.call(anyList()))` does not call the mock | It calls the earlier answer once, with an empty list |
+
+### Errors and problems faced
+| Error (verbatim) | Command | Root cause | Fix | Verified by |
+|---|---|---|---|---|
+| Log line `Experiment exp-1 is invalid and will not be served: null` | `mvn -B verify -pl discount-service -Dtest=...ExperimentCatalogTest... -Dit.test=ExperimentCatalogIT` | `Map.copyOf` threw an NPE for a null param value | Explicit check that names the field | the log then read `has a null 'percent'` |
+| `AssertionError: 1 != 2` in `test_only_orders_at_or_after_the_first_exposure_count` | `python3 -m unittest discover -s discount-service/analysis -v` | My fixture gave u9 no order | Fixed the expectation | 15/15 |
+| `AssertionError: 0.005212748006570094 not less than 0.001` | same | Wrong assumption (table above) | 490,000 users | 15/15 |
+| `ExposureLoggerTest.aFailedWriteIsRetried...:106 » ArrayIndexOutOfBounds Index 0 out of bounds for length 0` | `mvn -B verify -pl discount-service -Dtest='ExposureLoggerTest,...' -Dit.test='ExposureLoggerIT,...'` | Re-stubbing called the old answer | `doThrow().doAnswer().when()` | 11/11 |
+| `AssertionError: 0 != 2` in `test_an_empty_arm_is_reported_as_srm_not_a_crash` | the Python command above | 2 vs 0 is not an SRM | 30 users, and a check that 2 users no longer crash | 18/18 |
+| `FileNotFoundError: [Errno 2] No such file or directory: '.../scratchpad/sim-aa-exposures.csv'` (traceback, exit 1) | regenerating the reports with a wrong path | `main` did not catch I/O errors | `ERROR: ...` and exit 1 | `missing-file exit=1` |
+
+The adversarial review (workflow `wf_a8304377-6d6`: 3 reviewers, then 1 skeptic over every finding) found 18 issues;
+14 were confirmed (two of them, C1 and P1, share one root cause) and 4 were refuted.
+- **Fixed, with tests:**
+  - C1/P1: no write timeout, and an unbounded final flush.
+  - C2: retry by waiting for the user to return.
+  - C3: the test cleanup race.
+  - C5: base-rule keys stopping an experiment.
+  - P4: the "live split" counter counted requests.
+  - P5: refresh failures were invisible.
+  - P6: an explicit 0 meant "default".
+  - S1: an empty arm crashed the analysis.
+  - S2: an unexpected variant was silently dropped.
+  - S3: timestamp formats failed to parse.
+  - P7: a misleading data-file header.
+- **Refuted:**
+  - S4: commit-message wording; the closed forms hold for every df from 1 to 99.
+  - P2: the shutdown order is correct by Spring's lifecycle.
+  - P3: changing weights mid-test is a documented operator rule; it is listed below.
+  - C4: overriding a currently inactive rule is legitimate.
+
+### Failure experiments
+**F1, bucketing** (`BucketingExperiment`, 100,000 SYNTHETIC sequential IDs; [data](data/phase-6-bucketing-2026-11-24.csv)).
+| Measure | `String.hashCode` | Murmur3 (ours) |
+|---|---|---|
+| Uniformity over 100 buckets, chi2 (df 99) | 3.232: far too even, lower-tail probability 9.95e-55 | 86.788, p = 0.80 (looks random) |
+| Max treatment-share deviation from 0.5 per block of 10,000 consecutive IDs | 0.0012 | 0.0113 (normal sampling noise) |
+| Same arm in two experiments (independent = 0.5) | **0.97992** | 0.49952 |
+
+Why hashCode fails: `h(s + "a")` and `h(s + "b")` differ by exactly 1, so the buckets differ by 1 and users switch arm
+only at the boundaries. Every experiment would then test the same split of users, so their effects mix.
+
+| Ramp step (50/50) | Ramp-stable ranges (ours): enrolled users who switched variant | Naive split of the enrolled buckets |
+|---|---|---|
+| 10% → 20% | 0 of 9,990 | 5,103 of 10,029 (0.509) |
+| 20% → 50% | 0 of 20,095 | 9,683 of 19,712 (0.491) |
+| 50% → 100% | 0 of 49,840 | 25,117 of 49,730 (0.505) |
+
+**F2, SRM from a failure in one arm** (`ConversionSimulationExperiment -Dsim.scenario=ab-broken`, 20,000 users, seed
+20261124; the treatment has the typo `"campaign-demo": {"percent": "35%"}`, which breaks pages showing `promo-sku-1`).
+The faults were applied by hand and then reverted, and `git diff -- discount-service/src` was empty afterwards:
+```diff
+# R1 = both changes; R2 = only the first one
+- validateOverrides(experiment, currentRules);                         // ExperimentCatalog.loadNow
++ // FAULT (temporary, F2): validateOverrides(experiment, currentRules);
+- assignment.ifPresent(a -> experiments.recordExposure(...));          // EvaluationService, before the rules...
++ assignment.ifPresent(a -> experiments.recordExposure(...));          // ...moved after the item loop
+```
+| Run | Treatment HTTP errors | Exposure rows (control / treatment) | SRM | Comparison |
+|---|---|---|---|---|
+| R1: no validation, exposure after evaluation | 999 (every deal-seeker) | 10,016 / **8,985** of 9,984 | chi2 55.942, **p = 7.46e-14**, exit 2 | +0.0116, p = 0.0117, "significant" but flagged NOT TRUSTWORTHY |
+| R2: no validation, exposure at assignment | 999 | 10,016 / 9,984 | p = 0.821 | +0.0055, p = 0.208: the honest effect of the treatment as deployed (model: +0.0045) |
+| Final code | 0 | 0 / 0 | not served | `experiments.invalid` = 1; users get normal prices |
+
+What R1 shows: the deal-seekers silently left the treatment arm, so its rate was measured on a different population.
+The z-test alone would have called a broken treatment a +10.8% win. The SRM check is what caught it. Intent-to-treat
+logging (R2) keeps the arms comparable, so the bug shows up as an error rate instead. Validation stops it before any user sees it.
+
+**Through the real system** (final code; the `code` column of the [data](data/phase-6-conversion-sim-2026-11-24.csv) was added by hand to mark the fault runs;
+[reports](data/phase-6-analysis-reports-2026-11-24.txt)):
+| Scenario | control | treatment | SRM p | Difference, 95% CI, p |
+|---|---|---|---|---|
+| `ab` (20% vs 25%) | 1,072 / 10,060 = 10.66% | 1,197 / 9,940 = 12.04% | 0.396 | +0.0139, [+0.0051, +0.0227], p = 0.002 (model: +0.0135) |
+| `aa` (identical arms) | 1,037 / 9,924 = 10.45% | 1,081 / 10,076 = 10.73% | 0.282 | +0.0028, [−0.0057, +0.0113], p = 0.521 |
+
+`ab` was run three times (twice before the review fixes, once after) with identical assignments, conversions and counts.
+
+Other failure tests that pass (run by `mvn -B verify`):
+- 4 logger instances racing on one user → 1 row, and the first write wins.
+- 32 threads × 5 views × 1,000 users → exactly 1,000 rows.
+- An exposure for a deleted experiment fails alone, without losing the rest of its batch.
+- An insert held 10 s by a `pg_sleep` trigger is cancelled after the 1 s timeout, then written later with its original timestamp.
+- A write that ignores interrupts does not block shutdown: with a 500 ms deadline, `stop()` returns in 0.4-1.5 s (the asserted range).
+- 9 kinds of invalid definition are refused.
+- An invalid experiment falls back to normal prices with no errors.
+
+### Measurements
+Apple M4 (10 cores, 16 GB), Docker Desktop 8 GB, Python 3.9.6, 2026-11-24. All SYNTHETIC.
+- **Calibration** (`python3 -m unittest discover -s discount-service/analysis -v`):
+  - A/A: 95 of 2,000 flagged at α = 0.05 (0.0475; n = 2,000 per arm).
+  - Power: 369 of 400 = 0.922 simulated, against 0.929 from the normal approximation (10,000 per arm, 10.0% vs 11.5%).
+  - SRM false alarms: 1 of 2,000 at p < 0.001.
+- **Simulator wall time** (not a benchmark; a single laptop, Docker networking): 20,000 users over HTTP with 16 client
+  threads took 10.3-16.2 s across 9 runs (`elapsed_ms` in the data; the 16.2 s run is R1). No dropped or failed exposures in any run.
+- **Evaluate latency cost of experiments:** [TBD], Phase 8. Functionally, the warm path does no experiment I/O (`EvaluateIoBudgetIT`).
+- **Tests at the end of the phase:** 129 unit + 75 integration (`mvn -B verify`, 1:01 min), plus 18 Python tests.
+
+### Where it differs from production
+A laptop, synthetic users and orders, one PostgreSQL, and no real traffic. The gaps are:
+- **One experiment at a time, by index.** Production runs many experiments in mutually exclusive layers (or
+  namespaces), each with its own salt.
+- **No admin API.** Experiments are started and stopped by SQL, and nothing enforces that weights stay unchanged or
+  that traffic only goes up. Changing either reassigns users, and the analysis cannot detect it, because the primary
+  key keeps only the first exposure.
+- **Convergence window.** For up to `refresh-after` (30 s) after a start, stop or ramp, instances disagree, so a user
+  routed across instances can see both prices.
+- **Untriggered exposure.** A user is exposed whenever they are assigned, even if the variant could not change their
+  page (a GOLD buyer in a first-order test). That dilutes the effect. Production logs "triggered" exposures, with the
+  same counterfactual condition in every arm.
+- **No guardrail metrics per variant.** There are no error rates or latency per variant; F2's 10% error rate was visible
+  only in the simulator.
+- **Fixed-horizon analysis only.** The test is not safe to peek at repeatedly (no sequential testing), it does not
+  correct for several treatment arms, it reports no revenue or margin metric, and it does no variance reduction (CUPED).
+- **No production export.** Exposures and orders reach the script as CSV files produced by the simulator; production
+  would query a warehouse.
+- **Losses.** Exposures still queued on a SIGKILL are lost. Dropped and given-up exposures are counted, but they can
+  still be biased. The in-JVM dedupe is per instance (100,000 pairs, 1 h).
+- **Partitions not tested.** The pgjdbc `socketTimeout` (30 s) is configured but not exercised. Whether it ends a
+  silent network partition here is [UNVERIFIED].
+- **Overriding an inactive rule.** An override of a currently disabled or out-of-window rule is accepted (by design),
+  and that variant then equals control until the rule is active.
+
+### Defend it
+1. **Why hash-based bucketing instead of storing a random assignment?**
+   - No lookup on the hot path, and no assignment table to keep consistent across instances.
+   - The answer is the same everywhere, including in the analysis.
+   - Ramping is free.
+   - A stored assignment needs a write per new user and a read per request, plus a plan for what happens when the store is down.
+2. **Why Murmur3, and why the experiment ID in the key?** A good hash makes buckets look random and independent between
+   experiments. With `String.hashCode`, 98% of users landed in the same arm of two experiments, so every experiment
+   would test the same group of users.
+3. **What happens when you ramp from 10% to 50%?** Nobody already enrolled switches. Each variant owns a range that
+   only grows. The naive split moved about half of the enrolled users at every step, and each of those users would
+   have seen both prices.
+4. **What is SRM and why check it first?** The observed split must match the configured one. If it doesn't,
+   something removed users unevenly: a bug, bots, or logging that depends on the variant. Then the arms are different
+   populations, and no conversion number can be trusted. In F2 the z-test said "+10.8%, significant" for a broken
+   treatment, and SRM (p = 7e-14) caught it.
+5. **Why log the exposure before evaluating?** That is intent to treat: whoever was assigned is counted, even if their
+   request then fails. Failures become a visible error rate in one arm, instead of silently changing who is in it.
+6. **How is the exposure deduplicated without slowing the read path?** There are two layers:
+   - an in-memory set skips repeat views;
+   - the primary key with `ON CONFLICT DO NOTHING` is the real guarantee, across instances.
+
+   Writes are batched in the background. A failed batch is retried with its original timestamp, and every loss is counted.
+7. **Pooled or unpooled standard error?** Pooled for the test, which assumes no difference. Unpooled for the
+   confidence interval of the difference, which must not assume it away. The implementation was calibrated by
+   simulation: 4.75% false positives at α = 5%, and power 0.92 against 0.93 from theory.
+
+Easy to get wrong:
+1. `Math.abs(hash) % 100`.
+2. Splitting the enrolled buckets by weight, so every ramp reshuffles users.
+3. Logging the exposure only after a successful response.
+4. Comparing SRM against the nominal weights instead of the effective split.
+5. Forgetting that one-argument `hash32x86` has a non-zero seed.
 
 ---
 
@@ -632,26 +886,32 @@ Notes so far:
 
 | Term | Meaning |
 |---|---|
+| A/A test | An experiment whose arms are identical; about α of them should look "significant" by chance, which checks the analysis |
 | Advertised listener (Kafka) | The address a broker tells clients to connect to; it must be reachable, never `0.0.0.0` |
 | At-least-once delivery | Every message arrives one or more times; duplicates are normal |
+| Avalanche (hashing) | A small change in the input changes about half the output bits, so similar IDs land in unrelated buckets |
 | BigDecimal | Java's exact decimal type; used for all money here |
+| Bucket | A number 0-99 computed from (user, experiment); a variant owns a range of buckets |
 | Cache-aside | The app reads the cache, on a miss reads the database, then fills the cache |
 | Caffeine | An in-process Java cache library; here used for single-flight loading and the rule cache |
 | Compensation | Undoing a step that already happened (here: `release` a Redis reservation) |
 | Conditional update | An `UPDATE ... WHERE <condition>` whose affected-row count tells you if the condition held |
+| Confidence interval (95%) | A range built so that 95% of such ranges contain the true difference |
 | Correlation ID | An ID attached to one request and printed in every log line it produces |
 | Dead-letter topic (DLT) | Where messages go after they fail permanently, with the error in the headers |
 | Deadlock | Two transactions each waiting for a lock the other holds; avoided by a consistent lock order |
 | Epoch / fencing token | A number that identifies a version of some state; an action carrying an old one is refused |
 | Exactly-once effects | The result is as if each message was applied once, even if it was delivered several times |
+| Exposure | The record that a user was assigned to a variant (here: one row per user per experiment) |
 | Failsafe / Surefire | Maven plugins: Surefire runs unit tests (`*Test`, `*Tests`), Failsafe runs `*IT` integration tests in `verify` |
 | Flyway | Runs versioned SQL migration files (`V1__...sql`) in order, once each |
 | Graceful shutdown | On stop, finish in-flight requests before exiting |
 | HALF_UP | Rounding where .5 goes up (0.025 → 0.03); what customers expect |
 | Hash tag (Redis) | `{...}` in a key name; keys with the same tag go to the same cluster slot |
 | Hikari | The JDBC connection pool (max 10 connections here) |
-| Idempotent | Doing it twice has the same effect as doing it once |
 | Idempotency key | A client-chosen ID for a request, so retries can be recognised |
+| Idempotent | Doing it twice has the same effect as doing it once |
+| Intent to treat | Count everyone who was assigned, whatever happened afterwards, so failures cannot change who is in an arm |
 | JdbcClient | Spring's fluent API for plain SQL |
 | Jitter | Random spread added to a value (here ±20% on TTLs) |
 | Liveness / readiness probe | Health endpoints: "restart me if this fails" / "don't send me traffic yet" |
@@ -659,26 +919,34 @@ Notes so far:
 | Lua script (Redis) | Code that Redis runs atomically, with no other command in between |
 | MDC | Per-thread logging context (holds the correlation ID) |
 | Micrometer / Prometheus | Metrics library / metrics server that scrapes `/actuator/prometheus` |
+| Murmur3 | A fast, non-cryptographic hash with good avalanche; the same in every language that implements it |
 | N+1 | Doing one query per item instead of one query for all items |
 | Negative caching | Caching "this does not exist" so repeated misses skip the database |
 | Offset (Kafka) | A consumer's position in a partition; committing it means "done up to here" |
+| p-value | How likely a difference at least this large would be if there were really no difference |
 | p50 / p95 / p99 | Latency that 50% / 95% / 99% of requests are faster than |
 | Partition (Kafka) | An ordered slice of a topic; messages with the same key go to the same partition |
 | Poison pill | A message that can never be processed and blocks its partition if not handled |
+| Power | The chance a test detects a real effect of a given size (0.92 here for 10.0% vs 11.5% at 10,000 per arm) |
 | Problem details (RFC 7807) | A standard JSON error body: `type`, `title`, `status`, `detail` |
+| Ramp | Raising an experiment's traffic in steps (10% → 50% → 100%) |
 | Read committed | PostgreSQL's default isolation: each statement sees data committed before it began |
 | `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
 | Row lock | A lock PostgreSQL holds on a row being updated, until the transaction ends |
+| Sample-ratio mismatch (SRM) | The observed split between arms differs from the configured one more than chance allows; the result is then not trustworthy |
 | SCAN vs KEYS (Redis) | SCAN iterates in small batches; KEYS walks everything at once and blocks Redis |
 | Sentinel | A special value meaning "known absent" (here `__absent__`) |
 | Single-flight | Only one caller loads a missing key; concurrent callers wait for that result |
 | Snapshot event | An event carrying the full current state (count + version), not a change |
 | Stampede (thundering herd) | Many requests missing one cache key at once and all hitting the database |
+| Statement timeout | A limit on how long one SQL statement may run before the driver cancels it |
 | Strategy pattern | One interface, one class per variant, chosen at runtime |
 | Testcontainers | Starts real Docker containers (PostgreSQL, Redis, Kafka) for tests |
 | TTL | Time to live: how long a cache entry is kept |
+| Two-proportion z-test | Compares two conversion rates using the normal approximation |
 | Unique constraint | A database rule that no two rows share a value; the last line of defence against duplicates |
 | Upsert / `ON CONFLICT` | Insert, or update if the key exists, in one statement |
+| Variant / arm | One version of the experience in an experiment (control is the unchanged one) |
 | Version guard | Apply a change only if its version is newer than the stored one |
 
 ---
@@ -698,7 +966,13 @@ Notes so far:
 | Kafka image pinned to 3.8.1 (3.9.0 fails with Testcontainers 1.21.4, cause [UNVERIFIED]) | Revisit when upgrading Testcontainers | Phase 4 |
 | Bad rule params fail at evaluation time (a 500 for the users that rule matches; a cold start fails); same-type, same-priority rules tie unpredictably | Should be validated when rules are written | Phases 2-3 |
 | Single-flight is per JVM | N instances → N loads for a cold key | Phase 3 |
-| No CI, Dockerfile, coverage floor, Prometheus/Grafana in compose; k6 not installed (`brew install k6`) | Needed by Phase 8 / Initiative 4 | — |
+| No CI, Dockerfile, coverage floor, Prometheus/Grafana in compose; k6 not installed (`brew install k6`); the Python analysis tests are not run by `mvn verify` | Needed by Phase 8 / Initiative 4 | — |
 | 16 GB RAM may be tight for the Initiative 2 stack (PostgreSQL, Redis, Kafka, ScyllaDB, Dragonfly, Prometheus, Grafana) | Start only what each phase needs | Initiative 2 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |
 | Large campaigns: `load.lua` loads every user key in one call | Needs batching; the size where it becomes a problem is not measured ([TBD]) | Phase 5 |
+| Only one RUNNING experiment (V5 index); no layers | Experiments run one after another | Phase 6 |
+| No experiment admin API; weights or traffic decreases can be changed by SQL mid-test, which silently reassigns users | Operator discipline only; the analysis cannot detect it | Phase 6 |
+| Exposures are not "triggered" (a user is exposed even when the variant cannot change their page) | Dilutes measured effects | Phase 6 |
+| No per-variant guardrail metrics (error rate, latency) | A variant-specific failure is visible only through SRM or the simulator | Phase 6 |
+| Analysis is fixed-horizon: no sequential testing, no multiple-comparison correction, no revenue metric | Peeking or many arms inflate false positives | Phase 6 |
+| pgjdbc `socketTimeout` (30 s) is configured but a silent network partition was not tested | [UNVERIFIED] that it bounds such a hang | Phase 6 |

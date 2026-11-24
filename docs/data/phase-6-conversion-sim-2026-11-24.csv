@@ -11,3 +11,9 @@ fault-r1-no-validation-exposure-after-evaluation,2026-11-24T15:39:02.761110Z,ab-
 fault-r1-no-validation-exposure-after-evaluation,2026-11-24T15:39:02.761178Z,ab-broken,20000,20261124,100,true,treatment,9984,999,999,1119,8985,16214
 fault-r2-no-validation-exposure-at-assignment,2026-11-24T15:39:42.872133Z,ab-broken,20000,20261124,100,true,control,10016,0,1077,1067,10016,12315
 fault-r2-no-validation-exposure-at-assignment,2026-11-24T15:39:42.872189Z,ab-broken,20000,20261124,100,true,treatment,9984,999,999,1119,9984,12315
+final-after-review,2026-11-24T16:07:36.111449Z,ab,20000,20261124,100,true,control,10060,0,1055,1072,10060,11214
+final-after-review,2026-11-24T16:07:36.111570Z,ab,20000,20261124,100,true,treatment,9940,0,1021,1197,9940,11214
+final-after-review,2026-11-24T16:07:59.658172Z,aa,20000,20261124,100,true,control,9924,0,1017,1037,9924,10851
+final-after-review,2026-11-24T16:07:59.658296Z,aa,20000,20261124,100,true,control-b,10076,0,1059,1081,10076,10851
+final-after-review,2026-11-24T16:08:22.232829Z,ab-broken,20000,20261124,100,false,control,10016,0,1077,1067,0,10686
+final-after-review,2026-11-24T16:08:22.233045Z,ab-broken,20000,20261124,100,false,treatment,9984,0,999,1051,0,10686
