@@ -896,6 +896,21 @@ Notes so far:
   (`mvn -B verify -pl discount-service -Dtest='FlagStateTest,FeatureFlagsTest' ... -Dit.test=FeatureFlagsIT`). Running a
   queued Caffeine refresh enqueues follow-up maintenance into the same list; Phase 3's `CachedRuleCatalogTest` already
   drains a copy until the list is empty, and I had not reused that. Fixed the same way; 10/0 + 3/0.
+- Steps 2-4 committed (8b78d84 legacy path + simulator, 1b28a4a routing + shadow); targeted tests all passed first time.
+  The shadow's log shows the expected reasons, e.g. `Shadow mismatch user=rp-shadow reason=first_order
+  served=[first_order=false, tier=BRONZE] shadow=[first_order=true, tier=NONE, version=0]`.
+- Step 5 `RolloutRehearsalExperiment` (2026-11-24, Apple M4, 5,000 SYNTHETIC users, simulator 80 ms + 0-40 ms, 16
+  client threads; run twice, 198 s each; [data](data/phase-7-rollout-rehearsal-2026-11-24.csv) = run 2):
+  - Shadow mismatches equal the generator's prediction at every step, in both runs: 576 / 571 / 545 / 421 / 299 / 0 at
+    0 / 1 / 5 / 25 / 50 / 100%. By reason at 0%: first_order 489 (cancelled-only 372 + guest 79 + lagging users at 0
+    orders), repeat_tier 87. 0 skipped, 0 errors.
+  - Served by precomputed: 47 / 256 / 1,258 / 2,461 / 5,000 of 5,000 at 1 / 5 / 25 / 50 / 100%.
+  - Client-side latency, loopback HTTP: legacy p50 104.7-105.5 ms, p99 125.9-126.7 ms; precomputed p50 1.1-2.0 ms,
+    p99 4.7-8.9 ms.
+  - Order service failing 30% at 25% rollout: legacy 1,169 / 3,742 non-200 (run 1: 1,076), precomputed 0 / 1,258. The
+    shadow only compares successful legacy answers, so mismatches were 300 (run 1: 302) instead of the predicted 421.
+  - Kill switch by plain UPDATE (no invalidate): legacy served after 4.486 / 3.754 / 3.055 s (run 1: 4.459 / 3.805 /
+    3.094), always under the 5 s refresh-after. The delay is 5 s minus the time between the last load and the change.
 
 ---
 
