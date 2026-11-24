@@ -18,4 +18,10 @@ public class FirstOrderRule implements DiscountRule {
         }
         return RuleParams.decimal(def.params(), "percent").map(p -> new RuleMatch(p, "first order"));
     }
+
+    @Override
+    public void validate(DiscountRuleDefinition def) {
+        RuleParams.allowOnly(def, "percent");
+        RuleParams.requireDecimal(def, "percent");
+    }
 }

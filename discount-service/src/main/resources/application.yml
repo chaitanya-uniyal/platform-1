@@ -70,6 +70,9 @@ cache:
   rules:
     refresh-after: 30s        # rules are few and hot: served from the JVM, refreshed in the background
 
+experiments:
+  refresh-after: 30s          # a started/stopped experiment reaches each instance within about this long
+
 events:
   orders-placed:
     topic: orders.placed

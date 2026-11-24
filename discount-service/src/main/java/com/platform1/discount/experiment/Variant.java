@@ -1,6 +1,9 @@
 package com.platform1.discount.experiment;
 
+import com.platform1.discount.rules.DiscountRuleDefinition;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -27,6 +30,12 @@ public record Variant(String name, int weight, Map<String, Map<String, Object>> 
             if (params == null || params.isEmpty()) {
                 throw new IllegalArgumentException("variant " + name + " override for " + ruleId + " has no params");
             }
+            params.forEach((key, value) -> {
+                if (value == null) {
+                    throw new IllegalArgumentException(
+                            "variant " + name + " override for " + ruleId + " has a null '" + key + "'");
+                }
+            });
             copy.put(ruleId, Map.copyOf(params));
         });
         overrides = Map.copyOf(copy);
@@ -34,5 +43,26 @@ public record Variant(String name, int weight, Map<String, Map<String, Object>> 
 
     public static Variant control(String name, int weight) {
         return new Variant(name, weight, Map.of());
+    }
+
+    /**
+     * The rules as this variant's users see them: each overridden rule gets its params merged with the override
+     * (override keys win, other keys are kept). Applied per request to the CURRENT rules, so a rule change reaches
+     * every variant at the same time. Rules without an override, and the list itself, are returned unchanged.
+     */
+    public List<DiscountRuleDefinition> applyTo(List<DiscountRuleDefinition> rules) {
+        if (overrides.isEmpty()) {
+            return rules;
+        }
+        return rules.stream().map(rule -> {
+            Map<String, Object> override = overrides.get(rule.ruleId());
+            if (override == null) {
+                return rule;
+            }
+            Map<String, Object> params = new HashMap<>(rule.params());
+            params.putAll(override);
+            return new DiscountRuleDefinition(rule.ruleId(), rule.type(), params, rule.priority(),
+                    rule.activeFrom(), rule.activeTo(), rule.enabled());
+        }).toList();
     }
 }

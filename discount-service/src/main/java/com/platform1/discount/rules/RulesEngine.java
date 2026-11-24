@@ -41,6 +41,13 @@ public class RulesEngine {
         return AppliedDiscount.none();
     }
 
+    /** @throws IllegalStateException if the rule's params are invalid for its type */
+    public void validate(DiscountRuleDefinition rule) {
+        strategies.stream().filter(s -> s.type() == rule.type()).findFirst()
+                .orElseThrow(() -> new IllegalStateException("no strategy for rule type " + rule.type()))
+                .validate(rule);
+    }
+
     private AppliedDiscount applied(DiscountRuleDefinition rule, RuleMatch match) {
         BigDecimal percent = match.percent().min(maxPercent).setScale(2, RoundingMode.HALF_UP);
         String reason = percent.compareTo(match.percent()) < 0 ? match.reason() + " (capped)" : match.reason();

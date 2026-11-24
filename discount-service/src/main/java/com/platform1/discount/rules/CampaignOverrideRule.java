@@ -22,4 +22,14 @@ public class CampaignOverrideRule implements DiscountRule {
         return RuleParams.decimal(def.params(), "percent")
                 .map(p -> new RuleMatch(p, "campaign override " + def.ruleId()));
     }
+
+    @Override
+    public void validate(DiscountRuleDefinition def) {
+        RuleParams.allowOnly(def, "percent", "productIds");
+        RuleParams.requireDecimal(def, "percent");
+        Object products = def.params().get("productIds");
+        if (products != null && !(products instanceof Collection<?> ids && ids.stream().allMatch(String.class::isInstance))) {
+            throw new IllegalStateException("rule " + def.ruleId() + ": 'productIds' must be a list of strings");
+        }
+    }
 }
