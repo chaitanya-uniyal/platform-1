@@ -567,6 +567,17 @@ that has already written (it reads your own uncommitted row); (3) compensating w
 
 ---
 
+## Initiative 1, Phase 6: Experimentation
+
+> WORK IN PROGRESS (started 2026-11-24). Notes are added as things happen; the final section replaces this block.
+
+Planned steps: (1) Murmur3 bucketing with ramp-stable variant ranges; (2) experiment catalog (V5 migration, validation,
+JVM cache); (3) deduplicated, asynchronous exposure logging; (4) variants change prices in evaluate and fill the
+`experiment` field; (5) simulator + analysis script (two-proportion z-test, SRM check); (6) failure experiments;
+(7) adversarial review.
+
+---
+
 ## Glossary
 
 | Term | Meaning |
