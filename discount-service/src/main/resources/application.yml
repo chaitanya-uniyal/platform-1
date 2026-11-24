@@ -84,6 +84,11 @@ experiments:
     max-attempts: 5           # per exposure, retried every flush-interval, then given up (counted as failed)
     shutdown-timeout: 5s      # total budget for the final flush on shutdown
 
+rollout:
+  flag-refresh-after: 5s      # kill-switch delay per instance: a flag change is served within about this long
+  shadow-threads: 2           # background threads computing the shadow path
+  shadow-queue: 1000          # shadow comparisons waiting; beyond this they are skipped and counted
+
 events:
   orders-placed:
     topic: orders.placed

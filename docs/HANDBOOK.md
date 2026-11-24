@@ -882,6 +882,23 @@ Easy to get wrong:
 
 ---
 
+## Initiative 1, Phase 7: Rollout machinery
+
+> WORK IN PROGRESS (started 2026-11-24). Notes are added as things happen; the final section replaces this block.
+
+Planned steps: (1) `feature_flags` table (V6) with a short JVM cache, and a percentage ramp using the Phase 6
+bucketing; (2) a simulated slow order service and a legacy client with timeouts; (3) per-request routing between the
+legacy and precomputed paths; (4) shadow mode with `discount_shadow_mismatch_total`; (5) a rollout simulation (shadow →
+canary steps → kill switch); (6) adversarial review.
+
+Notes so far:
+- Step 1 error: `FeatureFlagsTest.aChangeIsSeenAfterTheRefreshInterval:56 » ConcurrentModification`
+  (`mvn -B verify -pl discount-service -Dtest='FlagStateTest,FeatureFlagsTest' ... -Dit.test=FeatureFlagsIT`). Running a
+  queued Caffeine refresh enqueues follow-up maintenance into the same list; Phase 3's `CachedRuleCatalogTest` already
+  drains a copy until the list is empty, and I had not reused that. Fixed the same way; 10/0 + 3/0.
+
+---
+
 ## Glossary
 
 | Term | Meaning |
