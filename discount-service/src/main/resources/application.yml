@@ -72,6 +72,13 @@ cache:
 
 experiments:
   refresh-after: 30s          # a started/stopped experiment reaches each instance within about this long
+  exposure:                   # asynchronous, deduplicated exposure log (ExposureLogger)
+    queue-capacity: 10000     # when full, exposures are dropped and counted, never blocking a request
+    batch-size: 500
+    flush-interval: 200ms
+    dedupe-max-entries: 100000
+    dedupe-ttl: 1h
+    shutdown-timeout: 5s
 
 events:
   orders-placed:

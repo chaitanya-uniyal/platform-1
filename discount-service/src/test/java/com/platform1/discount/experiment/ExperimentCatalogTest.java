@@ -43,7 +43,7 @@ class ExperimentCatalogTest {
             new DiscountRuleDefinition("first-order-default", RuleType.FIRST_ORDER, Map.of("percent", 20), 10,
                     null, null, true));
     private final ExperimentCatalog catalog = new ExperimentCatalog(repo, () -> rules, engine, new ObjectMapper(),
-            metrics, new ExperimentProperties(Duration.ofSeconds(30)), nanos::get, queued::add);
+            metrics, new ExperimentProperties(Duration.ofSeconds(30), null), nanos::get, queued::add);
 
     private static ExperimentRepository.Row row(String variants) {
         return new ExperimentRepository.Row("exp-1", "first order level", variants, 100, "RUNNING");
