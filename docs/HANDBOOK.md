@@ -576,6 +576,23 @@ JVM cache); (3) deduplicated, asynchronous exposure logging; (4) variants change
 `experiment` field; (5) simulator + analysis script (two-proportion z-test, SRM check); (6) failure experiments;
 (7) adversarial review.
 
+Notes so far:
+- Steps 1-4 committed (9308077, 7d1a97f, 12b572f, 219c10c). `mvn -B verify` after step 4: 122 unit + 73 integration, 0 failures.
+- Murmur3 test vectors come from an independent pure-Python implementation (scratchpad, not committed) that first
+  reproduced the published vectors. commons-codec's one-argument `hash32x86(byte[])` uses seed 104729, not 0.
+- Catalog refusal reasons checked in the log, one per invalid case. The null-param case first logged only `null`
+  (NPE inside `Map.copyOf`); fixed with an explicit check that names the field.
+- Wrong assumptions in my first analysis tests (`python3 -m unittest discover -s discount-service/analysis -v`, 2026-11-24):
+  - `AssertionError: 1 != 2` in `test_only_orders_at_or_after_the_first_exposure_count`: I counted u9 as "ordered but
+    not exposed", but the fixture gives u9 no order. The code was right; the expectation was wrong.
+  - `AssertionError: 0.005212748006570094 not less than 0.001` in `test_uses_the_effective_split_not_the_nominal_weights`:
+    I assumed using nominal 34/33/33 instead of the effective 17/16/16 split would trip SRM at 49,000 users. It gives
+    p=0.0052, which is short of the 0.001 alarm. The bias of the wrong expectation is small per user and needs a larger sample
+    (the test now uses 490,000 users).
+- Calibration (same command, Apple M4, Python 3.9.6, SYNTHETIC): A/A 95/2000 = 0.0475 flagged at alpha 0.05;
+  power 369/400 = 0.922 simulated vs 0.929 normal-approximation theory (n=10,000/arm, 10.0% vs 11.5%);
+  SRM false alarms 1/2000 at p<0.001.
+
 ---
 
 ## Glossary
