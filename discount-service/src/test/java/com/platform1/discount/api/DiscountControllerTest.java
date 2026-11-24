@@ -27,6 +27,9 @@ class DiscountControllerTest {
 
     @Autowired MockMvc mvc;
     @Autowired EntitlementRepository store;
+    @Autowired org.springframework.jdbc.core.simple.JdbcClient jdbc;
+    @Autowired com.platform1.discount.rollout.FeatureFlags featureFlags;
+    @Autowired com.platform1.discount.legacy.SimulatedOrderService orderService;
 
     private static String body(String userId, String items) {
         return "{\"userId\":\"" + userId + "\",\"items\":" + items + "}";
@@ -128,5 +131,27 @@ class DiscountControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
                         .string(org.hamcrest.Matchers.containsString("discount_evaluate_seconds_bucket")));
+    }
+
+    @Test
+    void shadowMismatchesAreExportedUnderThePlansMetricName() throws Exception {
+        var flags = new com.platform1.discount.rollout.Flags(jdbc, featureFlags);
+        orderService.put("dc-shadow", java.util.List.of(new com.platform1.discount.legacy.OrderHistory.Order(
+                "o1", com.platform1.discount.entitlement.OrderStatus.CANCELLED, true)));
+        flags.set(com.platform1.discount.rollout.Flag.PRECOMPUTED_READ_PATH, 0, true);
+        try {
+            evaluate(body("dc-shadow", "[{\"productId\":\"p\",\"listPrice\":1.00}]")).andExpect(status().isOk());
+            String scrape = "";
+            for (int i = 0; i < 100 && !scrape.contains("discount_shadow_mismatch_total{reason=\"first_order\"}"); i++) {
+                Thread.sleep(50);
+                scrape = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/actuator/prometheus")).andReturn().getResponse().getContentAsString();
+            }
+            org.assertj.core.api.Assertions.assertThat(scrape)
+                    .contains("discount_shadow_mismatch_total{reason=\"first_order\"}")
+                    .contains("discount_evaluate_seconds_count{path=\"legacy\"}");
+        } finally {
+            flags.reset();
+        }
     }
 }
