@@ -1,0 +1,66 @@
+# Phase 6 analysis reports, 2026-11-24, Apple M4 (10 cores, 16 GB), Python 3.9.6. SYNTHETIC data.
+# Inputs: ConversionSimulationExperiment, 20,000 users, seed 20261124, traffic 100. Fault runs: code diffs in HANDBOOK Phase 6.
+
+=== ab (final code)
+$ python3 analysis/ab_analysis.py --exposures <ab>-exposures.csv --orders <ab>-orders.csv --experiment sim-ab --expected control=50,treatment=50 --control control
+SYNTHETIC DATA: this shows the mechanism, not a business result.
+
+variant           users  converted     rate
+control           10060       1072   0.1066
+treatment          9940       1197   0.1204
+(users with orders but no exposure, ignored: 0)
+
+SRM check: chi2=0.720 df=1 p=0.396 (expected control=10000.0, treatment=10000.0)
+SRM: none detected at p < 0.001.
+
+treatment vs control: diff=+0.0139 (+13.0% relative), 95% CI [+0.0051, +0.0227], z=3.091, p=0.002
+  -> significant at alpha=0.05
+exit=0
+
+=== aa (final code)
+$ python3 analysis/ab_analysis.py --exposures <aa>-exposures.csv --orders <aa>-orders.csv --experiment sim-aa --expected control=50,control-b=50 --control control
+SYNTHETIC DATA: this shows the mechanism, not a business result.
+
+variant           users  converted     rate
+control            9924       1037   0.1045
+control-b         10076       1081   0.1073
+(users with orders but no exposure, ignored: 0)
+
+SRM check: chi2=1.155 df=1 p=0.282 (expected control=10000.0, control-b=10000.0)
+SRM: none detected at p < 0.001.
+
+control-b vs control: diff=+0.0028 (+2.7% relative), 95% CI [-0.0057, +0.0113], z=0.641, p=0.521
+  -> not significant at alpha=0.05
+exit=0
+
+=== ab-broken R1 (FAULT: validation off + exposure after evaluation)
+$ python3 analysis/ab_analysis.py --exposures <ab-broken R1>-exposures.csv --orders <ab-broken R1>-orders.csv --experiment sim-ab-broken --expected control=50,treatment=50 --control control
+SYNTHETIC DATA: this shows the mechanism, not a business result.
+
+variant           users  converted     rate
+control           10016       1067   0.1065
+treatment          8985       1061   0.1181
+(users with orders but no exposure, ignored: 58)
+
+SRM check: chi2=55.942 df=1 p=7.46e-14 (expected control=9500.5, treatment=9500.5)
+SRM DETECTED (p < 0.001): the arms are not comparable. The comparison below is NOT TRUSTWORTHY; find the cause first.
+
+treatment vs control: diff=+0.0116 (+10.8% relative), 95% CI [+0.0026, +0.0206], z=2.522, p=0.0117
+  -> significant at alpha=0.05
+exit=2
+
+=== ab-broken R2 (FAULT: validation off, exposure at assignment)
+$ python3 analysis/ab_analysis.py --exposures <ab-broken R2>-exposures.csv --orders <ab-broken R2>-orders.csv --experiment sim-ab-broken --expected control=50,treatment=50 --control control
+SYNTHETIC DATA: this shows the mechanism, not a business result.
+
+variant           users  converted     rate
+control           10016       1067   0.1065
+treatment          9984       1119   0.1121
+(users with orders but no exposure, ignored: 0)
+
+SRM check: chi2=0.051 df=1 p=0.821 (expected control=10000.0, treatment=10000.0)
+SRM: none detected at p < 0.001.
+
+treatment vs control: diff=+0.0055 (+5.2% relative), 95% CI [-0.0031, +0.0142], z=1.258, p=0.208
+  -> not significant at alpha=0.05
+exit=0

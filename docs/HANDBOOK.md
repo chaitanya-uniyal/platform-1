@@ -592,6 +592,21 @@ Notes so far:
 - Calibration (same command, Apple M4, Python 3.9.6, SYNTHETIC): A/A 95/2000 = 0.0475 flagged at alpha 0.05;
   power 369/400 = 0.922 simulated vs 0.929 normal-approximation theory (n=10,000/arm, 10.0% vs 11.5%);
   SRM false alarms 1/2000 at p<0.001.
+- Step 5: analysis script fa87558, simulator 5c535bf. Simulation `ab` reran identically (diff of user/variant and order
+  user columns between two runs: no differences).
+- F1 `BucketingExperiment` (2026-11-24, Apple M4). **Wrong assumption:** I expected `String.hashCode` on sequential IDs
+  to be lumpy and to follow signup order. It is the opposite: too even (chi2 3.232 on df 99; lower-tail probability
+  9.95e-55 computed with `ab_analysis._gamma_series`; Murmur3 86.788, p=0.80) and with less cohort drift than Murmur3 (max
+  |share−0.5| per 10k block 0.0012 vs 0.0113). The real defect is cross-experiment correlation: 0.97992 of users land in
+  the same arm of exp-a and exp-b (Murmur3 0.49952), because `h(s+"a")` and `h(s+"b")` differ by exactly 1.
+  Ramp 10→20→50→100%: ramp-stable ranges switched 0 enrolled users at every step; the naive split switched
+  0.509 / 0.491 / 0.505.
+- F2 SRM from a variant-specific failure, scenario `ab-broken` (treatment typo `"campaign-demo": {"percent": "35%"}`),
+  20,000 users, seed 20261124. Faults applied by hand, then reverted (`git diff -- discount-service/src` empty afterwards):
+  R1 = `validateOverrides(...)` commented out + `recordExposure` moved after the item loop; R2 = validation still off,
+  exposure back at assignment. Results: R1 treatment 999 HTTP 500s (all deal-seekers), 8,985 exposure rows for 9,984
+  assigned, SRM chi2 55.942 p=7.46e-14 → exit 2, and the untrusted comparison +0.0116 (p=0.0117); R2 9,984 rows, SRM
+  p=0.821, +0.0055 (p=0.208); final code refuses the experiment (`experiments.invalid`=1, 0 exposures, 0 errors).
 
 ---
 

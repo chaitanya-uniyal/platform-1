@@ -1,0 +1,13 @@
+measure,hash,value,detail
+uniformity_chi2_df99,murmur3,86.78800000000005,"min=911 max=1087 expected=1000.0"
+cohort_max_abs_deviation_from_0.5,murmur3,0.011299999999999977,"treatment share per 10k block: 0.4921 0.5028 0.4917 0.4975 0.5113 0.5060 0.5065 0.5078 0.5030 0.5083"
+cross_experiment_same_arm_share,murmur3,0.49952,"exp-a vs exp-b, 50/50 each"
+uniformity_chi2_df99,string-hashcode,3.232,"min=990 max=1013 expected=1000.0"
+cohort_max_abs_deviation_from_0.5,string-hashcode,0.0011999999999999789,"treatment share per 10k block: 0.4997 0.5002 0.5006 0.4996 0.5012 0.5010 0.5002 0.5002 0.5003 0.5007"
+cross_experiment_same_arm_share,string-hashcode,0.97992,"exp-a vs exp-b, 50/50 each"
+ramp_switched_share,ramp-stable-ranges,0.0,"10%->20% enrolled_before=9990 switched=0"
+ramp_switched_share,ramp-stable-ranges,0.0,"20%->50% enrolled_before=20095 switched=0"
+ramp_switched_share,ramp-stable-ranges,0.0,"50%->100% enrolled_before=49840 switched=0"
+ramp_switched_share,naive-split-of-enrolled,0.5088244092132815,"10%->20% enrolled_before=10029 switched=5103"
+ramp_switched_share,naive-split-of-enrolled,0.49122362012987014,"20%->50% enrolled_before=19712 switched=9683"
+ramp_switched_share,naive-split-of-enrolled,0.5050673637643274,"50%->100% enrolled_before=49730 switched=25117"
