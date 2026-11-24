@@ -4,3 +4,10 @@ spring:
     url: jdbc:postgresql://localhost:5432/discount
     username: discount
     password: discount
+
+# SIMULATED order service for the legacy read path (Phase 7), on its own port.
+legacy:
+  order-service:
+    simulator:
+      enabled: true
+      port: 8090

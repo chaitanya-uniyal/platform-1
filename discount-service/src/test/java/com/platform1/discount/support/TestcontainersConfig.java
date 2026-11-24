@@ -1,5 +1,9 @@
 package com.platform1.discount.support;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.platform1.discount.legacy.LegacyProperties;
+import com.platform1.discount.legacy.SimulatedOrderService;
+import java.time.Duration;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
@@ -25,6 +29,13 @@ public class TestcontainersConfig {
     @ServiceConnection(name = "redis")
     GenericContainer<?> redis() {
         return new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+    }
+
+    /** The SIMULATED order service for the legacy read path, on a random port, fast by default (tests slow it down). */
+    @Bean(initMethod = "start", destroyMethod = "stop")
+    SimulatedOrderService simulatedOrderService(ObjectMapper json) {
+        return new SimulatedOrderService(json, new LegacyProperties.Simulator(true, 0, 16,
+                Duration.ofMillis(2), Duration.ZERO, 0.0));
     }
 
     @Bean

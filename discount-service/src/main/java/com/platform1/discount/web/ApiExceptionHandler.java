@@ -75,6 +75,16 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem;
     }
 
+    /** The legacy read path's dependency failed: a temporary condition, so 503 (retryable), not 500. */
+    @ExceptionHandler(com.platform1.discount.legacy.LegacyLookupException.class)
+    ProblemDetail handleLegacyLookup(com.platform1.discount.legacy.LegacyLookupException ex) {
+        log.warn("Legacy read path unavailable: {}", ex.getMessage());
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                "A dependency did not answer in time; retry later");
+        problem.setTitle("Service unavailable");
+        return problem;
+    }
+
     /** Never leak internals to callers; the correlation ID in the log is the way to find the cause. */
     @ExceptionHandler(Exception.class)
     ProblemDetail handleUnexpected(Exception ex) {
