@@ -99,7 +99,7 @@ class ConversionSimulationExperiment {
         }
         String experimentId = "sim-" + scenario;
 
-        Experiments experiments = new Experiments(jdbc, catalog);
+        Experiments experiments = new Experiments(jdbc, catalog, exposures);
         experiments.deleteAll();
         experiments.insert(experimentId, variants, traffic, "RUNNING");
         boolean served = catalog.running().isPresent();

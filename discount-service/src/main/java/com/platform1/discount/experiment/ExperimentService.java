@@ -35,12 +35,17 @@ public class ExperimentService {
     }
 
     /**
-     * Never blocks or throws (see {@link ExposureLogger#record}). The per-variant counter lets a dashboard watch the
-     * split live; the exposure table is the deduplicated record used for analysis.
+     * Never blocks or throws (see {@link ExposureLogger#record}). Two counters per variant:
+     * {@code experiment.requests} counts evaluate calls (traffic per variant), and {@code experiment.users} counts new
+     * (experiment, user) pairs on this instance, which is what a live split check needs: a variant that makes users
+     * browse more would skew the request counts without any real sample-ratio mismatch. Across N instances a user can
+     * be counted once per instance, equally in every variant. The exposure table remains the record for analysis.
      */
     public void recordExposure(String userId, Assignment assignment, Instant now) {
-        metrics.counter("experiment.assignments", "experiment", assignment.experimentId(),
-                "variant", assignment.variant().name()).increment();
-        exposures.record(new Exposure(userId, assignment.experimentId(), assignment.variant().name(), now));
+        String experiment = assignment.experimentId(), variant = assignment.variant().name();
+        metrics.counter("experiment.requests", "experiment", experiment, "variant", variant).increment();
+        if (exposures.record(new Exposure(userId, experiment, variant, now))) {
+            metrics.counter("experiment.users", "experiment", experiment, "variant", variant).increment();
+        }
     }
 }

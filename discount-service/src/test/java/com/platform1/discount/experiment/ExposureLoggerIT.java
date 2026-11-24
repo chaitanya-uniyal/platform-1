@@ -28,12 +28,14 @@ class ExposureLoggerIT {
 
     @Autowired JdbcClient jdbc;
     @Autowired ExperimentCatalog catalog;
+    @Autowired ExposureLogger exposures;
     @Autowired ExposureRepository repository;
+    @Autowired javax.sql.DataSource dataSource;
     Experiments experiments;
 
     @BeforeEach
     void setUp() {
-        experiments = new Experiments(jdbc, catalog);
+        experiments = new Experiments(jdbc, catalog, exposures);
         experiments.deleteAll();
         experiments.insert("exp-log", Experiments.FIRST_ORDER_25, 100, "STOPPED");
     }
@@ -125,6 +127,46 @@ class ExposureLoggerIT {
         logger.flush();
         assertThat(rows("experiment_id = 'exp-log'")).isEqualTo(2);
         assertThat(metrics.counter("experiment.exposures", "result", "failed").count()).isEqualTo(1);
+    }
+
+    @Test
+    void aStuckInsertTimesOutAndIsRetriedLaterWithItsOriginalTimestamp() {
+        // A trigger that sleeps 10 s for one user stands in for a locked or overloaded database.
+        jdbc.sql("""
+                CREATE OR REPLACE FUNCTION test_slow_exposure() RETURNS trigger AS $$
+                BEGIN IF NEW.user_id = 'u-slow' THEN PERFORM pg_sleep(10); END IF; RETURN NEW; END $$
+                LANGUAGE plpgsql""").update();
+        jdbc.sql("CREATE TRIGGER test_slow_exposure BEFORE INSERT ON exposure_log "
+                + "FOR EACH ROW EXECUTE FUNCTION test_slow_exposure()").update();
+        try {
+            SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+            ExposureLogger logger = new ExposureLogger(new ExposureRepository(dataSource, 1), metrics,
+                    new ExperimentProperties(Duration.ofSeconds(30), null));
+            logger.record(new Exposure("u-slow", "exp-log", "control", T0));
+
+            long started = System.nanoTime();
+            logger.flush();
+            long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+            assertThat(elapsedMs).isBetween(900L, 4_000L);   // the 1 s statement timeout, not the 10 s sleep
+            assertThat(metrics.counter("experiment.exposures", "result", "retried").count()).isEqualTo(1);
+            assertThat(rows("user_id = 'u-slow'")).isZero();
+
+            jdbc.sql("DROP TRIGGER test_slow_exposure ON exposure_log").update();   // the database recovers
+            logger.flush();
+            assertThat(rows("user_id = 'u-slow'")).isEqualTo(1);
+            Instant ts = jdbc.sql("SELECT ts FROM exposure_log WHERE user_id = 'u-slow'")
+                    .query(java.time.OffsetDateTime.class).single().toInstant();
+            assertThat(ts).isEqualTo(T0);
+        } finally {
+            jdbc.sql("DROP TRIGGER IF EXISTS test_slow_exposure ON exposure_log").update();
+            jdbc.sql("DROP FUNCTION IF EXISTS test_slow_exposure()").update();
+        }
+    }
+
+    @Test
+    void theDatasourceHasASocketTimeoutBackstop() {
+        var hikari = (com.zaxxer.hikari.HikariDataSource) dataSource;
+        assertThat(hikari.getDataSourceProperties().getProperty("socketTimeout")).isEqualTo("30");
     }
 
     @Test

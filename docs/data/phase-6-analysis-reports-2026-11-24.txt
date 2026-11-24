@@ -1,8 +1,12 @@
-# Phase 6 analysis reports, 2026-11-24, Apple M4 (10 cores, 16 GB), Python 3.9.6. SYNTHETIC data.
-# Inputs: ConversionSimulationExperiment, 20,000 users, seed 20261124, traffic 100. Fault runs: code diffs in HANDBOOK Phase 6.
+# Phase 6 analysis reports. Simulations ran 2026-11-24 on an Apple M4 (10 cores, 16 GB), Docker Desktop 8 GB; analysis with Python 3.9.6.
+# SYNTHETIC data. Inputs: ConversionSimulationExperiment, 20,000 users, seed 20261124, traffic 100%.
+# The per-user CSVs (target/experiments/sim-<scenario>-{exposures,orders}.csv) are not committed: the final-code runs are
+# reproducible from the seed (two ab runs were identical). The fault runs need the temporary code changes described in
+# docs/HANDBOOK.md, Phase 6, Failure experiments (F2), which also gives the exact diff.
+# Regenerated after the review fixes to ab_analysis.py; the report bodies are unchanged from the first run.
 
 === ab (final code)
-$ python3 analysis/ab_analysis.py --exposures <ab>-exposures.csv --orders <ab>-orders.csv --experiment sim-ab --expected control=50,treatment=50 --control control
+$ python3 analysis/ab_analysis.py --exposures target/experiments/sim-ab-exposures.csv --orders target/experiments/sim-ab-orders.csv --experiment sim-ab --expected control=50,treatment=50 --control control
 SYNTHETIC DATA: this shows the mechanism, not a business result.
 
 variant           users  converted     rate
@@ -18,7 +22,7 @@ treatment vs control: diff=+0.0139 (+13.0% relative), 95% CI [+0.0051, +0.0227],
 exit=0
 
 === aa (final code)
-$ python3 analysis/ab_analysis.py --exposures <aa>-exposures.csv --orders <aa>-orders.csv --experiment sim-aa --expected control=50,control-b=50 --control control
+$ python3 analysis/ab_analysis.py --exposures target/experiments/sim-aa-exposures.csv --orders target/experiments/sim-aa-orders.csv --experiment sim-aa --expected control=50,control-b=50 --control control
 SYNTHETIC DATA: this shows the mechanism, not a business result.
 
 variant           users  converted     rate
@@ -34,7 +38,7 @@ control-b vs control: diff=+0.0028 (+2.7% relative), 95% CI [-0.0057, +0.0113], 
 exit=0
 
 === ab-broken R1 (FAULT: validation off + exposure after evaluation)
-$ python3 analysis/ab_analysis.py --exposures <ab-broken R1>-exposures.csv --orders <ab-broken R1>-orders.csv --experiment sim-ab-broken --expected control=50,treatment=50 --control control
+$ python3 analysis/ab_analysis.py --exposures target/experiments/sim-ab-broken-exposures.csv --orders target/experiments/sim-ab-broken-orders.csv --experiment sim-ab-broken --expected control=50,treatment=50 --control control
 SYNTHETIC DATA: this shows the mechanism, not a business result.
 
 variant           users  converted     rate
@@ -50,7 +54,7 @@ treatment vs control: diff=+0.0116 (+10.8% relative), 95% CI [+0.0026, +0.0206],
 exit=2
 
 === ab-broken R2 (FAULT: validation off, exposure at assignment)
-$ python3 analysis/ab_analysis.py --exposures <ab-broken R2>-exposures.csv --orders <ab-broken R2>-orders.csv --experiment sim-ab-broken --expected control=50,treatment=50 --control control
+$ python3 analysis/ab_analysis.py --exposures target/experiments/sim-ab-broken-exposures.csv --orders target/experiments/sim-ab-broken-orders.csv --experiment sim-ab-broken --expected control=50,treatment=50 --control control
 SYNTHETIC DATA: this shows the mechanism, not a business result.
 
 variant           users  converted     rate

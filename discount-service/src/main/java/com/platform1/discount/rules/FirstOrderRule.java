@@ -20,8 +20,12 @@ public class FirstOrderRule implements DiscountRule {
     }
 
     @Override
+    public java.util.Set<String> paramNames() {
+        return java.util.Set.of("percent");
+    }
+
+    @Override
     public void validate(DiscountRuleDefinition def) {
-        RuleParams.allowOnly(def, "percent");
         RuleParams.requireDecimal(def, "percent");
     }
 }

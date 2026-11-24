@@ -8,6 +8,8 @@ spring:
     hikari:
       maximum-pool-size: 10
       connection-timeout: 1000   # fail fast (ms) instead of piling up requests when the pool is exhausted
+      data-source-properties:
+        socketTimeout: 30        # pgjdbc, seconds: backstop so a silent network partition cannot block a thread forever
   flyway:
     enabled: true
   kafka:
@@ -78,7 +80,9 @@ experiments:
     flush-interval: 200ms
     dedupe-max-entries: 100000
     dedupe-ttl: 1h
-    shutdown-timeout: 5s
+    write-timeout: 5s         # statement timeout per INSERT batch; a stuck database cannot hold the writer
+    max-attempts: 5           # per exposure, retried every flush-interval, then given up (counted as failed)
+    shutdown-timeout: 5s      # total budget for the final flush on shutdown
 
 events:
   orders-placed:

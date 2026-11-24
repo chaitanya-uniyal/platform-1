@@ -11,10 +11,12 @@ public final class Experiments {
 
     private final JdbcClient jdbc;
     private final ExperimentCatalog catalog;
+    private final ExposureLogger exposures;
 
-    public Experiments(JdbcClient jdbc, ExperimentCatalog catalog) {
+    public Experiments(JdbcClient jdbc, ExperimentCatalog catalog, ExposureLogger exposures) {
         this.jdbc = jdbc;
         this.catalog = catalog;
+        this.exposures = exposures;
     }
 
     public void insert(String id, String variantsJson, int trafficPct, String status) {
@@ -25,10 +27,14 @@ public final class Experiments {
         catalog.invalidate();
     }
 
-    /** Exposures first: exposure_log has a foreign key to experiments. */
+    /**
+     * Flush the shared context's writer first, then remove both tables in ONE statement. Two separate DELETEs raced the
+     * background writer: an exposure committed between them broke the foreign key (review finding C3). A row still
+     * queued after this is refused by the foreign key and given up by the logger, which does not affect the test.
+     */
     public void deleteAll() {
-        jdbc.sql("DELETE FROM exposure_log").update();
-        jdbc.sql("DELETE FROM experiments").update();
+        exposures.flush();
+        jdbc.sql("TRUNCATE exposure_log, experiments").update();
         catalog.invalidate();
     }
 }

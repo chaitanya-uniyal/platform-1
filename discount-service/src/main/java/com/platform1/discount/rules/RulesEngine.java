@@ -41,11 +41,19 @@ public class RulesEngine {
         return AppliedDiscount.none();
     }
 
-    /** @throws IllegalStateException if the rule's params are invalid for its type */
+    /** @throws IllegalStateException if a param the rule reads has an invalid value */
     public void validate(DiscountRuleDefinition rule) {
-        strategies.stream().filter(s -> s.type() == rule.type()).findFirst()
-                .orElseThrow(() -> new IllegalStateException("no strategy for rule type " + rule.type()))
-                .validate(rule);
+        strategy(rule.type()).validate(rule);
+    }
+
+    /** The param keys a rule of this type reads. */
+    public java.util.Set<String> paramNames(RuleType type) {
+        return strategy(type).paramNames();
+    }
+
+    private DiscountRule strategy(RuleType type) {
+        return strategies.stream().filter(s -> s.type() == type).findFirst()
+                .orElseThrow(() -> new IllegalStateException("no strategy for rule type " + type));
     }
 
     private AppliedDiscount applied(DiscountRuleDefinition rule, RuleMatch match) {

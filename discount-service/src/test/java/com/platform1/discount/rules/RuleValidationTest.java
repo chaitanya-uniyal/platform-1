@@ -42,11 +42,21 @@ class RuleValidationTest {
     }
 
     @Test
-    void rejectsUnknownKeysSoTyposCannotSilentlyDoNothing() {
-        assertThatThrownBy(() -> engine.validate(rule(RuleType.REPEAT_TIER, Map.of("GLOD", 15))))
-                .hasMessageContaining("unknown param 'GLOD'");
-        assertThatThrownBy(() -> engine.validate(rule(RuleType.FIRST_ORDER, Map.of("percent", 20, "pct", 25))))
-                .hasMessageContaining("unknown param 'pct'");
+    void keysTheRuleDoesNotReadAreIgnoredLikeMatchIgnoresThem() {
+        // Review finding C5: rejecting them would let a harmless base-rule edit stop a running experiment.
+        assertThatCode(() -> engine.validate(rule(RuleType.FIRST_ORDER, Map.of("percent", 20, "note", "q4 promo"))))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> engine.validate(rule(RuleType.REPEAT_TIER, Map.of("GOLD", 15, "NONE", 0))))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void eachTypeNamesTheParamsItReads() {
+        org.assertj.core.api.Assertions.assertThat(engine.paramNames(RuleType.FIRST_ORDER)).containsExactly("percent");
+        org.assertj.core.api.Assertions.assertThat(engine.paramNames(RuleType.CAMPAIGN_OVERRIDE))
+                .containsExactlyInAnyOrder("percent", "productIds");
+        org.assertj.core.api.Assertions.assertThat(engine.paramNames(RuleType.REPEAT_TIER))
+                .containsExactlyInAnyOrder("BRONZE", "SILVER", "GOLD");
     }
 
     @Test

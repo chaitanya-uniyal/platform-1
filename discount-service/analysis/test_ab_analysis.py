@@ -4,6 +4,7 @@ The chi-square tail is checked against exact closed forms (they exist for every 
 verified independently of itself. The z-test is checked by calibration: on simulated A/A tests (no real difference)
 it must flag about alpha of them, and on simulated A/B tests it must reach the textbook power. All data is SYNTHETIC.
 """
+import contextlib
 import csv
 import io
 import math
@@ -161,6 +162,20 @@ class DataAndCli(unittest.TestCase):
                                        "treatment": {"users": 1, "converted": 1}})
         self.assertEqual(outside, 1)   # u7 (u9 was exposed to another experiment but has no order)
 
+    def test_timestamps_as_java_and_postgresql_write_them(self):
+        # Review finding S3: Python 3.9's fromisoformat rejects all but the first two forms.
+        expected = ab._ts("2026-11-24T10:00:00.123456+00:00")
+        for text in ("2026-11-24T10:00:00.123456Z",           # Instant.toString on macOS (microseconds)
+                     "2026-11-24T10:00:00.123456789Z",        # Instant.toString on Linux (nanoseconds), truncated
+                     "2026-11-24 10:00:00.123456+00",         # psql text output
+                     "2026-11-24T15:30:00.123456+05:30",      # another offset, same instant
+                     "2026-11-24T10:00:00.1234560+0000"):
+            with self.subTest(text=text):
+                self.assertEqual(ab._ts(text), expected)
+        self.assertEqual(ab._ts("2026-11-24T10:00:00Z"), ab._ts("2026-11-24T10:00:00.000000+00:00"))
+        with self.assertRaises(ValueError):
+            ab._ts("24/11/2026 10:00")
+
     def test_a_user_in_two_variants_is_a_data_error(self):
         exposures = self._csv("e.csv", ["user_id", "experiment_id", "variant", "ts"], [
             ["u1", "exp", "control", "2026-11-24T10:00:00Z"],
@@ -180,6 +195,35 @@ class DataAndCli(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("NOT TRUSTWORTHY", out.getvalue())
         self.assertIn("SYNTHETIC", out.getvalue())
+
+    def _run(self, exposure_rows, expected):
+        exposures = self._csv("e.csv", ["user_id", "experiment_id", "variant", "ts"], exposure_rows)
+        orders = self._csv("o.csv", ["user_id", "order_id", "ts"], [])
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ab.main(["--exposures", exposures, "--orders", orders, "--experiment", "exp",
+                            "--expected", expected])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_an_empty_arm_is_reported_as_srm_not_a_crash(self):
+        # Review finding S1: the most extreme SRM used to raise inside the z-test and exit 1 with a traceback.
+        rows = [[f"c{i}", "exp", "control", "2026-11-24T10:00:00Z"] for i in range(30)]
+        code, out, _ = self._run(rows, "control=50,treatment=50")
+        self.assertEqual(code, 2)                       # 30 vs 0: chi2 = 30, p about 4e-8
+        self.assertIn("SRM DETECTED", out)
+        self.assertIn("not compared", out)
+        # With 2 users, 2 vs 0 is not statistically surprising (chi2 = 2, p = 0.16): no SRM, but still no crash.
+        code, out, _ = self._run(rows[:2], "control=50,treatment=50")
+        self.assertEqual(code, 0)
+        self.assertIn("not compared", out)
+
+    def test_a_variant_missing_from_expected_is_an_error_not_silently_dropped(self):
+        # Review finding S2: 400 users of treatment-b used to vanish and the report said "no SRM".
+        rows = [[f"{v}{i}", "exp", v, "2026-11-24T10:00:00Z"] for v in ("control", "treatment") for i in range(5)]
+        rows.append(["x1", "exp", "treatment-b", "2026-11-24T10:00:00Z"])
+        code, out, err = self._run(rows, "control=50,treatment=50")
+        self.assertEqual(code, 1)
+        self.assertIn("treatment-b", err)
 
     def test_cli_exits_0_without_srm(self):
         rows = [[f"c{i}", "exp", "control", "2026-11-24T10:00:00Z"] for i in range(500)]

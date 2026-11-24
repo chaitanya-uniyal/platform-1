@@ -19,11 +19,12 @@ class ExperimentCatalogIT {
 
     @Autowired JdbcClient jdbc;
     @Autowired ExperimentCatalog catalog;
+    @Autowired ExposureLogger exposures;
     Experiments experiments;
 
     @BeforeEach
     void setUp() {
-        experiments = new Experiments(jdbc, catalog);
+        experiments = new Experiments(jdbc, catalog, exposures);
         experiments.deleteAll();
     }
 

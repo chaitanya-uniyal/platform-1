@@ -33,11 +33,4 @@ final class RuleParams {
             throw new IllegalStateException("rule " + def.ruleId() + ": param '" + key + "' is required");
         }
     }
-
-    static void allowOnly(DiscountRuleDefinition def, String... keys) {
-        var allowed = java.util.Set.of(keys);
-        def.params().keySet().stream().filter(k -> !allowed.contains(k)).findFirst().ifPresent(k -> {
-            throw new IllegalStateException("rule " + def.ruleId() + ": unknown param '" + k + "', allowed " + allowed);
-        });
-    }
 }

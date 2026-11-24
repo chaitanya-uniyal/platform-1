@@ -101,6 +101,9 @@ class ExperimentCatalogTest {
         assertThat(catalog.running()).isPresent();        // stale value served, refresh queued
         queued.forEach(Runnable::run);                    // the refresh fails...
         assertThat(catalog.running()).isPresent();        // ...and the old definition is kept
+        // Review finding P5: the failed refresh is visible, and so is how stale the definition is.
+        assertThat(metrics.counter("experiments.load.failures").count()).isEqualTo(1);
+        assertThat(metrics.get("experiments.definition.age").gauge().value()).isEqualTo(31.0);
     }
 
     @Test
@@ -108,8 +111,22 @@ class ExperimentCatalogTest {
         when(repo.findRunning()).thenThrow(new DataAccessResourceFailureException("db down"))
                 .thenReturn(List.of(row(VALID)));
         assertThat(catalog.running()).isEmpty();
+        assertThat(metrics.counter("experiments.unavailable").count()).isEqualTo(1);
         assertThat(metrics.counter("experiments.load.failures").count()).isEqualTo(1);
+        assertThat(metrics.get("experiments.definition.age").gauge().value()).isNaN();   // never loaded yet
         assertThat(catalog.running()).isPresent();        // not cached as "absent": the next call retries
+        assertThat(metrics.get("experiments.definition.age").gauge().value()).isZero();
+    }
+
+    @Test
+    void harmlessExtraKeysOnTheBaseRuleDoNotStopTheExperiment() {
+        // Review finding C5: the base rule carries a key the rule never reads. Only the override is checked for typos.
+        List<DiscountRuleDefinition> edited = List.of(new DiscountRuleDefinition("first-order-default",
+                RuleType.FIRST_ORDER, Map.of("percent", 20, "note", "edited by product"), 10, null, null, true));
+        ExperimentCatalog withEditedRule = new ExperimentCatalog(repo, () -> edited, engine, new ObjectMapper(),
+                metrics, new ExperimentProperties(Duration.ofSeconds(30), null), nanos::get, queued::add);
+        when(repo.findRunning()).thenReturn(List.of(row(VALID)));
+        assertThat(withEditedRule.running()).isPresent();
     }
 
     @Test

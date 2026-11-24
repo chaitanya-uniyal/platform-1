@@ -24,8 +24,12 @@ public class CampaignOverrideRule implements DiscountRule {
     }
 
     @Override
+    public java.util.Set<String> paramNames() {
+        return java.util.Set.of("percent", "productIds");
+    }
+
+    @Override
     public void validate(DiscountRuleDefinition def) {
-        RuleParams.allowOnly(def, "percent", "productIds");
         RuleParams.requireDecimal(def, "percent");
         Object products = def.params().get("productIds");
         if (products != null && !(products instanceof Collection<?> ids && ids.stream().allMatch(String.class::isInstance))) {

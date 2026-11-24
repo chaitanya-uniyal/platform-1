@@ -43,7 +43,7 @@ class ExperimentEvaluateIT {
 
     @BeforeEach
     void setUp() {
-        experiments = new Experiments(jdbc, catalog);
+        experiments = new Experiments(jdbc, catalog, exposures);
         experiments.deleteAll();
     }
 

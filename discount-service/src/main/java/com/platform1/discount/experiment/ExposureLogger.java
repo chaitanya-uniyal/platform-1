@@ -12,6 +12,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.web.context.WebServerGracefulShutdownLifecycle;
@@ -26,17 +27,21 @@ import org.springframework.stereotype.Component;
  *   <li>{@link #record} checks an in-JVM set of (experiment, user) pairs. A repeat page view is a memory lookup and
  *       nothing else ({@code result=duplicate}).</li>
  *   <li>A new pair goes into a bounded queue. If the queue is full, the exposure is dropped and counted
- *       ({@code result=dropped}) instead of blocking the request; the pair is forgotten so a later request
- *       retries it.</li>
+ *       ({@code result=dropped}) instead of blocking the request.</li>
  *   <li>A background writer drains the queue in batches with {@code INSERT ... ON CONFLICT DO NOTHING}. The primary
  *       key is the real deduplication across instances and restarts ({@code result=logged} or
- *       {@code already_logged}). If a batch fails, its pairs are forgotten so the users' next requests re-record them
- *       ({@code result=failed}); a data error falls back to row-by-row so one bad row cannot sink a batch.</li>
+ *       {@code already_logged}).</li>
+ *   <li>If a batch fails (database down, timeout), the ORIGINAL exposures, with their original timestamps, go back on
+ *       the queue and are retried on later runs ({@code result=retried}), up to {@code max-attempts}; then they are
+ *       given up ({@code result=failed}). A data error (for example a foreign key) is retried row by row at once, so
+ *       one bad row cannot sink a batch; such a row is given up immediately.</li>
  * </ol>
  *
- * <p>What can be lost: exposures still queued when the process is killed (SIGKILL, crash), and exposures of users who
- * never return after a failed write or a full queue. None of these depends on the variant, so they shrink the sample
- * without biasing it; the sample-ratio-mismatch check would show it if that assumption broke.
+ * <p>What can be lost, and what that means. Lost: exposures still queued when the process is killed (SIGKILL,
+ * crash, shutdown deadline); exposures dropped by a full queue; exposures given up after the retries. All are
+ * counted. A dropped or given-up pair is forgotten, so it is recorded again only if that user returns, with the later
+ * timestamp. Whether a user returns can depend on the variant, so those losses are NOT guaranteed to be unbiased:
+ * keep {@code dropped} and {@code failed} near zero, and rely on the SRM check to notice if they are not.
  */
 @Component
 public class ExposureLogger implements SmartLifecycle {
@@ -49,11 +54,15 @@ public class ExposureLogger implements SmartLifecycle {
      */
     static final int PHASE = WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE - 2048;
 
+    /** An exposure waiting to be written, with the number of failed attempts so far. */
+    private record Pending(Exposure exposure, int attempts) {}
+
     private final ExposureRepository repository;
     private final ExperimentProperties.Exposure props;
     private final Cache<String, Boolean> seen;
-    private final BlockingQueue<Exposure> queue;
-    private final Counter duplicate, dropped, logged, alreadyLogged, failed;
+    private final BlockingQueue<Pending> queue;
+    private final ReentrantLock writing = new ReentrantLock();
+    private final Counter duplicate, dropped, logged, alreadyLogged, retried, failed;
     private volatile ScheduledExecutorService writer;
 
     public ExposureLogger(ExposureRepository repository, MeterRegistry metrics, ExperimentProperties properties) {
@@ -66,6 +75,7 @@ public class ExposureLogger implements SmartLifecycle {
         this.dropped = counter(metrics, "dropped");
         this.logged = counter(metrics, "logged");
         this.alreadyLogged = counter(metrics, "already_logged");
+        this.retried = counter(metrics, "retried");
         this.failed = counter(metrics, "failed");
         Gauge.builder("experiment.exposures.queued", queue, BlockingQueue::size).register(metrics);
     }
@@ -74,54 +84,106 @@ public class ExposureLogger implements SmartLifecycle {
         return Counter.builder("experiment.exposures").tag("result", result).register(metrics);
     }
 
-    /** Never blocks and never throws for a full queue; safe to call on every request. */
-    public void record(Exposure exposure) {
+    /**
+     * Never blocks and never throws for a full queue; safe to call on every request.
+     *
+     * @return true if this was a new (experiment, user) pair for this instance, false for a repeat or a drop
+     */
+    public boolean record(Exposure exposure) {
         String key = exposure.dedupeKey();
         if (seen.asMap().putIfAbsent(key, Boolean.TRUE) != null) {
             duplicate.increment();
-            return;
+            return false;
         }
-        if (!queue.offer(exposure)) {
+        if (!queue.offer(new Pending(exposure, 0))) {
             seen.invalidate(key);
+            dropped.increment();
+            return false;
+        }
+        return true;
+    }
+
+    /** Writes what is queued now (waiting for a run in progress). Used by the writer, and by tests and tools. */
+    public void flush() {
+        writing.lock();
+        try {
+            drain(Long.MAX_VALUE);
+        } finally {
+            writing.unlock();
+        }
+    }
+
+    /**
+     * Drains at most the exposures queued when it starts, so re-queued failures wait for the next run instead of
+     * being retried in a tight loop. A connection-level failure ends the run: the database is unhealthy, and the
+     * remaining exposures stay queued.
+     */
+    private void drain(long deadlineNanos) {
+        int budget = queue.size();
+        List<Pending> batch = new ArrayList<>(props.batchSize());
+        while (budget > 0 && System.nanoTime() < deadlineNanos) {
+            int taken = queue.drainTo(batch, Math.min(props.batchSize(), budget));
+            if (taken == 0) {
+                return;
+            }
+            budget -= taken;
+            boolean healthy = write(batch);
+            batch.clear();
+            if (!healthy) {
+                return;
+            }
+        }
+    }
+
+    /** @return false if the database could not be reached (the batch was re-queued) */
+    private boolean write(List<Pending> batch) {
+        try {
+            int inserted = repository.insertIgnoringDuplicates(exposures(batch));
+            logged.increment(inserted);
+            alreadyLogged.increment(batch.size() - inserted);
+            return true;
+        } catch (DataIntegrityViolationException e) {
+            // Specific to some rows: isolate them. Connection problems are not retried row by row (N timeouts).
+            for (Pending one : batch) {
+                try {
+                    int inserted = repository.insertIgnoringDuplicates(List.of(one.exposure()));
+                    logged.increment(inserted);
+                    alreadyLogged.increment(1 - inserted);
+                } catch (DataIntegrityViolationException rowError) {
+                    giveUp(one, rowError);
+                } catch (RuntimeException rowFailure) {
+                    requeue(one, rowFailure);
+                }
+            }
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("Could not write {} exposures; they stay queued for retry", batch.size(), e);
+            batch.forEach(p -> requeue(p, e));
+            return false;
+        }
+    }
+
+    private void requeue(Pending p, RuntimeException cause) {
+        Pending next = new Pending(p.exposure(), p.attempts() + 1);
+        if (next.attempts() >= props.maxAttempts()) {
+            giveUp(p, cause);
+        } else if (queue.offer(next)) {
+            retried.increment();
+        } else {
+            seen.invalidate(p.exposure().dedupeKey());
             dropped.increment();
         }
     }
 
-    /** Writes everything queued so far. Used by the background writer, at shutdown, and by tests and tools. */
-    public synchronized void flush() {
-        List<Exposure> batch = new ArrayList<>(props.batchSize());
-        while (queue.drainTo(batch, props.batchSize()) > 0) {
-            write(batch);
-            batch.clear();
-        }
+    private void giveUp(Pending p, RuntimeException cause) {
+        seen.invalidate(p.exposure().dedupeKey());
+        failed.increment();
+        log.warn("Giving up exposure experiment={} user={} after {} attempt(s): {}", p.exposure().experimentId(),
+                p.exposure().userId(), p.attempts() + 1, cause.getMessage());
     }
 
-    private void write(List<Exposure> batch) {
-        try {
-            int inserted = repository.insertIgnoringDuplicates(batch);
-            logged.increment(inserted);
-            alreadyLogged.increment(batch.size() - inserted);
-        } catch (DataIntegrityViolationException e) {
-            // A data problem (for example an experiment deleted while its exposures were queued) is specific to some
-            // rows: isolate them. Connection problems are not retried row by row, which would multiply the timeouts.
-            batch.forEach(one -> {
-                try {
-                    int inserted = repository.insertIgnoringDuplicates(List.of(one));
-                    logged.increment(inserted);
-                    alreadyLogged.increment(1 - inserted);
-                } catch (RuntimeException rowFailure) {
-                    failed(List.of(one), rowFailure);
-                }
-            });
-        } catch (RuntimeException e) {
-            failed(batch, e);
-        }
-    }
-
-    private void failed(List<Exposure> batch, RuntimeException e) {
-        batch.forEach(x -> seen.invalidate(x.dedupeKey()));
-        failed.increment(batch.size());
-        log.warn("Could not write {} exposures; each is re-recorded on that user's next request", batch.size(), e);
+    private static List<Exposure> exposures(List<Pending> batch) {
+        return batch.stream().map(Pending::exposure).toList();
     }
 
     /** An exception escaping a scheduleWithFixedDelay task silently cancels every later run, so catch everything. */
@@ -145,6 +207,11 @@ public class ExposureLogger implements SmartLifecycle {
         writer = executor;
     }
 
+    /**
+     * Bounded by {@code shutdown-timeout} in total: wait for a run in progress, then flush what is left until the
+     * deadline. One batch already being written can overrun the deadline by at most {@code write-timeout}. Whatever
+     * is still queued at the deadline is logged as lost.
+     */
     @Override
     public void stop() {
         ScheduledExecutorService executor = writer;
@@ -152,18 +219,31 @@ public class ExposureLogger implements SmartLifecycle {
         if (executor == null) {
             return;
         }
+        long deadline = System.nanoTime() + props.shutdownTimeout().toNanos();
         executor.shutdown();
         try {
-            if (!executor.awaitTermination(props.shutdownTimeout().toMillis(), TimeUnit.MILLISECONDS)) {
+            if (!executor.awaitTermination(remaining(deadline), TimeUnit.NANOSECONDS)) {
                 executor.shutdownNow();
+            }
+            if (writing.tryLock(remaining(deadline), TimeUnit.NANOSECONDS)) {
+                try {
+                    drain(deadline);
+                } catch (RuntimeException e) {
+                    log.error("Final exposure flush failed", e);
+                } finally {
+                    writing.unlock();
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        flushSafely();   // whatever the last requests recorded
         if (!queue.isEmpty()) {
-            log.warn("{} exposures were not written before shutdown", queue.size());
+            log.warn("{} exposures were not written before the shutdown deadline", queue.size());
         }
+    }
+
+    private static long remaining(long deadlineNanos) {
+        return Math.max(0, deadlineNanos - System.nanoTime());
     }
 
     @Override

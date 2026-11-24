@@ -607,6 +607,24 @@ Notes so far:
   exposure back at assignment. Results: R1 treatment 999 HTTP 500s (all deal-seekers), 8,985 exposure rows for 9,984
   assigned, SRM chi2 55.942 p=7.46e-14 → exit 2, and the untrusted comparison +0.0116 (p=0.0117); R2 9,984 rows, SRM
   p=0.821, +0.0055 (p=0.208); final code refuses the experiment (`experiments.invalid`=1, 0 exposures, 0 errors).
+- Step 7 adversarial review (workflow wf_a8304377-6d6: 3 reviewers + 1 skeptic): 18 findings, 14 confirmed (C1 and P1 are
+  one root cause), 4 refuted (S4 commit wording, P2 shutdown ordering is correct, P3 documented operator rule, C4 overriding an
+  inactive rule is legitimate). Confirmed: C1/P1 no JDBC timeout + unbounded final flush; C2 a failed exposure is
+  re-recorded only if the user returns, with a later ts (my "no bias" Javadoc claim was **false**); C3 test cleanup
+  races the background writer (FK); C5 merged-param validation also rejects harmless base-rule keys, so a base-rule edit
+  can stop a running experiment; S1 an arm with 0 users crashes the script (exit 1, not 2); S2 variants missing from
+  `--expected` are silently dropped; S3 nanosecond / `+00` timestamps fail to parse on Python 3.9; P4
+  `experiment.assignments` counts requests, not users; P5 failed catalog refreshes are invisible in metrics; P6 an explicit
+  0 silently means "default"; P7 the analysis-reports header points at diffs the handbook did not contain.
+- Errors while fixing: `ExposureLoggerTest.aFailedWriteIsRetriedWithTheOriginalTimestampWithoutWaitingForTheUser:106 »
+  ArrayIndexOutOfBounds Index 0 out of bounds for length 0` (`mvn -B verify -pl discount-service -Dtest=... -Dit.test=...`):
+  re-stubbing with `when(repo.insert...(anyList()))` CALLS the earlier answer once with an empty list; fixed with
+  `doThrow().doAnswer().when()`. `AssertionError: 0 != 2` in `test_an_empty_arm_is_reported_as_srm_not_a_crash`: my
+  fixture had 2 users, and 2 vs 0 is chi2 2, p 0.16, which is no SRM; the fixed code returned 0 correctly, so the test now uses 30.
+  Regenerating the reports with a wrong path showed that a missing file escaped as a traceback; `main` now catches it (exit 1).
+- After the fixes (2026-11-24 21:36 IST): `mvn -B verify` 129 unit + 75 integration, 0 failures, 1:01 min; Python 18/18;
+  the pg_sleep trigger test shows the write cancelled by the 1 s timeout (log: "canceling statement due to user request");
+  simulations ab / aa / ab-broken reran with identical counts, and the ab user/variant/order columns match the first run.
 
 ---
 

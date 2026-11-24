@@ -19,11 +19,15 @@ Usage:
   orders.csv:    user_id,order_id,ts
   --expected:    variant=share pairs; use the bucket counts the service allocates (Experiment.bucketsPerVariant),
                  which can differ from the nominal weights at partial traffic.
+
+Exit codes: 0 = analysed, no SRM; 2 = SRM detected (result not trustworthy); 1 = input error (for example a variant
+in the data that --expected does not name, or an unreadable timestamp).
 """
 import argparse
 import csv
 import json
 import math
+import re
 import sys
 from datetime import datetime
 from statistics import NormalDist
@@ -137,9 +141,25 @@ def two_proportion_z_test(conv_a, n_a, conv_b, n_b, alpha=0.05):
 # Data
 # ---------------------------------------------------------------------------------------------------------------------
 
+_TS = re.compile(r"^(?P<base>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(?P<frac>\d+))?"
+                 r"(?P<tz>Z|[+-]\d{2}(?::?\d{2})?)?$")
+
+
 def _ts(value):
-    # fromisoformat in Python 3.9 does not accept a trailing "Z"
-    return datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    """ISO-8601 timestamps as Java and PostgreSQL write them. Python 3.9's fromisoformat accepts neither a trailing "Z",
+    nor more than 6 fraction digits (Java's Instant.toString prints 9 on Linux), nor "+00" (psql's text output)."""
+    m = _TS.match(value.strip())
+    if not m:
+        raise ValueError(f"unrecognised timestamp {value!r}")
+    frac = (m.group("frac") or "")[:6].ljust(6, "0")   # truncate to microseconds
+    tz = m.group("tz") or "+00:00"
+    if tz == "Z":
+        tz = "+00:00"
+    elif len(tz) == 3:
+        tz += ":00"
+    elif ":" not in tz:
+        tz = tz[:3] + ":" + tz[3:]
+    return datetime.fromisoformat(f"{m.group('base')}.{frac}{tz}")
 
 
 def load_exposures(path, experiment_id):
@@ -179,9 +199,13 @@ def summarize(exposures, orders):
 
 
 def analyze(per_variant, expected_shares, control, alpha=0.05, srm_alpha=0.001):
+    """Raises ValueError if the data has a variant that --expected does not name (wrong config or wrong data)."""
     if control not in expected_shares:
         raise ValueError(f"control variant {control!r} is not in --expected")
-    observed = {v: per_variant.get(v, {"users": 0})["users"] for v in expected_shares}
+    # Every variant in the data takes part, so an unexpected one is an error, not silently ignored.
+    observed = {v: s["users"] for v, s in per_variant.items()}
+    for v in expected_shares:
+        observed.setdefault(v, 0)
     srm = srm_test(observed, expected_shares)
     srm["detected"] = srm["p_value"] < srm_alpha
     comparisons = {}
@@ -190,6 +214,9 @@ def analyze(per_variant, expected_shares, control, alpha=0.05, srm_alpha=0.001):
         if variant == control:
             continue
         t = per_variant.get(variant, {"users": 0, "converted": 0})
+        if c["users"] == 0 or t["users"] == 0:
+            comparisons[variant] = None   # an empty arm: nothing to compare (and SRM has already failed)
+            continue
         comparisons[variant] = two_proportion_z_test(c["converted"], c["users"], t["converted"], t["users"], alpha)
     return {"srm": srm, "comparisons": comparisons, "alpha": alpha, "srm_alpha": srm_alpha}
 
@@ -228,6 +255,10 @@ def _report(per_variant, outside, result, control):
     else:
         lines.append(f"SRM: none detected at p < {result['srm_alpha']}.")
     for variant, t in result["comparisons"].items():
+        if t is None:
+            lines.append("")
+            lines.append(f"{variant} vs {control}: not compared, one of the arms has no exposed users")
+            continue
         lift = "n/a" if t["relative_lift"] is None else f"{t['relative_lift']:+.1%}"
         conf = 1 - result["alpha"]
         lines.append("")
@@ -249,9 +280,13 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="print the result as JSON instead of a report")
     args = parser.parse_args(argv)
 
-    exposures = load_exposures(args.exposures, args.experiment)
-    per_variant, outside = summarize(exposures, load_orders(args.orders))
-    result = analyze(per_variant, args.expected, args.control, args.alpha, args.srm_alpha)
+    try:
+        exposures = load_exposures(args.exposures, args.experiment)
+        per_variant, outside = summarize(exposures, load_orders(args.orders))
+        result = analyze(per_variant, args.expected, args.control, args.alpha, args.srm_alpha)
+    except (ValueError, OSError, KeyError) as e:   # bad data, unreadable file, missing CSV column
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
     if args.json:
         print(json.dumps({"variants": per_variant, "outside": outside, **result}, indent=2, default=str))
     else:

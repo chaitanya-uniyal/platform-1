@@ -11,11 +11,13 @@ import com.github.benmanes.caffeine.cache.Ticker;
 import com.platform1.discount.rules.DiscountRuleDefinition;
 import com.platform1.discount.rules.RuleCatalog;
 import com.platform1.discount.rules.RulesEngine;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -31,8 +33,10 @@ import org.springframework.stereotype.Component;
  * exist, or makes a rule's params invalid is NOT served. It is logged and counted as {@code experiments.invalid}, and
  * users get the normal (control) prices. A broken experiment must never turn into errors for real users.
  *
- * <p>Fail open on an outage: if the very first load fails, {@link #running()} returns empty (counted as
- * {@code experiments.load.failures}) instead of failing the evaluate call.
+ * <p>Fail open on an outage: if the very first load fails, {@link #running()} returns empty (counted per request as
+ * {@code experiments.unavailable}) instead of failing the evaluate call. Every failed load, first or background, is
+ * counted as {@code experiments.load.failures}; {@code experiments.definition.age} is the seconds since the last good
+ * load, so an instance that keeps serving a stale (even stopped) experiment during an outage is visible.
  */
 @Component
 public class ExperimentCatalog {
@@ -49,6 +53,9 @@ public class ExperimentCatalog {
     private final MeterRegistry metrics;
     private final ObjectReader variantsReader;
     private final LoadingCache<String, Optional<Experiment>> cache;
+    private static final long NEVER = Long.MIN_VALUE;
+    private final AtomicLong lastLoadNanos = new AtomicLong(NEVER);
+    private final Ticker ticker;
 
     @Autowired
     public ExperimentCatalog(ExperimentRepository repository, RuleCatalog rules, RulesEngine engine,
@@ -65,6 +72,12 @@ public class ExperimentCatalog {
         this.metrics = metrics;
         this.variantsReader = json.readerFor(new TypeReference<List<VariantJson>>() {})
                 .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        this.ticker = ticker;
+        Gauge.builder("experiments.definition.age", lastLoadNanos,
+                        t -> t.get() == NEVER ? Double.NaN : (ticker.read() - t.get()) / 1e9)
+                .baseUnit("seconds")
+                .description("Seconds since this instance last loaded the experiment definition successfully")
+                .register(metrics);
         Caffeine<Object, Object> builder = Caffeine.newBuilder().refreshAfterWrite(props.refreshAfter()).ticker(ticker);
         if (executor != null) {
             builder.executor(executor);
@@ -76,7 +89,7 @@ public class ExperimentCatalog {
         try {
             return cache.get(KEY);
         } catch (RuntimeException e) {
-            metrics.counter("experiments.load.failures").increment();
+            metrics.counter("experiments.unavailable").increment();   // this request: served without a definition
             log.warn("Could not load experiments; serving without one", e);
             return Optional.empty();
         }
@@ -90,8 +103,23 @@ public class ExperimentCatalog {
         cache.invalidateAll();
     }
 
-    /** Throws on a database error (so a refresh keeps the old value); returns empty for an invalid definition. */
+    /**
+     * A failed (re)load is counted and rethrown, so a background refresh keeps the previous value. Caffeine would
+     * otherwise only log it; {@code experiments.definition.age} then shows how stale this instance's definition is.
+     */
     private Optional<Experiment> load() {
+        try {
+            Optional<Experiment> loaded = loadNow();
+            lastLoadNanos.set(ticker.read());
+            return loaded;
+        } catch (RuntimeException e) {
+            metrics.counter("experiments.load.failures").increment();   // first load or background refresh
+            throw e;
+        }
+    }
+
+    /** Throws on a database error; returns empty for an invalid definition. */
+    private Optional<Experiment> loadNow() {
         List<ExperimentRepository.Row> rows = repository.findRunning();
         if (rows.isEmpty()) {
             return Optional.empty();
@@ -129,11 +157,20 @@ public class ExperimentCatalog {
         Map<String, DiscountRuleDefinition> byId = currentRules.stream()
                 .collect(Collectors.toMap(DiscountRuleDefinition::ruleId, Function.identity()));
         for (Variant variant : experiment.variants()) {
-            for (String ruleId : variant.overrides().keySet()) {
-                if (!byId.containsKey(ruleId)) {
+            variant.overrides().forEach((ruleId, params) -> {
+                DiscountRuleDefinition rule = byId.get(ruleId);
+                if (rule == null) {
                     throw new IllegalArgumentException("variant " + variant.name() + " overrides unknown rule " + ruleId);
                 }
-            }
+                // Only the override's own keys are checked for typos. Keys already on the base rule are not this
+                // experiment's business: rejecting them would let a harmless rule edit stop a running experiment.
+                var known = engine.paramNames(rule.type());
+                params.keySet().stream().filter(k -> !known.contains(k)).findFirst().ifPresent(k -> {
+                    throw new IllegalArgumentException("variant " + variant.name() + " override for " + ruleId
+                            + " has unknown param '" + k + "', known " + known);
+                });
+            });
+            // Values are checked on the merged params: that is what users in the variant will be evaluated with.
             variant.applyTo(currentRules).stream()
                     .filter(r -> variant.overrides().containsKey(r.ruleId()))
                     .forEach(engine::validate);

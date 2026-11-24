@@ -13,8 +13,12 @@ public interface DiscountRule {
     Optional<RuleMatch> match(EvaluationContext context, String productId, DiscountRuleDefinition definition);
 
     /**
-     * Fails with {@link IllegalStateException} if the params could fail or be silently ignored at evaluation time.
-     * Used when experiment overrides are loaded (Phase 6), so a typo is refused before any user sees it.
+     * Fails with {@link IllegalStateException} if a param this rule reads has a value that would fail at evaluation
+     * time (missing required value, not a number, out of range, wrong type). Keys the rule does not read are ignored
+     * here, exactly as {@link #match} ignores them. Used when experiment overrides are loaded (Phase 6).
      */
     void validate(DiscountRuleDefinition definition);
+
+    /** The param keys this rule reads. An experiment override with any other key is a typo and is refused. */
+    java.util.Set<String> paramNames();
 }
