@@ -4,6 +4,7 @@ import com.platform1.discount.entitlement.Entitlement;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -25,26 +26,45 @@ import org.springframework.stereotype.Component;
  * Shadow mode: the user already got the served (legacy) answer; compute the other path's answer in the background
  * and count disagreements.
  *
- * <p>Rules for a shadow, all enforced here: it never slows the served request (it runs on its own small pool), it
- * never fails it (every exception is caught and counted), it never piles up (a bounded queue; when it is full the
- * comparison is skipped and counted), and it has no side effects (callers pass pure functions: no exposure is
- * logged, nothing is written).
+ * <p>What counts as a mismatch. The question being migrated is the user's entitlement, so a mismatch is counted when
+ * the two entitlements disagree, <em>even if this page's prices happen to agree</em> (a campaign covering every item,
+ * or no rule for these products, would otherwise hide the disagreement until the next page). Tag {@code reason}:
+ * <ul>
+ *   <li>{@code first_order}: the paths disagree on first-order eligibility;</li>
+ *   <li>{@code repeat_tier}: they agree on that but not on the tier;</li>
+ *   <li>{@code price}: the entitlements agree but the prices do not. Both paths share rules, request, instant and the
+ *       pricing function, so this should never happen; it is an invariant check.</li>
+ * </ul>
+ * Tag {@code cause}: the legacy path deliberately keeps the old definition (every order counts), so some
+ * disagreement is expected. The caller passes {@code expected}: the same order history re-read under the current
+ * definition (ADR 0001). If the shadow equals it, the disagreement is {@code definition} (the documented change);
+ * otherwise it is {@code unexpected} (a precomputed bug, or the precomputed path lagging behind the order). Canary
+ * steps are gated on {@code cause=unexpected}.
  *
- * <p>Metrics: {@code discount.shadow.comparisons} (all completed comparisons),
- * {@code discount.shadow.mismatch{reason}} (Prometheus {@code discount_shadow_mismatch_total}),
- * {@code discount.shadow.errors}, {@code discount.shadow.skipped}. The reason says which entitlement field the two
- * paths disagree on ({@code first_order}, {@code repeat_tier}) or {@code price} if the entitlements agree but the
- * prices do not. Mismatches are logged with the user ID, at most 10 per second.
+ * <p>Rules for a shadow, all enforced here: it never slows the served request (it runs on its own small pool), it
+ * never fails it (every exception is caught and counted), and it never piles up (a bounded queue; when it is full
+ * the comparison is skipped and counted). It has no user-visible side effects: pricing is pure and no exposure is
+ * logged. The shadow's entitlement lookup is the ordinary precomputed read, so it does fill the Redis cache
+ * (idempotent cache-aside) and counts in {@code entitlement.cache}; that warms the cache before the canary, on purpose.
+ *
+ * <p>Metrics, all registered at start so that Prometheus sees every series at 0 before the first event
+ * ({@code increase()} cannot count the first increment of a series that appears already at 1):
+ * {@code discount.shadow.comparisons} (completed comparisons, counted after their mismatch, so a test that waits
+ * for N comparisons sees every mismatch of those N), {@code discount.shadow.mismatch{reason,cause}} (Prometheus
+ * {@code discount_shadow_mismatch_total}), {@code discount.shadow.errors}, {@code discount.shadow.skipped}.
+ * Mismatches are logged with the user ID, at most 10 per second.
  */
 @Component
 public class ShadowComparator {
 
     private static final Logger log = LoggerFactory.getLogger(ShadowComparator.class);
     private static final int MAX_LOGS_PER_SECOND = 10;
+    static final String[] REASONS = {"first_order", "repeat_tier", "price"};
+    static final String[] CAUSES = {"definition", "unexpected"};
 
     private final Executor executor;
-    private final MeterRegistry metrics;
     private final Counter comparisons, errors, skipped;
+    private final Map<String, Counter> mismatch = new HashMap<>();
     private final AtomicLong logWindow = new AtomicLong();
     private final AtomicInteger logsInWindow = new AtomicInteger();
 
@@ -61,20 +81,30 @@ public class ShadowComparator {
     /** Test seam: a direct executor makes comparisons synchronous. */
     ShadowComparator(Executor executor, MeterRegistry metrics) {
         this.executor = executor;
-        this.metrics = metrics;
         this.comparisons = metrics.counter("discount.shadow.comparisons");
         this.errors = metrics.counter("discount.shadow.errors");
         this.skipped = metrics.counter("discount.shadow.skipped");
+        for (String reason : REASONS) {
+            for (String cause : CAUSES) {
+                if (reason.equals("price") && cause.equals("definition")) {
+                    continue;   // equal entitlements cannot be explained by the definition
+                }
+                mismatch.put(reason + "/" + cause, metrics.counter("discount.shadow.mismatch", "reason", reason,
+                        "cause", cause));
+            }
+        }
     }
 
     /**
      * Never throws and never blocks.
      *
-     * @param served       the entitlement and result the user was served
+     * @param served       the entitlement the user was served (legacy definition)
+     * @param expected     what a correct shadow path should say: the served path's data under the current definition
+     * @param servedResult the priced page the user was served
      * @param shadowLookup the other path's entitlement lookup (runs in the background)
      * @param price        the pure pricing function both paths share
      */
-    public <R> void submit(String userId, Entitlement servedEntitlement, R servedResult,
+    public <R> void submit(String userId, Entitlement served, Entitlement expected, R servedResult,
                            Supplier<Entitlement> shadowLookup, Function<Entitlement, R> price) {
         Map<String, String> mdc = MDC.getCopyOfContextMap();
         try {
@@ -83,7 +113,7 @@ public class ShadowComparator {
                     MDC.setContextMap(mdc);
                 }
                 try {
-                    compare(userId, servedEntitlement, servedResult, shadowLookup, price);
+                    compare(userId, served, expected, servedResult, shadowLookup, price);
                 } finally {
                     MDC.clear();
                 }
@@ -93,29 +123,37 @@ public class ShadowComparator {
         }
     }
 
-    private <R> void compare(String userId, Entitlement served, R servedResult, Supplier<Entitlement> shadowLookup,
-                             Function<Entitlement, R> price) {
+    private <R> void compare(String userId, Entitlement served, Entitlement expected, R servedResult,
+                             Supplier<Entitlement> shadowLookup, Function<Entitlement, R> price) {
         try {
             Entitlement shadow = shadowLookup.get();
-            R shadowResult = price.apply(shadow);
-            comparisons.increment();
-            if (Objects.equals(servedResult, shadowResult)) {
-                return;
-            }
+            boolean pricesDiffer = !Objects.equals(servedResult, price.apply(shadow));
             String reason = served.firstOrderEligible() != shadow.firstOrderEligible() ? "first_order"
-                    : served.repeatTier() != shadow.repeatTier() ? "repeat_tier" : "price";
-            metrics.counter("discount.shadow.mismatch", "reason", reason).increment();
-            if (mayLog()) {
-                log.info("Shadow mismatch user={} reason={} served=[first_order={}, tier={}] shadow=[first_order={}, "
-                                + "tier={}, version={}]", userId, reason, served.firstOrderEligible(), served.repeatTier(),
-                        shadow.firstOrderEligible(), shadow.repeatTier(), shadow.version());
+                    : served.repeatTier() != shadow.repeatTier() ? "repeat_tier"
+                    : pricesDiffer ? "price" : null;
+            if (reason != null) {
+                String cause = !reason.equals("price") && sameEntitlement(shadow, expected) ? "definition" : "unexpected";
+                mismatch.get(reason + "/" + cause).increment();
+                if (mayLog()) {
+                    log.info("Shadow mismatch user={} reason={} cause={} pricesDiffer={} served=[first_order={}, "
+                                    + "tier={}] shadow=[first_order={}, tier={}, version={}] expected=[first_order={}, "
+                                    + "tier={}]", userId, reason, cause, pricesDiffer, served.firstOrderEligible(),
+                            served.repeatTier(), shadow.firstOrderEligible(), shadow.repeatTier(), shadow.version(),
+                            expected.firstOrderEligible(), expected.repeatTier());
+                }
             }
+            comparisons.increment();   // last: once N comparisons are visible, so are their mismatches
         } catch (RuntimeException e) {
             errors.increment();
             if (mayLog()) {
                 log.warn("Shadow comparison failed for user={}", userId, e);
             }
         }
+    }
+
+    /** The two fields pricing reads; version and timestamps are bookkeeping and differ by design. */
+    private static boolean sameEntitlement(Entitlement a, Entitlement b) {
+        return a.firstOrderEligible() == b.firstOrderEligible() && a.repeatTier() == b.repeatTier();
     }
 
     private boolean mayLog() {

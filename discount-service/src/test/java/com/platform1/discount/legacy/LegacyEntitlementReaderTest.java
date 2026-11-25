@@ -40,6 +40,19 @@ class LegacyEntitlementReaderTest {
     }
 
     @Test
+    void theSameHistoryIsAlsoReadUnderAdr0001ForTheShadow() {
+        when(client.orders("u")).thenReturn(new OrderHistory("u", List.of(
+                new OrderHistory.Order("o1", OrderStatus.CANCELLED, true),
+                new OrderHistory.Order("o2", OrderStatus.PLACED, false),
+                new OrderHistory.Order("o3", OrderStatus.REFUNDED, true))));
+        LegacyEntitlementReader.Answer answer = reader.read("u");
+        assertThat(answer.served()).extracting(Entitlement::firstOrderEligible, Entitlement::repeatTier)
+                .containsExactly(false, RepeatTier.SILVER);   // 3 orders, all counted
+        assertThat(answer.current()).extracting(Entitlement::firstOrderEligible, Entitlement::repeatTier)
+                .containsExactly(false, RepeatTier.BRONZE);   // only the refund counts
+    }
+
+    @Test
     void threeOrdersAreSilver() {
         OrderHistory.Order[] three = IntStream.range(0, 3)
                 .mapToObj(i -> new OrderHistory.Order("o" + i, OrderStatus.PLACED, true))

@@ -257,7 +257,8 @@ class RolloutRehearsalExperiment {
 
     private java.util.Map<String, Double> byReason() {
         java.util.Map<String, Double> m = new java.util.TreeMap<>();
-        metrics.find("discount.shadow.mismatch").counters().forEach(c -> m.put(c.getId().getTag("reason"), c.count()));
+        metrics.find("discount.shadow.mismatch").counters()
+                .forEach(c -> m.put(c.getId().getTag("reason") + "/" + c.getId().getTag("cause"), c.count()));
         return m;
     }
 

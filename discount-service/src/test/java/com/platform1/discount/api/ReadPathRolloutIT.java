@@ -65,9 +65,9 @@ class ReadPathRolloutIT {
                 .content("{\"userId\":\"" + user + "\",\"items\":[{\"productId\":\"p1\",\"listPrice\":100.00}]}"));
     }
 
+    /** Sum over every series matching the tags (the mismatch counter has a reason and a cause tag). */
     private double count(String name, String... tags) {
-        var c = metrics.find(name).tags(tags).counter();
-        return c == null ? 0 : c.count();
+        return metrics.find(name).tags(tags).counters().stream().mapToDouble(c -> c.count()).sum();
     }
 
     private static void await(DoubleSupplier value, double atLeast) throws InterruptedException {
@@ -105,10 +105,29 @@ class ReadPathRolloutIT {
     @Test
     void shadowServesLegacyAndCountsTheDisagreement() throws Exception {
         flags.set(Flag.PRECOMPUTED_READ_PATH, 0, true);
-        double before = count("discount.shadow.mismatch", "reason", "first_order");
+        double before = count("discount.shadow.mismatch", "reason", "first_order", "cause", "definition");
+        double unexpected = count("discount.shadow.mismatch", "cause", "unexpected");
+        double comparisons = count("discount.shadow.comparisons");
         evaluate(cancelledOnlyUser("rp-shadow")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[0].discountPercent").value(5.0));   // the user still gets legacy
-        await(() -> count("discount.shadow.mismatch", "reason", "first_order"), before + 1);
+        await(() -> count("discount.shadow.comparisons"), comparisons + 1);
+        // Expected: ADR 0001 (a cancelled order does not count) explains the disagreement.
+        assertThat(count("discount.shadow.mismatch", "reason", "first_order", "cause", "definition"))
+                .isEqualTo(before + 1);
+        assertThat(count("discount.shadow.mismatch", "cause", "unexpected")).isEqualTo(unexpected);
+    }
+
+    @Test
+    void aDisagreementTheDefinitionDoesNotExplainIsUnexpected() throws Exception {
+        flags.set(Flag.PRECOMPUTED_READ_PATH, 0, true);
+        // A PLACED, linked order that never reached the precomputed store (a lost or lagging event).
+        orderService.put("rp-lost", List.of(new OrderHistory.Order("o1", OrderStatus.PLACED, true)));
+        double before = count("discount.shadow.mismatch", "reason", "first_order", "cause", "unexpected");
+        double comparisons = count("discount.shadow.comparisons");
+        evaluate("rp-lost").andExpect(status().isOk());
+        await(() -> count("discount.shadow.comparisons"), comparisons + 1);
+        assertThat(count("discount.shadow.mismatch", "reason", "first_order", "cause", "unexpected"))
+                .isEqualTo(before + 1);
     }
 
     @Test
@@ -118,11 +137,11 @@ class ReadPathRolloutIT {
         orderService.put(user, List.of(new OrderHistory.Order("o1", OrderStatus.PLACED, true)));
         entitlements.upsertIfNewer(new Entitlement(user, false, RepeatTier.BRONZE, 1, Instant.now()));
         double comparisons = count("discount.shadow.comparisons");
-        double mismatches = metrics.find("discount.shadow.mismatch").counters().stream().mapToDouble(c -> c.count()).sum();
+        double mismatches = count("discount.shadow.mismatch");
         evaluate(user).andExpect(jsonPath("$.items[0].discountPercent").value(5.0));
+        // Comparisons are counted after their mismatch, so this await is a true completion signal.
         await(() -> count("discount.shadow.comparisons"), comparisons + 1);
-        assertThat(metrics.find("discount.shadow.mismatch").counters().stream().mapToDouble(c -> c.count()).sum())
-                .isEqualTo(mismatches);
+        assertThat(count("discount.shadow.mismatch")).isEqualTo(mismatches);
     }
 
     @Test

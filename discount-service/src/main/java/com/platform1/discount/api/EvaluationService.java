@@ -27,8 +27,8 @@ import org.springframework.stereotype.Service;
  * Evaluate one page of products for one user.
  *
  * <p>The two read paths differ ONLY in where the entitlement comes from: precomputed (cache, then PostgreSQL) or
- * legacy (ask the order service). Rules, the experiment variant and pricing are shared, so a shadow comparison
- * isolates exactly the entitlement question that is being migrated.
+ * legacy (ask the order service). Rules, the experiment variant and pricing are shared, so the shadow compares the
+ * entitlements themselves (the question being migrated) and, as an invariant check, the priced pages.
  */
 @Service
 public class EvaluationService {
@@ -76,8 +76,9 @@ public class EvaluationService {
         Instant now = clock.instant();
         String userId = request.userId();
         // One entitlement lookup per request, not per item: the user is the same for all 40 products.
-        Entitlement entitlement = (route == Route.PRECOMPUTED ? precomputed : legacy).find(userId)
-                .orElseGet(() -> Entitlement.initial(userId, now));
+        LegacyEntitlementReader.Answer legacyAnswer = route == Route.PRECOMPUTED ? null : legacy.read(userId);
+        Entitlement entitlement = legacyAnswer != null ? legacyAnswer.served()
+                : precomputed.find(userId).orElseGet(() -> Entitlement.initial(userId, now));
 
         // Assign and record the exposure BEFORE evaluating (intent to treat, see ExperimentService), then evaluate
         // with the variant's rule overrides applied to the current rules.
@@ -91,7 +92,7 @@ public class EvaluationService {
         results.forEach(r -> metrics.counter("discount.items.evaluated", "rule", r.rule()).increment());
         if (route == Route.LEGACY_WITH_SHADOW) {
             // Same request, same rules, same instant: only the entitlement source differs.
-            shadow.submit(userId, entitlement, results,
+            shadow.submit(userId, entitlement, legacyAnswer.current(), results,
                     () -> precomputed.find(userId).orElseGet(() -> Entitlement.initial(userId, now)),
                     shadowEntitlement -> price(shadowEntitlement, request, rules, now));
         }

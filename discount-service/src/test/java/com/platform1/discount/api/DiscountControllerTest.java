@@ -130,7 +130,12 @@ class DiscountControllerTest {
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/actuator/prometheus"))
                 .andExpect(status().isOk())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
-                        .string(org.hamcrest.Matchers.containsString("discount_evaluate_seconds_bucket")));
+                        .string(org.hamcrest.Matchers.containsString("discount_evaluate_seconds_bucket")))
+                // Registered at start, so the series exists at 0 before any shadow traffic (never incremented: an
+                // invariant), and Prometheus increase() can count the first real mismatch of every series.
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .string(org.hamcrest.Matchers.containsString(
+                                "discount_shadow_mismatch_total{cause=\"unexpected\",reason=\"price\"} 0.0")));
     }
 
     @Test
@@ -141,14 +146,15 @@ class DiscountControllerTest {
         flags.set(com.platform1.discount.rollout.Flag.PRECOMPUTED_READ_PATH, 0, true);
         try {
             evaluate(body("dc-shadow", "[{\"productId\":\"p\",\"listPrice\":1.00}]")).andExpect(status().isOk());
+            String series = "discount_shadow_mismatch_total{cause=\"definition\",reason=\"first_order\"}";
             String scrape = "";
-            for (int i = 0; i < 100 && !scrape.contains("discount_shadow_mismatch_total{reason=\"first_order\"}"); i++) {
+            for (int i = 0; i < 100 && (!scrape.contains(series) || scrape.contains(series + " 0.0")); i++) {
                 Thread.sleep(50);
                 scrape = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                         .get("/actuator/prometheus")).andReturn().getResponse().getContentAsString();
             }
             org.assertj.core.api.Assertions.assertThat(scrape)
-                    .contains("discount_shadow_mismatch_total{reason=\"first_order\"}")
+                    .contains(series).doesNotContain(series + " 0.0")
                     .contains("discount_evaluate_seconds_count{path=\"legacy\"}");
         } finally {
             flags.reset();
