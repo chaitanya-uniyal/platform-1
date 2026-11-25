@@ -19,7 +19,10 @@ catalog/page view ──POST /v1/discounts/evaluate──► discount-service �
                                                         ├── experiment: murmur3(user|experiment) mod 100 → variant
                                                         │     → rule overrides; exposure → async, deduped ──► exposure_log
                                                         │
-                                   entitlement lookup ──┤──► Redis (cache-aside) ──miss──► PostgreSQL (source of truth)
+                                                        ├── route: feature_flags (cached 5 s): murmur3(user|flag) < rollout_pct ?
+                                   entitlement lookup ──┤     yes ─► precomputed: Redis (cache-aside) ──miss──► PostgreSQL (source of truth)
+                                                        │     no  ─► legacy: order service (SIMULATED, slow; 200/500 ms timeouts, bulkhead 50)
+                                                        │            └─ shadow on: precomputed in the background ─► discount_shadow_mismatch_total{reason,cause}
                                                         │
 client checkout ──POST /v1/redemptions (Idempotency-Key)┴──► one transaction: INSERT redemption (claims the key),
                                                              then budget ledger: SQL (default) or Redis Lua
@@ -27,6 +30,7 @@ Kafka orders.placed ──► idempotent consumer ──► PostgreSQL entitleme
         ├── retryable failure (e.g. user not known yet) ──► orders.placed.retry ──► ... ──► orders.placed.dlt
         └── invalid payload (poison pill) ──────────────────────────────────────────────► orders.placed.dlt
 Prometheus metrics at /actuator/prometheus; health at /actuator/health/{liveness,readiness}
+Rollout: UPDATE feature_flags (rollout_pct, shadow) → every instance within about 5 s; rollout_pct = 0 is the kill switch
 analysis/ab_analysis.py: exposures + orders (CSV) ──► SRM check ──► two-proportion z-test
 ```
 
@@ -60,13 +64,33 @@ curl -s -X POST localhost:8080/v1/discounts/evaluate -H 'Content-Type: applicati
 ```
 A running app picks up a new or stopped experiment within `experiments.refresh-after` (30 s).
 
+Rehearse a rollout locally. The `local` profile starts the SIMULATED order service on port 8090. Checked on
+2026-11-25 on the same stack:
+- At 0% with shadow on, the second request was served by legacy (BRONZE, 5%, 146 ms), and
+  `discount_shadow_mismatch_total{cause="definition",reason="first_order"}` went to 1.
+- The first request after the change was still served by precomputed (20%), because it triggered the flag reload.
+- Back at 100%, precomputed served again 0.29 s after the UPDATE.
+```bash
+curl -s -X PUT localhost:8090/users/demo-r/orders -H 'Content-Type: application/json' \
+  -d '{"userId":"demo-r","orders":[{"orderId":"o1","status":"CANCELLED","linkedToAccount":true}]}'   # 204
+docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount \
+  -c "UPDATE feature_flags SET rollout_pct = 0, shadow = true WHERE flag_key = 'precomputed-read-path';"
+sleep 6   # flags are cached for 5 s per instance
+curl -s -X POST localhost:8080/v1/discounts/evaluate -H 'Content-Type: application/json' \
+  -d '{"userId":"demo-r","items":[{"productId":"p1","listPrice":100.00}]}'   # run twice: legacy says "repeat tier BRONZE"
+curl -s localhost:8080/actuator/prometheus | grep -E '^discount_shadow_mismatch_total|^feature_flags_'
+docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount \
+  -c "UPDATE feature_flags SET rollout_pct = 100, shadow = false WHERE flag_key = 'precomputed-read-path';"   # back to the seed
+```
+
 Experiments (not part of `mvn verify`; they measure, they do not assert), each run with
 `mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=<name>` from `discount-service/`:
-`BudgetRaceExperiment`, `BudgetThroughputExperiment`, `BucketingExperiment`, and `ConversionSimulationExperiment`
-(add `-Dsim.scenario=aa|ab|ab-broken`; it prints the `python3 analysis/ab_analysis.py ...` command to run next).
+`BudgetRaceExperiment`, `BudgetThroughputExperiment`, `BucketingExperiment`, `ConversionSimulationExperiment`
+(add `-Dsim.scenario=aa|ab|ab-broken`; it prints the `python3 analysis/ab_analysis.py ...` command to run next), and
+`RolloutRehearsalExperiment` (about 3.5 min; run it under `caffeinate -i` so the laptop cannot sleep).
 Analysis tests: `python3 -m unittest discover -s discount-service/analysis -v`.
 
-**Status** (last verified 2026-11-24 21:36 IST, `mvn -B verify`, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-11-25 23:02 IST, `mvn -B verify`, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -75,11 +99,12 @@ Analysis tests: `python3 -m unittest discover -s discount-service/analysis -v`.
 | I1 P4 Kafka write path | done | 64 / 21 |
 | I1 P5 Budgets and redemption | done | 71 / 60 |
 | I1 P6 Experimentation | done | 129 / 75 (+ 18 Python) |
-| I1 P7 Rollout · P8 Load testing | not started | – |
+| I1 P7 Rollout machinery | done | 166 / 88 (+ 18 Python) |
+| I1 P8 Load testing | not started | – |
 | Initiatives 2, 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
-**The 11 things to understand**
+**The 12 things to understand**
 1. Reads vastly outnumber writes, so the answer is **precomputed** (the entitlement) and cached. The order service is never called on the read path.
 2. "First order" has an explicit definition: refunds count, cancellations don't, guest orders count only once linked.
 3. Order events carry a **snapshot plus a version**, not "something changed". Applying only newer versions makes duplicates and reordering harmless.
@@ -91,7 +116,11 @@ The P1-P4 counts come from re-running `mvn -B verify` at each phase's final comm
 9. The Redis budget is faster but has failure windows SQL does not have. SQL is the default for that reason.
 10. Experiments: **hash the user into a bucket** (no stored assignment), log the exposure **at assignment**, and run the
     **SRM check before any conversion test**. A broken split means the arms are no longer comparable.
-11. Every number in this file was measured on a laptop through Docker Desktop. It shows the mechanism, not production capacity.
+11. A new path ships in three steps, each a row update: **shadow** (serve the old answer and count disagreements,
+    separating the expected definition change from the unexpected), a **sticky hash canary** (1 → 100%), and a **kill
+    switch** that takes about 5 s, not a hard bound. A slow dependency needs timeouts **and a bulkhead**: a timeout alone
+    let it stall users who never call it.
+12. Every number in this file was measured on a laptop through Docker Desktop. It shows the mechanism, not production capacity.
 
 ---
 
@@ -884,65 +913,333 @@ Easy to get wrong:
 
 ## Initiative 1, Phase 7: Rollout machinery
 
-> WORK IN PROGRESS (started 2026-11-24). Notes are added as things happen; the final section replaces this block.
+### What we built
+The tools to move the evaluate read path from an old implementation to a new one safely: a flag table, a percentage
+ramp, a slow "legacy" path, and a shadow mode that counts disagreements. Key files:
+- `db/migration/V6__feature_flags.sql`: the `feature_flags` table (`flag_key`, `rollout_pct` 0-100, `shadow`,
+  `updated_at`), seeded with `precomputed-read-path` at 100%. `V7__feature_flags_updated_at.sql` adds a trigger that
+  sets `updated_at` on every UPDATE.
+- `rollout/Flag`, `FlagState`: every flag the code reads, with its fallback; `includes(user)` is
+  `bucket(userId, flagKey) < rollout_pct`, the Phase 6 Murmur3 bucketing with the flag key as the salt.
+- `rollout/FeatureFlags`, `FeatureFlagRepository`, `RolloutProperties`: all flags in one JVM cache entry
+  (Caffeine, `refreshAfterWrite` 5 s).
+- `rollout/ReadPathRouter`: per request, PRECOMPUTED, LEGACY or LEGACY_WITH_SHADOW.
+- `legacy/OrderServiceClient`, `LegacyEntitlementReader`, `OrderHistory`, `LegacyProperties`, `LegacyConfig`,
+  `LegacyLookupException`: the legacy path. It asks the order service for the user's orders on every request and
+  derives the entitlement from them, with timeouts (200 ms connect, 500 ms read), no retries, and a bulkhead of 50
+  calls in flight. Any failure is a 503 problem-details response.
+- `legacy/SimulatedOrderService`: a SIMULATED, deliberately slow order service (JDK `HttpServer` on its own port,
+  80 ms + 0-40 ms per call, a configurable failure rate). It is on in tests and in the `local` profile only.
+- `rollout/ShadowComparator`: for legacy-served users, computes the precomputed answer in the background (2 threads,
+  a queue of 1,000) and counts disagreements.
+- `api/EvaluationService`: routes each request, and submits the shadow comparison after the response is computed.
+- Metrics:
+  - `discount.evaluate{path=precomputed|legacy}`: latency per path.
+  - `legacy.order.service{outcome}`: the outbound call, including `rejected` by the bulkhead; plus Boot's
+    `http.client.requests`.
+  - `discount.shadow.comparisons`, `discount.shadow.mismatch{reason,cause}` (Prometheus:
+    `discount_shadow_mismatch_total`), `discount.shadow.skipped`, `discount.shadow.errors`.
+  - `feature.flags.age`, `feature.flags.rollout.pct{flag}`, `feature.flags.shadow{flag}`, `feature.flags.load.failures`.
+- Test-only: `RolloutRehearsalExperiment` (shadow → canary → degraded dependency → kill switch), `LegacyBulkheadIT`
+  (the slow-dependency failure experiment), and the `Flags` test helper. Raw data is in `docs/data/phase-7-*`.
 
-Planned steps: (1) `feature_flags` table (V6) with a short JVM cache, and a percentage ramp using the Phase 6
-bucketing; (2) a simulated slow order service and a legacy client with timeouts; (3) per-request routing between the
-legacy and precomputed paths; (4) shadow mode with `discount_shadow_mismatch_total`; (5) a rollout simulation (shadow →
-canary steps → kill switch); (6) adversarial review.
+### Why it exists
+Phases 2-6 built the precomputed read path. In a real company it would replace a path that already serves every page
+view: here, a "legacy" path that asks the order service "has this user ordered before?" on each request. Switching
+all traffic at once is how outages happen. The new path can be wrong (a different definition of "first order", a
+lagging consumer) or slow in ways no test showed. A rollout has to answer three questions before each user is moved:
+1. **Would the new path give the same answer?** Shadow mode runs it on real traffic without serving it.
+2. **Does it hold up for real users?** A canary serves it to 1%, then 5%, 25%, 50%, 100%, chosen by hash, so the
+   same user always gets the same path.
+3. **Can we undo it in seconds?** The kill switch is a row update, not a deploy.
 
-Notes so far:
-- Step 1 error: `FeatureFlagsTest.aChangeIsSeenAfterTheRefreshInterval:56 » ConcurrentModification`
-  (`mvn -B verify -pl discount-service -Dtest='FlagStateTest,FeatureFlagsTest' ... -Dit.test=FeatureFlagsIT`). Running a
-  queued Caffeine refresh enqueues follow-up maintenance into the same list; Phase 3's `CachedRuleCatalogTest` already
-  drains a copy until the list is empty, and I had not reused that. Fixed the same way; 10/0 + 3/0.
-- Steps 2-4 committed (8b78d84 legacy path + simulator, 1b28a4a routing + shadow); targeted tests all passed first time.
-  The shadow's log shows the expected reasons, e.g. `Shadow mismatch user=rp-shadow reason=first_order
-  served=[first_order=false, tier=BRONZE] shadow=[first_order=true, tier=NONE, version=0]`.
-- Step 5 `RolloutRehearsalExperiment` (2026-11-24, Apple M4, 5,000 SYNTHETIC users, simulator 80 ms + 0-40 ms, 16
-  client threads; run twice, 198 s each; [data](data/phase-7-rollout-rehearsal-2026-11-24.csv) = run 2):
-  - Shadow mismatches equal the generator's prediction at every step, in both runs: 576 / 571 / 545 / 421 / 299 / 0 at
-    0 / 1 / 5 / 25 / 50 / 100%. By reason at 0%: first_order 489 (cancelled-only 372 + guest 79 + lagging users at 0
-    orders), repeat_tier 87. 0 skipped, 0 errors.
-  - Served by precomputed: 47 / 256 / 1,258 / 2,461 / 5,000 of 5,000 at 1 / 5 / 25 / 50 / 100%.
-  - Client-side latency, loopback HTTP: legacy p50 104.7-105.5 ms, p99 125.9-126.7 ms; precomputed p50 1.1-2.0 ms,
-    p99 4.7-8.9 ms.
-  - Order service failing 30% at 25% rollout: legacy 1,169 / 3,742 non-200 (run 1: 1,076), precomputed 0 / 1,258. The
-    shadow only compares successful legacy answers, so mismatches were 300 (run 1: 302) instead of the predicted 421.
-  - Kill switch by plain UPDATE (no invalidate): legacy served after 4.486 / 3.754 / 3.055 s (run 1: 4.459 / 3.805 /
-    3.094), always under the 5 s refresh-after. The delay is 5 s minus the time between the last load and the change.
-- Full suite on steps 1-5 (2026-11-25, `mvn -B verify`, Apple M4): 153 unit + 84 integration, 0 failures, 1:22 min;
-  Python 18/18.
-- Step 6 review (workflow `wf_484d0fa9-856`: 3 reviewers, then one skeptic per finding): 23 findings, 17 confirmed, 6
-  refuted. Being fixed now: shadow counted only price differences (a campaign covering the page hid entitlement
-  disagreements) and could not tell the expected definitional difference from a bug; mismatch counters were created
-  lazily (Prometheus `increase()` misses the first one); comparisons were counted before mismatches (test race); the
-  legacy call had no concurrency limit (a slow order service could take every Tomcat thread, including from
-  precomputed users); a scheme-less base URL gave a 500, not a 503; no correlation ID or `http.client.requests` on the
-  outbound call; flags had no age/value gauge, and a cold failed load retried on every request; `updated_at` never
-  changed on UPDATE; the kill-switch "< 5 s" was by construction, not a bound; the shadow warms Redis (not "no side
-  effects"); a tautological salt test; the rehearsal's "served" split was a client-side prediction; run-1 figures and
-  "198 s" have no saved evidence.
-- Fix 1 (dc2983f): mismatch = entitlement disagreement (price only as an invariant), tag `cause=definition|unexpected`
-  from the same order history read under ADR 0001, 5 series registered at 0, comparisons counted last.
-- Fix 2, bulkhead, failure experiment (2026-11-25, Apple M4; `LegacyBulkheadIT`: Tomcat 8 threads, order service 2 s,
-  read timeout 500 ms, 24 concurrent legacy requests, then 8 sequential precomputed ones; command
-  `mvn -B verify -pl discount-service -Dtest=NONE -Dit.test=LegacyBulkheadIT [-Dbulkhead.max=1000]
-  -Dsurefire.failIfNoSpecifiedTests=false`):
-  - Before (no limit, `-Dbulkhead.max=1000`): precomputed `[1429, 3, 2, 2, 2, 2, 2, 2]` ms; legacy all 503 in three
-    waves of 8 threads, 549 / 1,064-1,067 / 1,575-1,578 ms (the 500 ms timeout no longer bounds legacy latency); 0
-    rejected. Test failed: `LegacyBulkheadIT.aSlowOrderServiceDoesNotStallPrecomputedUsers:116 Expecting actual: ...`
-    (the rejected-count assertion, which runs before the latency one).
-  - After (bulkhead 4): precomputed `[5, 4, 3, 3, 2, 2, 2, 2]` ms; legacy all 503: 20 rejected in 15-21 ms, 4 cut by
-    the read timeout at 523 ms.
-- Fix 3 (3c1df3b): flag gauges, one load attempt per interval, V7 `updated_at` trigger, kill-switch wording.
-- Rehearsal re-run (with observed split, causes, 5 kill-switch offsets) failed, not because of the code:
-  `RolloutRehearsalExperiment.rehearse:90->runPhase:184 » Execution java.net.http.HttpTimeoutException: request
-  timed out` and `QueryTimeoutException: Redis command timed out` (`mvn -B verify -pl discount-service
-  -Dtest=FlagStateTest -Dit.test=RolloutRehearsalExperiment -Dsurefire.failIfNoSpecifiedTests=false`). The app's
-  logs stop at 20:53:24 and resume at 20:58:52; `pmset -g log` shows `Entering Sleep state due to 'Idle Sleep' ...
-  Using Batt (Charge:4%)` at 20:53:22 and `Wake from Deep Idle` at 20:58:52. The laptop slept mid-run on battery.
-  Re-run on mains power under `caffeinate -i`.
+The plan's "legacy" path also gives a second lesson: a slow synchronous dependency on the hot path, and what it does to
+everything else on the same instance (F1).
+
+### How it works
+**Flags.** One table, one row per flag. A rollout step is `UPDATE feature_flags SET rollout_pct = 25 WHERE flag_key =
+'precomputed-read-path'`.
+- **Cache.** All flags load in one query into one Caffeine entry with `refreshAfterWrite` (5 s). There is no database
+  call per request. After 5 s, the next request still gets the cached value and triggers a background reload; the
+  requests after that reload see the change.
+- **Kill-switch delay.** For each instance it is: the rest of the 5 s since its last load, plus the gap until its
+  next request, plus one reload. That is about 5 s on a busy instance. It is not a hard bound: an idle instance serves
+  its first request after a long gap with the old flags (`FeatureFlagsTest` shows this).
+- **Fallback.** If a flag's row is missing, or the first load ever fails, the flag's fallback is used. The fallback is
+  the path production runs today (precomputed at 100%), never "off": deleting a row must not move all traffic.
+- **Outage.** A failed reload keeps the last loaded flags (`feature.flags.load.failures`, and `feature.flags.age`
+  grows). With nothing loaded yet, a failed load costs one attempt per interval, not one per request. The log has one
+  line when loading starts failing and one when it recovers, and one line for each flag change.
+- **What each instance applies.** `feature.flags.rollout.pct{flag}` and `feature.flags.shadow{flag}` show the values
+  the instance is using, so a dashboard shows when every instance has picked up a change.
+
+**Percentage ramp.** A user is in the rollout if `murmur3(userId + "|" + flagKey) mod 100 < rollout_pct`.
+- **Sticky.** The same user gets the same path on every request and every instance, with no stored assignment. With a
+  random draw per request, a user would see two prices on two page views.
+- **Monotonic.** Raising the percentage only adds users; nobody switches back during a ramp. Setting 0 removes everyone.
+- **Independent of experiments.** The flag key is the salt, so rollout membership says nothing about a user's
+  experiment arm. `FlagStateTest` checks this: the overlap with an independent 50% arm is within the range expected
+  by chance.
+
+**Routing** (`ReadPathRouter`, per request):
+| `rollout_pct`, `shadow` | user in the rollout | user not in the rollout |
+|---|---|---|
+| any, `false` | PRECOMPUTED | LEGACY |
+| any, `true` | PRECOMPUTED | LEGACY_WITH_SHADOW |
+
+Rules, the experiment variant and pricing are shared by both paths. Only the entitlement lookup differs.
+
+**Legacy path.** `GET /users/{id}/orders` on the order service, then the legacy definition: **every order counts**.
+That is the old definition on purpose. ADR 0001 (Phase 1) does not count CANCELLED orders or unlinked guest orders, so
+the two paths are expected to disagree for those users.
+- **Timeouts.** 200 ms to connect and 500 ms to read, on the JDK `HttpClient`. A page view cannot wait longer.
+- **No retries.** A retry doubles the wait on a page view and adds load to a dependency that is already struggling.
+  The page (the client) can retry.
+- **Bulkhead.** At most 50 order-service calls in flight per instance (`max-concurrent`). Call 51 is refused at once
+  with a 503 (`outcome=rejected`) instead of holding a Tomcat thread. Without it, a slow order service took every
+  thread, and precomputed users waited too (F1).
+- **Failure.** Any failure (timeout, 5xx, bad body, refused connection, bulkhead full) becomes a
+  `LegacyLookupException`, a 503 problem-details response, and a timed `outcome=error` or `rejected`.
+- **Configuration.** The base URL must be an absolute http(s) URL with a host, checked at startup. If no order
+  service is configured at all, the app still starts (with a WARN), and only legacy-routed requests fail. At the
+  default 100% precomputed, none are.
+- **Correlation.** The request's correlation ID is sent as `X-Correlation-Id`, so one page view can be followed into
+  the order service's logs.
+
+**Shadow** (`ShadowComparator`), only for LEGACY_WITH_SHADOW requests:
+1. The legacy reader reads the order history once and returns two entitlements: `served` (every order counts, the
+   one used for the response) and `current` (the same history under ADR 0001).
+2. After the response is computed, the comparison goes to a bounded pool (2 threads, queue 1,000). If the queue is
+   full, it is skipped and counted (`discount.shadow.skipped`). The request is never slowed down by it.
+3. In the background, the shadow looks up the precomputed entitlement (Redis, then PostgreSQL: cache-aside, so it
+   also fills Redis) and prices the page with it.
+4. **Reason** (`reason`): `first_order` if the two entitlements differ on first-order status, else `repeat_tier` if
+   they differ on tier, else `price` if only the prices differ. An entitlement disagreement counts as a mismatch even
+   when this page's prices happen to be equal (a campaign that covers every item can hide it). `price` alone should
+   never happen, because both paths share rules and pricing; it is an invariant check.
+5. **Cause** (`cause`): `definition` if the precomputed entitlement equals `current`, meaning the difference is fully
+   explained by ADR 0001. Otherwise `unexpected`: the precomputed side disagrees with what its own definition says
+   about this history. That is a bug, or a consumer that has not caught up with the newest order.
+6. All five series (`first_order` and `repeat_tier` × `definition` and `unexpected`, plus `price/unexpected`) are
+   registered at 0 at startup. Prometheus `increase()` needs a sample before the first increment, or it misses it.
+7. The comparison is counted last (`discount.shadow.comparisons`), after any mismatch. A reader that waits for the
+   comparison count therefore never sees it before the mismatch.
+8. Mismatch logs are capped at 10 per second.
+
+**The rollout, as a runbook** (each step is one UPDATE; watch the metrics between steps):
+1. `rollout_pct = 0, shadow = true`. Everyone is served by legacy. Read `discount_shadow_mismatch_total` by `cause`:
+   `definition` is the expected change, and `unexpected` must be explained before going on.
+2. Canary `1 → 5 → 25 → 50 → 100`. Watch `discount_evaluate_seconds{path}` and the error rates of both paths, and
+   check that `feature_flags_rollout_pct` has changed on every instance.
+3. Rollback at any step: `rollout_pct = 0`.
+4. At 100%, turn the shadow off. Legacy and the order-service dependency can then be removed.
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| **No new dependency**: Spring `RestClient` on the JDK `HttpClient`, JDK `HttpServer` for the simulator, Caffeine and commons-codec already in use | Resilience4j; WireMock; a flag service (Unleash, LaunchDarkly) | A semaphore and two timeouts are all the plan needs; the simulator must be slow on demand from a test; a flag service is not in the plan |
+| Flags in a PostgreSQL table, cached 5 s in the JVM | Config file or env var; read the table per request; push changes (LISTEN/NOTIFY, Kafka) | No redeploy to change a flag; no database call per request; push is faster but adds a moving part, and 5 s is enough for a manual rollout |
+| V6 seeded at 100% precomputed | Seed at 0% (the "real" starting point of a migration) | Precomputed is what Phases 2-6 already run, so every earlier test and the local demo keep their behaviour; the rehearsal sets 0% itself |
+| Fallback = the current production path | Fallback = "off" (0%) | Deleting a row, or a cold start during a database outage, must not move all traffic to another code path |
+| A failed load returns the last loaded flags, one attempt per interval | Throw; retry on every request | A database blip must not fail page views, and a cold outage must not add a database call to every request |
+| Hash ramp with the flag key as salt | Random per request; the experiment's bucket | Sticky and monotonic; independent of any experiment |
+| Legacy definition differs from ADR 0001 on purpose | Make legacy follow ADR 0001 | A real migration changes behaviour; the shadow must show the expected difference and still find the unexpected one |
+| 200 ms connect, 500 ms read, **no retries** | Longer timeouts; retry once | A page view's budget; a retry doubles the wait and the load on a struggling dependency |
+| Bulkhead of 50 per instance (semaphore, `tryAcquire`, fail fast) | No limit (the first version); a queue; a separate thread pool | Without it a slow dependency took every Tomcat thread (F1); waiting in a queue would only move the stall |
+| No circuit breaker | Resilience4j circuit breaker | Not in the plan; the bulkhead bounds the damage; listed under production gaps |
+| Missing order service = 503 on legacy requests, a WARN at startup | Fail startup | The default (100% precomputed) never calls it; production instances without one must still start |
+| Shadow only for legacy-served users | Also shadow legacy for precomputed users (reverse shadow) | The plan's shadow serves legacy; a reverse shadow during the canary would call the slow order service for users who no longer need it |
+| Asynchronous, bounded shadow (2 threads, 1,000 queue, skip and count) | Synchronous comparison; an unbounded pool | The shadow must never slow down or fail the served request |
+| Mismatch = entitlement disagreement; price only as an invariant | Compare prices (the first version) | A campaign covering the page hid entitlement disagreements (review) |
+| `cause=definition\|unexpected` from the same order history | One mismatch count | Otherwise the expected definition change buries a real bug |
+| Counters registered at 0 at startup | Create on first use (the first version) | Prometheus `increase()` misses the first increment of a new series |
+| `updated_at` set by a trigger (V7) | Rely on the application to set it | An operator's plain UPDATE is the rollout step; it must leave a timestamp |
+
+### Wrong assumptions and what actually happened
+| Assumed | What was true |
+|---|---|
+| Comparing prices is enough to compare the two paths | A campaign that covers every item makes the prices equal while the entitlements differ; the disagreement was invisible (review, fixed in dc2983f) |
+| A mismatch counter is fine if created on first use | Prometheus `increase()` needs a sample before the first increment, so the first mismatch of each kind was lost from rate graphs |
+| The read timeout bounds legacy latency | Only once a thread is running the call. Without a bulkhead, requests queued for Tomcat threads and legacy answers came back at 549 / 1,066 / 1,577 ms, and a precomputed request waited 1,429 ms (F1) |
+| The kill switch takes "under 5 s" | That was true in the first rehearsal by construction (the change landed after a load). The delay depends on where in the refresh window the change lands, and on the next request; an idle instance serves its first request with old flags |
+| `updated_at DEFAULT now()` records changes | Only on INSERT; an UPDATE left the old timestamp |
+| A client-side bucket calculation shows the served split | It is a prediction from the same function the server uses; the rehearsal now reads the server's `discount.evaluate{path}` counts |
+| A test that changes the salt proves the salt matters | The first version compared two salts with each other; the test now checks membership equals the bucket of the flag key, and independence from an experiment arm |
+| Run 1 of the rehearsal can be cited | Its CSV was overwritten by run 2, so its figures are [UNVERIFIED] |
+
+### Errors and problems faced
+| Error (verbatim) | Command | Root cause | Fix | Verified by |
+|---|---|---|---|---|
+| `FeatureFlagsTest.aChangeIsSeenAfterTheRefreshInterval:56 » ConcurrentModification` | `mvn -B verify -pl discount-service -Dtest='FlagStateTest,FeatureFlagsTest' ... -Dit.test=FeatureFlagsIT` | Running a queued Caffeine refresh enqueues follow-up maintenance into the same list; Phase 3's `CachedRuleCatalogTest` already drains a copy until empty, and I had not reused that | The same drain loop | 10/0 + 3/0 |
+| `LegacyBulkheadIT.aSlowOrderServiceDoesNotStallPrecomputedUsers:116 Expecting actual: ...` | `mvn -B verify -pl discount-service -Dtest=NONE -Dit.test=LegacyBulkheadIT -Dbulkhead.max=1000 -Dsurefire.failIfNoSpecifiedTests=false` | Intended: the bulkhead disabled for the "before" run (F1) | Bulkhead of 4 in the test, 50 in config | the same command without `-Dbulkhead.max`: passes |
+| `RolloutRehearsalExperiment.rehearse:90->runPhase:184 » Execution java.net.http.HttpTimeoutException: request timed out`, and `QueryTimeoutException: Redis command timed out` | `mvn -B verify -pl discount-service -Dtest=FlagStateTest -Dit.test=RolloutRehearsalExperiment -Dsurefire.failIfNoSpecifiedTests=false` | Not the code: `pmset -g log` shows `Entering Sleep state due to 'Idle Sleep' ... Using Batt (Charge:4%)` at 20:53:22 and `Wake from Deep Idle` at 20:58:52; the app's logs stop at 20:53:24 and resume at 20:58:52 | Re-run under `caffeinate -i` | the run in Measurements |
+| `(eval):4: no such file or directory: docker compose -f infra/docker-compose.yml exec -T postgres psql ...` | the local demo, with the psql command kept in a shell variable `$C` | zsh does not split an unquoted variable into words, so it ran the whole string as one program name; my mistake, not the app's | The command written out in full (as in Start here) | `UPDATE 1` |
+
+The adversarial review (workflow `wf_484d0fa9-856`: 3 reviewers, then one skeptic per finding) found 23 issues; 17
+were confirmed and 6 refuted.
+- **Fixed, with tests** (dc2983f, 5f9b1b5, 3c1df3b, db27a0d):
+  - The shadow counted only price differences, and could not tell the expected definition change from a bug.
+  - Mismatch counters were created lazily, and comparisons were counted before mismatches (a test race).
+  - The legacy call had no concurrency limit (F1).
+  - A base URL without a scheme gave a 500, not a 503.
+  - No correlation ID and no `http.client.requests` on the outbound call.
+  - Flags had no age or value gauge, and a cold failed load retried on every request.
+  - `updated_at` never changed on UPDATE.
+  - The kill-switch "< 5 s" was by construction, not a bound.
+  - The shadow warms Redis, contrary to its Javadoc ("no side effects").
+  - A salt test that compared the code with itself.
+  - The rehearsal's "served" split was a client-side prediction.
+  - The run-1 figures and "198 s" had no saved evidence.
+- **Refuted:**
+  - rollout-validity-4, "the rehearsal's prediction is circular": the prediction uses the generator's own order
+    lists and the tier function, not the service's precomputation, and `FirstOrderPolicy` is not on the consumer path.
+  - rollout-validity-6, "an invalidate during an outage silently undoes a rollback": nothing in the main code calls
+    `invalidate()`. It is fixed anyway, since a load now returns the last loaded flags.
+  - prod-docs-5, "the served split is not observed": a wrong split would have shown in the comparison and mismatch
+    counts. It is observed anyway now.
+  - code-concurrency-3, "the exposure is recorded too early": recording it before rule evaluation is the intent-to-treat
+    rule from Phase 6.
+  - code-concurrency-4, "the cold-load Javadoc is wrong": the answer is never wrong, it is the fallback.
+  - code-concurrency-6, "no `Retry-After`, and a WARN per 503": `Retry-After` is optional (RFC 9110), and the log
+    volume follows the request rate.
+
+### Failure experiments
+**F1, a slow dependency without a bulkhead** (`LegacyBulkheadIT`, 2026-11-25, Apple M4; Tomcat limited to 8 threads,
+order service answering after 2 s, read timeout 500 ms; 24 concurrent legacy requests, then 8 sequential precomputed
+ones; command `mvn -B verify -pl discount-service -Dtest=NONE -Dit.test=LegacyBulkheadIT [-Dbulkhead.max=1000]
+-Dsurefire.failIfNoSpecifiedTests=false`):
+| | Before: no limit (`-Dbulkhead.max=1000`) | After: bulkhead of 4 |
+|---|---|---|
+| Precomputed latency (8 sequential requests) | `[1429, 3, 2, 2, 2, 2, 2, 2]` ms | `[5, 4, 3, 3, 2, 2, 2, 2]` ms |
+| Legacy responses (24) | all 503, in three waves of 8: 549 / 1,064-1,067 / 1,575-1,578 ms | all 503: 20 rejected in 15-21 ms, 4 cut by the read timeout at 523 ms |
+| Rejected by the bulkhead | 0 | 20 |
+
+What it shows: the 500 ms timeout only starts once a thread runs the call. Without a limit, legacy requests take
+every thread, the rest queue, and a precomputed user who needs no dependency waits 1.4 s behind them. The bulkhead
+turns the excess into fast 503s, and the precomputed path stays at a few milliseconds.
+
+**F2, the order service failing during the canary** (the rehearsal's `degraded-order-service` phase: rollout 25%,
+shadow on, 30% of order-service calls answered with 503; same run as the Measurements below):
+| | Legacy-served (3,742) | Precomputed-served (1,258) |
+|---|---|---|
+| Non-200 responses | 1,124 (30.0%) | 0 |
+| Latency p50 / p99 (client-side) | 104.5 / 126.0 ms | 1.1 / 3.8 ms |
+| Shadow comparisons | 2,618 (= 3,742 − 1,124) | – |
+| Shadow mismatches | 296, against 421 predicted for all legacy-served users | – |
+
+What it shows: the dependency's failure reaches only the users still on the path that uses it. It also shows a blind
+spot: a failed legacy answer is not compared, so during the incident the shadow measured 70% of its users (296 / 421 =
+0.703, close to the 70% success rate). A falling mismatch count during an incident is not good news.
+
+**F3, the kill switch** (the rehearsal's last phase). Each time: flags freshly loaded at 100%, wait a given offset,
+then `UPDATE feature_flags SET rollout_pct = 0` by plain SQL with no cache invalidation, as an operator would. A probe
+request is sent every 50 ms until one is served by legacy (the order service's call count goes up).
+| Change landed after the last load | Seconds until legacy | Probes |
+|---|---|---|
+| 0 ms | 5.171 | 91 |
+| 700 ms | 4.495 | 79 |
+| 1,400 ms | 3.806 | 66 |
+| 2,100 ms | 3.073 | 54 |
+| 4,200 ms | 0.950 | 16 |
+
+The delay is about `5 s − offset + 0.17 s`: the rest of the refresh window, then one request that triggers the reload
+and is still served the old value, then the reload. A change just after a load took 5.171 s, longer than the 5 s
+setting. So the 5 s is not a bound. The first rehearsal reported "always under 5 s" only because its changes happened
+to land after a load. For an idle instance, the delay is as long as the gap until its next request.
+
+### Measurements
+**Rollout rehearsal** (`caffeinate -i mvn -B verify -pl discount-service -Dtest=NONE
+-Dsurefire.failIfNoSpecifiedTests=false -Dit.test=RolloutRehearsalExperiment`; 2026-11-25 22:57 IST, Apple M4, 10
+cores, 16 GB, Docker Desktop 8 GB, on battery with sleep blocked; 5,000 SYNTHETIC users, SIMULATED order service 80 ms
++ 0-40 ms, 16 client threads, a page of 40 items; the test took 208.9 s, and its CSV spans 196.9 s;
+[data](data/phase-7-rollout-rehearsal-2026-11-25.csv)).
+
+The population: 2,058 new, 2,006 consistent, 372 cancelled-only, 79 unlinked guests, 485 lagging. The generator
+predicts 576 disagreements: 451 `definition` (cancelled-only and guests) and 125 `unexpected` (lagging users whose
+newest order changes their first-order status or tier).
+| Rollout | Served by precomputed (server count = bucket prediction) | Shadow comparisons | Mismatches (predicted) | definition / unexpected | Precomputed p50 / p99 | Legacy p50 / p99 |
+|---|---|---|---|---|---|---|
+| 0% (shadow) | 0 | 5,000 | 576 (576) | 451 / 125 | – | 105.8 / 137.0 ms |
+| 1% | 47 | 4,953 | 571 (571) | 447 / 124 | 1.3 / 3.7 ms | 104.9 / 125.7 ms |
+| 5% | 256 | 4,744 | 545 (545) | 424 / 121 | 1.4 / 6.8 ms | 104.8 / 131.3 ms |
+| 25% | 1,258 | 3,742 | 421 (421) | 324 / 97 | 1.2 / 4.4 ms | 104.3 / 125.9 ms |
+| 50% | 2,461 | 2,539 | 299 (299) | 226 / 73 | 0.9 / 3.6 ms | 104.2 / 125.6 ms |
+| 100% | 5,000 | 0 | 0 (0) | 0 / 0 | 1.6 / 4.2 ms | – |
+
+- **By reason** at 0%: `first_order/definition` 451, `first_order/unexpected` 38, `repeat_tier/unexpected` 87,
+  `repeat_tier/definition` 0, `price/unexpected` 0. Every step had 0 skipped, 0 shadow errors, and 0 non-200 responses on either path (F2 excepted).
+- **The counts are exact,** not close. Every disagreement the generator planted was counted, with the right cause,
+  and no other. The served split read from the server's `discount.evaluate{path}` counts equals the bucket prediction
+  at every step (`matches_prediction=true`).
+- **Latency** is client-side over loopback HTTP, so it includes the HTTP stack on both ends. Legacy is about 105 ms
+  because of the simulator's 80-120 ms; precomputed is about 1 ms with a warm Redis.
+- **Earlier evidence.** The pre-review code's second run (2026-11-24, [data](data/phase-7-rollout-rehearsal-2026-11-24.csv),
+  CSV span 186.9 s) gave the same mismatch and served counts. It compared prices, but on this page nothing hides an
+  entitlement difference, so the counts agree. Its first run's figures were not saved and are [UNVERIFIED]. The
+  "198 s" recorded for both runs is also [UNVERIFIED].
+
+**Bulkhead:** see F1.
+
+**Local demo** (Start here, 2026-11-25): a legacy-served request took 146 ms against the simulator, and a precomputed one
+took 10 ms (`curl` `time_total`, one request each, not a benchmark).
+
+**Tests at the end of the phase:** 166 unit + 88 integration (`mvn -B verify`, 1:19 min, finished 2026-11-25 23:02
+IST), plus 18 Python tests. The experiments (`*Experiment`) are not part of this count.
+
+### Where it differs from production
+A laptop, a SIMULATED order service, SYNTHETIC users and orders, one instance. The gaps are:
+- **No flag admin API or audit.** Flags change by SQL; `updated_at` is the only record. Nothing says who changed a
+  flag or why, and nothing prevents a jump from 5% to 50%.
+- **No automatic canary analysis or rollback.** A person reads the metrics and decides. Production compares the canary
+  with the baseline automatically and rolls back on a breach.
+- **The kill switch needs PostgreSQL** and takes about 5 s per instance, with no hard bound. During a database outage
+  instances keep their last flags and cannot be switched. Production flag systems push changes and keep a local copy.
+- **No reverse shadow during the canary.** Users already moved to the new path are not compared with legacy any more.
+- **The shadow only compares successful legacy answers.** When the order service fails, those users are not compared
+  (F2), so the mismatch rate is measured on a biased sample during an incident.
+- **The shadow warms Redis.** Its cache-aside lookup fills Redis for legacy-served users, so when they move to the new
+  path their first request is already warm. Canary latency is therefore a warm-cache number.
+- **`cause=unexpected` includes consumer lag.** A user whose newest order has not reached the entitlement yet looks
+  like a bug. Production would compare versions or timestamps to separate the two.
+- **No circuit breaker.** A dead order service still costs every legacy request up to the read timeout; the bulkhead
+  only limits how many wait at once.
+- **A simulated dependency, measured on loopback.** The latencies are client-side over loopback HTTP on one laptop,
+  with an in-process simulator whose latency is set by the test. They show the shape (two orders of magnitude between
+  the paths), not production numbers.
+- **One instance.** Instances converging on a flag change was not tested with several JVMs; the per-instance gauges
+  exist for that.
+
+### Defend it
+1. **Why a flag table with a 5 s cache, instead of a config file or a flag service?** A config file needs a deploy to
+   change, which defeats a kill switch. A per-request read puts the database on the hot path. A 5 s cache is one
+   query per instance per 5 s. A flag service (or pushing changes) is faster and audited, and is the production version.
+2. **Why hash users into the rollout instead of a random draw per request?** The same user must get the same path on
+   every page view and every instance, or they see two prices. The hash is sticky without a stored assignment, and
+   raising the percentage only adds users.
+3. **What does shadow mode tell you that tests don't?** How the new path answers on real users' real data. Here it
+   found exactly the users the definition change affects, and separated them (`cause=definition`) from users where the
+   precomputed data disagreed with its own definition (`cause=unexpected`).
+4. **Why are most mismatches fine?** Legacy counts every order; ADR 0001 does not count cancelled or unlinked guest
+   orders. The shadow re-reads the same history under ADR 0001; if the precomputed answer matches that, the difference
+   is the intended change. Only `unexpected` needs investigating.
+5. **Why does the legacy call have timeouts and a bulkhead but no retry?** A page view cannot wait. A retry doubles the
+   latency and the load on a dependency that is already slow. Without a bulkhead, a slow dependency took every thread,
+   and users who never call it waited 1.4 s (F1).
+6. **How fast is the kill switch, and why not instant?** About 5 s per instance: the cache's refresh interval, plus
+   the next request, plus a reload. Measured from 0.95 s to 5.17 s, depending on where in the window the change landed (F3).
+   It is a pull model. Push (LISTEN/NOTIFY, a flag service) would make it near-instant.
+7. **Why is the fallback "100% precomputed" and not "off"?** The fallback is used when a row is missing or flags never
+   loaded. It must be the path production runs today, or a deleted row or a cold start during an outage would move all
+   traffic to another code path.
+
+Easy to get wrong:
+1. A random draw per request instead of a sticky hash.
+2. Comparing prices instead of entitlements.
+3. Creating counters on first use, so dashboards miss the first mismatch.
+4. Retrying a slow dependency on the read path.
+5. Believing a read timeout limits latency when threads are the bottleneck.
+6. A fallback of "off".
+7. Treating `refreshAfterWrite` as a hard bound.
 
 ---
 
@@ -956,8 +1253,12 @@ Notes so far:
 | Avalanche (hashing) | A small change in the input changes about half the output bits, so similar IDs land in unrelated buckets |
 | BigDecimal | Java's exact decimal type; used for all money here |
 | Bucket | A number 0-99 computed from (user, experiment); a variant owns a range of buckets |
+| Bulkhead | A limit on how many calls to one dependency can be in flight, so a slow dependency cannot use up every thread (here a semaphore of 50 per instance; over it, an immediate 503) |
 | Cache-aside | The app reads the cache, on a miss reads the database, then fills the cache |
 | Caffeine | An in-process Java cache library; here used for single-flight loading and the rule cache |
+| Canary | Serving a new code path to a small share of real users first (1%, then 5%, ...) and watching errors, latency and mismatches before going further |
+| Circuit breaker | Stops calling a dependency for a while after it fails repeatedly, then tries again; not built here (only a bulkhead and timeouts) |
+| Connect timeout | How long to wait for a TCP connection to open (200 ms for the order service) |
 | Compensation | Undoing a step that already happened (here: `release` a Redis reservation) |
 | Conditional update | An `UPDATE ... WHERE <condition>` whose affected-row count tells you if the condition held |
 | Confidence interval (95%) | A range built so that 95% of such ranges contain the true difference |
@@ -968,6 +1269,7 @@ Notes so far:
 | Exactly-once effects | The result is as if each message was applied once, even if it was delivered several times |
 | Exposure | The record that a user was assigned to a variant (here: one row per user per experiment) |
 | Failsafe / Surefire | Maven plugins: Surefire runs unit tests (`*Test`, `*Tests`), Failsafe runs `*IT` integration tests in `verify` |
+| Feature flag | A setting read at runtime that switches behaviour without a deploy; here a row in `feature_flags` (`rollout_pct`, `shadow`) |
 | Flyway | Runs versioned SQL migration files (`V1__...sql`) in order, once each |
 | Graceful shutdown | On stop, finish in-flight requests before exiting |
 | HALF_UP | Rounding where .5 goes up (0.025 → 0.03); what customers expect |
@@ -978,6 +1280,7 @@ Notes so far:
 | Intent to treat | Count everyone who was assigned, whatever happened afterwards, so failures cannot change who is in an arm |
 | JdbcClient | Spring's fluent API for plain SQL |
 | Jitter | Random spread added to a value (here ±20% on TTLs) |
+| Kill switch | A flag change that moves all traffic back to the old path at once; here `rollout_pct = 0`, seen by each instance within about the 5 s flag refresh |
 | Liveness / readiness probe | Health endpoints: "restart me if this fails" / "don't send me traffic yet" |
 | Lost update | Two writers read the same value and the second write overwrites the first |
 | Lua script (Redis) | Code that Redis runs atomically, with no other command in between |
@@ -995,11 +1298,13 @@ Notes so far:
 | Problem details (RFC 7807) | A standard JSON error body: `type`, `title`, `status`, `detail` |
 | Ramp | Raising an experiment's traffic in steps (10% → 50% → 100%) |
 | Read committed | PostgreSQL's default isolation: each statement sees data committed before it began |
+| Read timeout | How long to wait for a response once connected (500 ms for the order service); after it, the call is given up |
 | `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
 | Row lock | A lock PostgreSQL holds on a row being updated, until the transaction ends |
 | Sample-ratio mismatch (SRM) | The observed split between arms differs from the configured one more than chance allows; the result is then not trustworthy |
 | SCAN vs KEYS (Redis) | SCAN iterates in small batches; KEYS walks everything at once and blocks Redis |
 | Sentinel | A special value meaning "known absent" (here `__absent__`) |
+| Shadow traffic | Running the new path on real requests in the background, serving the old answer, and counting where they disagree (`discount_shadow_mismatch_total`) |
 | Single-flight | Only one caller loads a missing key; concurrent callers wait for that result |
 | Snapshot event | An event carrying the full current state (count + version), not a change |
 | Stampede (thundering herd) | Many requests missing one cache key at once and all hitting the database |
@@ -1040,3 +1345,9 @@ Notes so far:
 | No per-variant guardrail metrics (error rate, latency) | A variant-specific failure is visible only through SRM or the simulator | Phase 6 |
 | Analysis is fixed-horizon: no sequential testing, no multiple-comparison correction, no revenue metric | Peeking or many arms inflate false positives | Phase 6 |
 | pgjdbc `socketTimeout` (30 s) is configured but a silent network partition was not tested | [UNVERIFIED] that it bounds such a hang | Phase 6 |
+| No flag admin API: rollout steps and the kill switch are SQL UPDATEs, with no record of who changed what or why (only `updated_at`) | No audit trail; nothing stops a typo like `rollout_pct = 50` instead of `5` | Phase 7 |
+| The kill switch needs PostgreSQL and takes up to about 5 s per instance; it is not a hard bound | During a database outage, instances keep the last flags they loaded and cannot be switched | Phase 7 |
+| No automatic canary analysis or rollback: a human reads the mismatch, error and latency metrics | A bad step stays live until someone acts | Phase 7 |
+| No circuit breaker on the order service (bulkhead and timeouts only) | A dead order service still costs every legacy request up to the 500 ms read timeout | Phase 7 |
+| The shadow fills Redis (cache-aside) for legacy-served users | Canary latency on the new path is measured warm, not cold | Phase 7 |
+| `cause=unexpected` mixes real bugs with ordinary consumer lag | Needs a version or timestamp comparison to tell them apart | Phase 7 |
