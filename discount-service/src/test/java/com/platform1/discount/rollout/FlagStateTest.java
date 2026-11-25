@@ -43,11 +43,22 @@ class FlagStateTest {
     }
 
     @Test
-    void usesTheFlagKeyAsSaltSoRolloutIsIndependentOfExperiments() {
-        String user = IntStream.range(0, 10_000).mapToObj(i -> "user-" + i)
-                .filter(u -> Bucketing.bucket(u, FLAG.key()) != Bucketing.bucket(u, "some-experiment"))
-                .findFirst().orElseThrow();
-        assertThat(Bucketing.bucket(user, FLAG.key())).isNotEqualTo(Bucketing.bucket(user, "some-experiment"));
+    void membershipIsTheBucketOfTheFlagKey() {
+        FlagState state = new FlagState(37, false);
+        for (int i = 0; i < 10_000; i++) {
+            String user = "user-" + i;
+            assertThat(state.includes(user, FLAG)).as(user).isEqualTo(Bucketing.bucket(user, FLAG.key()) < 37);
+        }
+    }
+
+    @Test
+    void rolloutMembershipIsIndependentOfAnExperimentsArms() {
+        // 100,000 users, 50% rollout, 50% treatment arm: independent salts overlap on ~25,000 (sd ~137, +-5 sd).
+        // A salt shared with the experiment would overlap on ~50,000: every rollout user in the same arm.
+        FlagState half = new FlagState(50, false);
+        long both = IntStream.range(0, 100_000).mapToObj(i -> "user-" + i)
+                .filter(u -> half.includes(u, FLAG) && Bucketing.bucket(u, "some-experiment") < 50).count();
+        assertThat(both).isBetween(24_315L, 25_685L);
     }
 
     @Test

@@ -41,12 +41,14 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * <p>Population (seeded): 40% new users, 40% users whose orders are all PLACED and already reflected in their
  * entitlement, 8% whose only order was CANCELLED, 2% with one unlinked guest order (both: ADR 0001 says first-time,
  * the legacy definition says not), 10% "lagging" users whose newest order has not reached the entitlement yet.
- * For every user the generator also PREDICTS whether the two paths price the page differently, so the shadow's
- * mismatch count can be checked against an exact expectation.
+ * For every user the generator also PREDICTS whether the two paths' entitlements disagree and why (cancelled-only and
+ * guest: {@code cause=definition}; lagging: {@code cause=unexpected}), so the shadow's mismatch counts can be checked
+ * against an exact expectation. The served split is OBSERVED on the server ({@code discount.evaluate{path}} counts)
+ * and compared with the bucketing prediction.
  *
  * <p>Phases: (1) shadow at 0%; (2) canary 1, 5, 25, 50, 100 with shadow on; (3) at 25%, the order service degrades
  * (30% of calls fail); (4) kill switch: an UPDATE to 0% WITHOUT invalidating the cache, timing how long until a probe
- * request is served by legacy (3 repetitions).
+ * request is served by legacy, with the change landing 0, 0.7, 1.4, 2.1 and 4.2 s after the last flag load.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "legacy.order-service.read-timeout=500ms")
@@ -67,7 +69,12 @@ class RolloutRehearsalExperiment {
     private final List<String> csv = new ArrayList<>(List.of("ts,phase,rollout_pct,shadow,measure,value,detail"));
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
-    private record SimUser(String id, String kind, boolean predictedMismatch) {}
+    /** @param predictedCause null if the paths should agree, else "definition" or "unexpected" */
+    private record SimUser(String id, String kind, String predictedCause) {
+        boolean predictedMismatch() {
+            return predictedCause != null;
+        }
+    }
 
     private record Call(String user, boolean precomputed, int status, long nanos) {}
 
@@ -92,8 +99,9 @@ class RolloutRehearsalExperiment {
         runPhase("degraded-order-service", 25, true, users);
         orderService.setFailureRate(0.0);
 
-        for (int rep = 1; rep <= 3; rep++) {
-            killSwitch(flags, rep);
+        int rep = 1;
+        for (long offsetMs : new long[] {0, 700, 1_400, 2_100, 4_200}) {
+            killSwitch(flags, rep++, offsetMs);
         }
 
         flags.reset();
@@ -142,22 +150,13 @@ class RolloutRehearsalExperiment {
                 entitlements.upsertIfNewer(new Entitlement(id, countable == 0,
                         RepeatTier.fromCountableOrders(countable), 1, now));
             }
-            users.add(new SimUser(id, kind, percent(orders.size()) != percent(countable)));
+            // Legacy counts every order; the precomputed entitlement says `countable`. They disagree iff the derived
+            // (first order, tier) differ; the cause is the definition unless the precomputed side is just behind.
+            boolean disagree = (orders.isEmpty() != (countable == 0))
+                    || RepeatTier.fromCountableOrders(orders.size()) != RepeatTier.fromCountableOrders(countable);
+            users.add(new SimUser(id, kind, !disagree ? null : kind.equals("lagging") ? "unexpected" : "definition"));
         }
         return users;
-    }
-
-    /** The seeded rules: first order 20%, else BRONZE 5 / SILVER 10 / GOLD 15 / none 0. */
-    private static int percent(int countableOrders) {
-        if (countableOrders == 0) {
-            return 20;
-        }
-        return switch (RepeatTier.fromCountableOrders(countableOrders)) {
-            case BRONZE -> 5;
-            case SILVER -> 10;
-            case GOLD -> 15;
-            case NONE -> 0;
-        };
     }
 
     private static String kinds(List<SimUser> users) {
@@ -170,6 +169,7 @@ class RolloutRehearsalExperiment {
         java.util.Map<String, Double> reasonsBefore = byReason();
         double mismatchBefore = mismatches(), comparisonsBefore = counter("discount.shadow.comparisons");
         double skippedBefore = counter("discount.shadow.skipped"), errorsBefore = counter("discount.shadow.errors");
+        long servedPrecomputedBefore = served("precomputed"), servedLegacyBefore = served("legacy");
         List<Call> calls = Collections.synchronizedList(new ArrayList<>());
         FlagState state = new FlagState(pct, shadow);
         ExecutorService pool = Executors.newFixedThreadPool(THREADS);
@@ -186,13 +186,21 @@ class RolloutRehearsalExperiment {
         pool.shutdown();
         Thread.sleep(1_000);   // let the shadow pool finish
         long legacyServed = calls.stream().filter(c -> !c.precomputed()).count();
-        long expectedMismatches = users.stream().filter(u -> !state.includes(u.id(), Flag.PRECOMPUTED_READ_PATH))
-                .filter(SimUser::predictedMismatch).count();
-        emit(phase, pct, shadow, "served_precomputed_share", calls.size() - legacyServed, "of " + calls.size());
+        List<SimUser> shadowed = users.stream().filter(u -> !state.includes(u.id(), Flag.PRECOMPUTED_READ_PATH)).toList();
+        long expectedMismatches = shadowed.stream().filter(SimUser::predictedMismatch).count();
+        long expectedDefinition = shadowed.stream().filter(u -> "definition".equals(u.predictedCause())).count();
+        long observedPrecomputed = served("precomputed") - servedPrecomputedBefore;
+        long observedLegacy = served("legacy") - servedLegacyBefore;
+        emit(phase, pct, shadow, "served_precomputed_share", calls.size() - legacyServed, "of " + calls.size()
+                + " predicted by bucket");
+        emit(phase, pct, shadow, "observed_served_precomputed", observedPrecomputed, "legacy=" + observedLegacy
+                + " (server discount.evaluate{path} counts) matches_prediction="
+                + (observedPrecomputed == calls.size() - legacyServed && observedLegacy == legacyServed));
         emit(phase, pct, shadow, "shadow_comparisons", counter("discount.shadow.comparisons") - comparisonsBefore,
                 "legacy-served=" + legacyServed);
         emit(phase, pct, shadow, "shadow_mismatches", mismatches() - mismatchBefore,
-                "predicted=" + expectedMismatches + " skipped=" + (counter("discount.shadow.skipped") - skippedBefore)
+                "predicted=" + expectedMismatches + " (definition=" + expectedDefinition + " unexpected="
+                        + (expectedMismatches - expectedDefinition) + ") skipped=" + (counter("discount.shadow.skipped") - skippedBefore)
                         + " errors=" + (counter("discount.shadow.errors") - errorsBefore));
         java.util.Map<String, Double> reasonsAfter = byReason();
         emit(phase, pct, shadow, "shadow_mismatch_by_reason", mismatches() - mismatchBefore,
@@ -229,10 +237,10 @@ class RolloutRehearsalExperiment {
     }
 
     /** UPDATE the row like an operator would (no invalidate) and time until a probe is served by legacy. */
-    private void killSwitch(Flags flags, int rep) throws Exception {
+    private void killSwitch(Flags flags, int rep, long offsetMs) throws Exception {
         flags.set(Flag.PRECOMPUTED_READ_PATH, 100, false);   // start from a freshly loaded 100%
         call("rr-probe", true);
-        Thread.sleep(rep * 700L);                             // vary where in the refresh window the change lands
+        Thread.sleep(offsetMs);                               // where in the refresh window the change lands
         jdbc.sql("UPDATE feature_flags SET rollout_pct = 0 WHERE flag_key = :k")
                 .param("k", Flag.PRECOMPUTED_READ_PATH.key()).update();
         long changed = System.nanoTime();
@@ -247,7 +255,13 @@ class RolloutRehearsalExperiment {
             Thread.sleep(50);
         }
         emit("kill-switch", 0, false, "seconds_until_legacy", (System.nanoTime() - changed) / 1e9,
-                "rep=" + rep + " probes=" + probes + " refresh-after=5s");
+                "rep=" + rep + " change_after_load_ms=" + offsetMs + " probes=" + probes + " probe_gap=50ms"
+                        + " refresh-after=5s");
+    }
+
+    private long served(String path) {
+        var t = metrics.find("discount.evaluate").tag("path", path).timer();
+        return t == null ? 0 : t.count();
     }
 
     private double counter(String name) {

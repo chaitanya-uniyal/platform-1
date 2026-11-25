@@ -935,6 +935,14 @@ Notes so far:
     (the rejected-count assertion, which runs before the latency one).
   - After (bulkhead 4): precomputed `[5, 4, 3, 3, 2, 2, 2, 2]` ms; legacy all 503: 20 rejected in 15-21 ms, 4 cut by
     the read timeout at 523 ms.
+- Fix 3 (3c1df3b): flag gauges, one load attempt per interval, V7 `updated_at` trigger, kill-switch wording.
+- Rehearsal re-run (with observed split, causes, 5 kill-switch offsets) failed, not because of the code:
+  `RolloutRehearsalExperiment.rehearse:90->runPhase:184 » Execution java.net.http.HttpTimeoutException: request
+  timed out` and `QueryTimeoutException: Redis command timed out` (`mvn -B verify -pl discount-service
+  -Dtest=FlagStateTest -Dit.test=RolloutRehearsalExperiment -Dsurefire.failIfNoSpecifiedTests=false`). The app's
+  logs stop at 20:53:24 and resume at 20:58:52; `pmset -g log` shows `Entering Sleep state due to 'Idle Sleep' ...
+  Using Batt (Charge:4%)` at 20:53:22 and `Wake from Deep Idle` at 20:58:52. The laptop slept mid-run on battery.
+  Re-run on mains power under `caffeinate -i`.
 
 ---
 
