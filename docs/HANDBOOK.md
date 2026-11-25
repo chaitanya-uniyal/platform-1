@@ -1270,6 +1270,26 @@ Notes so far:
   (`mvn -B verify -pl discount-service -Dtest=NONE -Dit.test=LoadMetricsIT -Dsurefire.failIfNoSpecifiedTests=false`).
   Spring Boot tests switch metric exporters off unless the test has `@AutoConfigureObservability`
   (`DiscountControllerTest` already had it). Added; 1/1.
+- Bucket resolution: Micrometer's and Lettuce's lowest histogram bucket is 1 ms by default, so sub-millisecond
+  requests and Redis GETs would all land in one bucket. Lowered to 50 µs (with a 5 s top) before any baseline.
+- Step 2 harness: `discount-service/Dockerfile` (layered, non-root, re-packages the Maven jar), Compose `load`
+  profile (app pinned to cpuset 0-3 / 2 GB, postgres 4-5, redis 6, kafka+prometheus+grafana 7, k6 8-9), Kafka gets
+  an internal listener `kafka:29092`, Redis runs without persistence and with `noeviction` at 512 MB, Prometheus
+  scrapes every 5 s, a provisioned Grafana dashboard, `infra/load/{seed.sql,reset.sql,run.sh,server_stats.py}`,
+  `infra/k6/{evaluate.js,lib/zipf.js,zipf-check.js}`.
+  - Seed bug caught before running: `abs(hashtext(...)) % 100` would overflow on `hashtext = -2^31` (the Phase 6
+    `Math.abs` trap); replaced by a bigint modulo.
+  - k6's `rate` for a `{scenario:measure}` sub-metric divides by the whole test, warm-up included; the script divides
+    the count by the measured window instead.
+  - Zipf sampler check (`docker compose ... run --rm --no-deps k6 run /scripts/zipf-check.js`, 2,000,000 draws
+    each): chi-square over 1,000 ranks z = 0.73 (s=1.0), −2.02 (s=0.8), 0.51 (s=1.2); at n = 1,000,000, s = 1.0 the
+    top 1 / 10 / 100 / 1,000 / 10,000 users got 6.95 / 20.42 / 36.10 / 52.09 / 68.05% of draws (exact 6.95 / 20.35
+    / 36.04 / 52.01 / 68.00%).
+  - Seed (`-v n=1000000`, 4.3 s): 599,962 rows, BRONZE 299,865, SILVER 170,095, GOLD 80,250, cancelled-only 49,752;
+    the other ~40% have no row (new users).
+  - Smoke run, NOT a measurement (Low Power Mode on; `MODE=steady RATE=200 WARMUP=10s DURATION=20s
+    infra/load/run.sh smoke-1`): 4,001 requests, 0 failed, 0 dropped; server counted 199.88/s and 0 non-2xx; every
+    server series returned a value. The pipeline works end to end.
 
 ---
 

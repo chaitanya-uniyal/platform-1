@@ -54,6 +54,16 @@ management:
     distribution:
       percentiles-histogram:
         "[http.server.requests]": true   # Phase 8: server-side p95/p99 of the WHOLE request (incl. JSON and validation)
+      # Bucket resolution: the default lowest bucket is 1 ms, so every sub-millisecond request lands in it and
+      # histogram_quantile can only interpolate inside it. A warm evaluate and a DB read can be well under 1 ms.
+      minimum-expected-value:
+        "[http.server.requests]": 50us
+        "[discount.evaluate]": 50us
+        "[entitlement.db.load]": 50us
+      maximum-expected-value:
+        "[http.server.requests]": 5s
+        "[discount.evaluate]": 5s
+        "[entitlement.db.load]": 5s
   endpoints:
     web:
       exposure:

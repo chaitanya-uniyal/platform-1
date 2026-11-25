@@ -1,0 +1,3 @@
+# The image is built from the jar Maven produced; nothing else is needed in the build context.
+*
+!target/discount-service-*.jar

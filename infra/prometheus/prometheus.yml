@@ -1,0 +1,11 @@
+# Phase 8. A 5 s scrape (the default is 15 s): load steps last about a minute, and rate() needs several samples per
+# window (keep windows >= 4x the interval, e.g. rate(...[30s]) or wider).
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: discount-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["app:8080"]
