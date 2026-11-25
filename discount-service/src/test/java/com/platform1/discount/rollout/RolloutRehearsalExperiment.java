@@ -233,7 +233,7 @@ class RolloutRehearsalExperiment {
         flags.set(Flag.PRECOMPUTED_READ_PATH, 100, false);   // start from a freshly loaded 100%
         call("rr-probe", true);
         Thread.sleep(rep * 700L);                             // vary where in the refresh window the change lands
-        jdbc.sql("UPDATE feature_flags SET rollout_pct = 0, updated_at = now() WHERE flag_key = :k")
+        jdbc.sql("UPDATE feature_flags SET rollout_pct = 0 WHERE flag_key = :k")
                 .param("k", Flag.PRECOMPUTED_READ_PATH.key()).update();
         long changed = System.nanoTime();
         int probes = 0;

@@ -94,7 +94,7 @@ legacy:
     max-concurrent: 50        # bulkhead: calls in flight per instance; over it, an immediate 503 instead of a held thread
 
 rollout:
-  flag-refresh-after: 5s      # kill-switch delay per instance: a flag change is served within about this long
+  flag-refresh-after: 5s      # kill-switch delay per instance: about this + the gap to the next request + one reload (not a hard bound)
   shadow-threads: 2           # background threads computing the shadow path
   shadow-queue: 1000          # shadow comparisons waiting; beyond this they are skipped and counted
 

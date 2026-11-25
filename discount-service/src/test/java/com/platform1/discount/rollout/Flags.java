@@ -14,7 +14,7 @@ public final class Flags {
     }
 
     public void set(Flag flag, int rolloutPct, boolean shadow) {
-        jdbc.sql("UPDATE feature_flags SET rollout_pct = :p, shadow = :s, updated_at = now() WHERE flag_key = :k")
+        jdbc.sql("UPDATE feature_flags SET rollout_pct = :p, shadow = :s WHERE flag_key = :k")
                 .param("p", rolloutPct).param("s", shadow).param("k", flag.key()).update();
         flags.invalidate();
     }

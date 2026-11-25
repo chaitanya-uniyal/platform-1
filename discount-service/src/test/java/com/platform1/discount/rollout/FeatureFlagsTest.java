@@ -2,6 +2,8 @@ package com.platform1.discount.rollout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -79,9 +81,53 @@ class FeatureFlagsTest {
     }
 
     @Test
-    void aFailedFirstLoadUsesTheFallbackAndRetriesNextTime() {
+    void aFailedFirstLoadUsesTheFallbackAndRetriesOncePerIntervalNotPerRequest() {
         when(repo.findAll()).thenThrow(new DataAccessResourceFailureException("db down")).thenReturn(row(10, false));
-        assertThat(flags.state(Flag.PRECOMPUTED_READ_PATH)).isEqualTo(Flag.PRECOMPUTED_READ_PATH.fallback());
+        for (int i = 0; i < 100; i++) {
+            assertThat(flags.state(Flag.PRECOMPUTED_READ_PATH)).isEqualTo(Flag.PRECOMPUTED_READ_PATH.fallback());
+        }
+        verify(repo, times(1)).findAll();   // one attempt, not one per request
+        nanos.addAndGet(Duration.ofSeconds(6).toNanos());
+        flags.state(Flag.PRECOMPUTED_READ_PATH);
+        runBackgroundTasks();
         assertThat(flags.state(Flag.PRECOMPUTED_READ_PATH).rolloutPct()).isEqualTo(10);
+        assertThat(metrics.counter("feature.flags.load.failures").count()).isEqualTo(1);
+    }
+
+    @Test
+    void anInvalidateDuringAnOutageKeepsTheLastLoadedFlagsNotTheFallback() {
+        when(repo.findAll()).thenReturn(row(0, false)).thenThrow(new DataAccessResourceFailureException("db down"));
+        assertThat(flags.state(Flag.PRECOMPUTED_READ_PATH).rolloutPct()).isZero();   // rolled back
+        flags.invalidate();
+        assertThat(flags.state(Flag.PRECOMPUTED_READ_PATH).rolloutPct()).isZero();   // not the 100% fallback
+    }
+
+    @Test
+    void anIdleInstanceServesItsFirstRequestWithTheOldFlags() {
+        // The kill switch is not a hard 5 s bound: the reload only starts on a read.
+        when(repo.findAll()).thenReturn(row(100, false)).thenReturn(row(0, false));
+        assertThat(flags.state(Flag.PRECOMPUTED_READ_PATH).rolloutPct()).isEqualTo(100);
+        nanos.addAndGet(Duration.ofSeconds(60).toNanos());                                   // no traffic for 60 s
+        assertThat(flags.state(Flag.PRECOMPUTED_READ_PATH).rolloutPct()).isEqualTo(100);   // still the old value
+        runBackgroundTasks();
+        assertThat(flags.state(Flag.PRECOMPUTED_READ_PATH).rolloutPct()).isZero();
+    }
+
+    @Test
+    void gaugesShowTheAgeAndTheValuesThisInstanceApplies() {
+        when(repo.findAll()).thenReturn(row(25, true)).thenThrow(new DataAccessResourceFailureException("db down"));
+        assertThat(metrics.get("feature.flags.age").gauge().value()).isNaN();                // never loaded
+        flags.state(Flag.PRECOMPUTED_READ_PATH);
+        assertThat(metrics.get("feature.flags.rollout.pct").tag("flag", "precomputed-read-path").gauge().value())
+                .isEqualTo(25);
+        assertThat(metrics.get("feature.flags.shadow").tag("flag", "precomputed-read-path").gauge().value())
+                .isEqualTo(1);
+        nanos.addAndGet(Duration.ofSeconds(6).toNanos());
+        flags.state(Flag.PRECOMPUTED_READ_PATH);
+        runBackgroundTasks();                                                                 // the refresh fails
+        nanos.addAndGet(Duration.ofSeconds(10).toNanos());
+        assertThat(metrics.get("feature.flags.age").gauge().value()).isEqualTo(16.0);       // stale, and visible
+        assertThat(metrics.get("feature.flags.rollout.pct").tag("flag", "precomputed-read-path").gauge().value())
+                .isEqualTo(25);
     }
 }

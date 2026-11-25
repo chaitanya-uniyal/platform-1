@@ -4,8 +4,9 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * @param flagRefreshAfter how stale a flag may be on one instance. This is the kill-switch delay: a rollback reaches
- *                         each instance within about this long (plus one request to trigger the refresh).
+ * @param flagRefreshAfter how stale a flag may be on one instance. This sets the kill-switch delay: a rollback
+ *                         reaches an instance about this long after its last load, plus the gap until its next
+ *                         request and one reload (see {@link FeatureFlags}); not a hard bound.
  * @param shadowThreads    background threads that compute the shadow path
  * @param shadowQueue      shadow comparisons waiting for a thread; beyond this they are skipped (and counted)
  */
