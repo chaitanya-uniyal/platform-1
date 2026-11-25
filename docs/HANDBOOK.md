@@ -911,6 +911,30 @@ Notes so far:
     shadow only compares successful legacy answers, so mismatches were 300 (run 1: 302) instead of the predicted 421.
   - Kill switch by plain UPDATE (no invalidate): legacy served after 4.486 / 3.754 / 3.055 s (run 1: 4.459 / 3.805 /
     3.094), always under the 5 s refresh-after. The delay is 5 s minus the time between the last load and the change.
+- Full suite on steps 1-5 (2026-11-25, `mvn -B verify`, Apple M4): 153 unit + 84 integration, 0 failures, 1:22 min;
+  Python 18/18.
+- Step 6 review (workflow `wf_484d0fa9-856`: 3 reviewers, then one skeptic per finding): 23 findings, 17 confirmed, 6
+  refuted. Being fixed now: shadow counted only price differences (a campaign covering the page hid entitlement
+  disagreements) and could not tell the expected definitional difference from a bug; mismatch counters were created
+  lazily (Prometheus `increase()` misses the first one); comparisons were counted before mismatches (test race); the
+  legacy call had no concurrency limit (a slow order service could take every Tomcat thread, including from
+  precomputed users); a scheme-less base URL gave a 500, not a 503; no correlation ID or `http.client.requests` on the
+  outbound call; flags had no age/value gauge, and a cold failed load retried on every request; `updated_at` never
+  changed on UPDATE; the kill-switch "< 5 s" was by construction, not a bound; the shadow warms Redis (not "no side
+  effects"); a tautological salt test; the rehearsal's "served" split was a client-side prediction; run-1 figures and
+  "198 s" have no saved evidence.
+- Fix 1 (dc2983f): mismatch = entitlement disagreement (price only as an invariant), tag `cause=definition|unexpected`
+  from the same order history read under ADR 0001, 5 series registered at 0, comparisons counted last.
+- Fix 2, bulkhead, failure experiment (2026-11-25, Apple M4; `LegacyBulkheadIT`: Tomcat 8 threads, order service 2 s,
+  read timeout 500 ms, 24 concurrent legacy requests, then 8 sequential precomputed ones; command
+  `mvn -B verify -pl discount-service -Dtest=NONE -Dit.test=LegacyBulkheadIT [-Dbulkhead.max=1000]
+  -Dsurefire.failIfNoSpecifiedTests=false`):
+  - Before (no limit, `-Dbulkhead.max=1000`): precomputed `[1429, 3, 2, 2, 2, 2, 2, 2]` ms; legacy all 503 in three
+    waves of 8 threads, 549 / 1,064-1,067 / 1,575-1,578 ms (the 500 ms timeout no longer bounds legacy latency); 0
+    rejected. Test failed: `LegacyBulkheadIT.aSlowOrderServiceDoesNotStallPrecomputedUsers:116 Expecting actual: ...`
+    (the rejected-count assertion, which runs before the latency one).
+  - After (bulkhead 4): precomputed `[5, 4, 3, 3, 2, 2, 2, 2]` ms; legacy all 503: 20 rejected in 15-21 ms, 4 cut by
+    the read timeout at 523 ms.
 
 ---
 

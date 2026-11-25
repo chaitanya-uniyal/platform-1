@@ -43,6 +43,9 @@ spring:
 
 server:
   shutdown: graceful          # finish in-flight requests on SIGTERM instead of cutting them off
+  tomcat:
+    threads:
+      max: 200                # Tomcat's default, stated here because legacy.order-service.max-concurrent must stay well below it
 
 management:
   endpoints:
@@ -83,6 +86,12 @@ experiments:
     write-timeout: 5s         # statement timeout per INSERT batch; a stuck database cannot hold the writer
     max-attempts: 5           # per exposure, retried every flush-interval, then given up (counted as failed)
     shutdown-timeout: 5s      # total budget for the final flush on shutdown
+
+legacy:
+  order-service:              # the legacy read path's dependency (Phase 7); base-url: set per environment, if there is one
+    connect-timeout: 200ms
+    read-timeout: 500ms       # a slow answer is as bad as none on a page view; no retries
+    max-concurrent: 50        # bulkhead: calls in flight per instance; over it, an immediate 503 instead of a held thread
 
 rollout:
   flag-refresh-after: 5s      # kill-switch delay per instance: a flag change is served within about this long

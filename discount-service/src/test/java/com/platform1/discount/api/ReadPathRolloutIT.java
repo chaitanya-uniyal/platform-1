@@ -156,6 +156,17 @@ class ReadPathRolloutIT {
     }
 
     @Test
+    void theCorrelationIdReachesTheOrderServiceAndTheCallIsAnHttpClientMetric() throws Exception {
+        flags.set(Flag.PRECOMPUTED_READ_PATH, 0, false);
+        mvc.perform(post("/v1/discounts/evaluate").contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Correlation-Id", "rp-corr-1")
+                        .content("{\"userId\":\"rp-corr\",\"items\":[{\"productId\":\"p1\",\"listPrice\":1.00}]}"))
+                .andExpect(status().isOk());
+        assertThat(orderService.lastCorrelationId()).isEqualTo("rp-corr-1");
+        assertThat(metrics.find("http.client.requests").timers()).isNotEmpty();
+    }
+
+    @Test
     void theKillSwitchMovesTrafficBackWithoutARedeploy() throws Exception {
         String user = cancelledOnlyUser("rp-kill");
         evaluate(user).andExpect(jsonPath("$.items[0].discountPercent").value(20.0));   // precomputed

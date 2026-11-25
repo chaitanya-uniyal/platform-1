@@ -43,6 +43,7 @@ public class SimulatedOrderService {
     private final int threads;
     private final Map<String, List<OrderHistory.Order>> orders = new ConcurrentHashMap<>();
     private final AtomicLong calls = new AtomicLong();
+    private volatile String lastCorrelationId;
     private volatile Duration latency;
     private volatile Duration jitter;
     private volatile double failureRate;
@@ -137,7 +138,13 @@ public class SimulatedOrderService {
         }
     }
 
+    /** The X-Correlation-Id header of the last GET (tests use it to prove the ID is propagated). */
+    public String lastCorrelationId() {
+        return lastCorrelationId;
+    }
+
     private void get(HttpExchange exchange, String userId) throws IOException {
+        lastCorrelationId = exchange.getRequestHeaders().getFirst("X-Correlation-Id");
         calls.incrementAndGet();
         sleep();
         if (ThreadLocalRandom.current().nextDouble() < failureRate) {
