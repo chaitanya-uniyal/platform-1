@@ -1,60 +1,53 @@
 # Handoff
 
-**Status (2026-11-24, after commit c9c8ca8):** Initiative 1, Phases 1-6 done. **Phase 7 "Rollout machinery" is in
-progress: steps 1-5 are built, tested and committed; steps 6 (adversarial review) and 7 (docs, full suite, stop) remain.**
-Last full `mvn -B verify` was at the end of Phase 6 (129 unit + 75 integration). Since then only targeted Phase 7 tests
-have been run (all passing); the full suite has NOT been run on Phase 7 code yet.
+**Status (2026-11-25, after commit db27a0d):** Initiative 1, Phases 1-6 done. **Phase 7 "Rollout machinery":
+steps 1-5 built; step 6 (adversarial review) done and its fixes committed; remaining: re-run the rehearsal, full
+suite, step 7 (docs), stop.** Paused because the laptop was at 4% battery and slept mid-rehearsal.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` step by step, at production quality, so the user can
 explain and defend every part. Initiative 1 (discount service), then 2, 3a, 4.
 
-**Where things live.**
-- Scope: `docs/PLAN.md`. Working rules: `CLAUDE.md`.
-- Everything learned and built: `docs/HANDBOOK.md`. The Phase 7 section is a `> WORK IN PROGRESS` block with every
-  note, error and measurement so far (read it first).
-- Raw data: `docs/data/` (Phase 7: `phase-7-rollout-rehearsal-2026-11-24.csv`).
+**Where things live.** Scope `docs/PLAN.md`; rules `CLAUDE.md`; everything learned in `docs/HANDBOOK.md` (the Phase 7
+section is still a `> WORK IN PROGRESS` block with every note, error and measurement: read it first); raw data in
+`docs/data/` (Phase 7 so far: `phase-7-rollout-rehearsal-2026-11-24.csv`, run 2 of the pre-review code).
 
-**Phase 7 as built (commits ecfba08, 8b78d84, 1b28a4a, c9c8ca8):**
-- `rollout/`: `feature_flags` table (V6, seeded `precomputed-read-path` at 100%), `FeatureFlags` (Caffeine
-  refreshAfterWrite 5 s, keeps last known flags on a failed refresh, per-flag fallback), `FlagState.includes` (Murmur3
-  `bucket(userId, flagKey) < rollout_pct`), `ReadPathRouter` (PRECOMPUTED / LEGACY / LEGACY_WITH_SHADOW),
-  `ShadowComparator` (bounded pool, `discount.shadow.mismatch{reason}` = `discount_shadow_mismatch_total`, comparisons,
-  errors, skipped; MDC copied; logs ≤10/s), `RolloutProperties`.
-- `legacy/`: `SimulatedOrderService` (JDK HttpServer, own port, latency/jitter/failure rate, started by the local profile
-  on 8090 or by `TestcontainersConfig` on a random port), `OrderServiceClient` (RestClient on JDK HttpClient, 200 ms
-  connect / 500 ms read, no retries, `legacy.order.service{outcome}`), `LegacyEntitlementReader` (legacy definition:
-  every order counts, unlike ADR 0001), `LegacyLookupException` → 503 in `ApiExceptionHandler`.
-- `api/EvaluationService`: routes the entitlement source per user; pure shared `price(...)`; `discount.evaluate{path}`.
-- Tests: `FlagStateTest`, `FeatureFlagsTest`, `FeatureFlagsIT`, `OrderServiceClientTest`, `LegacyEntitlementReaderTest`,
-  `ShadowComparatorTest`, `api/ReadPathRolloutIT`, a Prometheus-name test in `DiscountControllerTest`; helper
-  `rollout/Flags` (tests must `reset()` flags in teardown).
-- Experiment: `rollout/RolloutRehearsalExperiment` (results in the WIP block).
+**Review (workflow `wf_484d0fa9-856`, 23 findings: 17 confirmed, 6 refuted) and fixes:**
+- dc2983f shadow: mismatch = entitlement disagreement even if this page's prices agree (price = invariant only);
+  `cause=definition|unexpected` via `LegacyEntitlementReader.read` (same history under ADR 0001); 5 series
+  pre-registered; comparisons counted after mismatches.
+- 5f9b1b5 legacy: bulkhead `legacy.order-service.max-concurrent` 50 (`outcome=rejected`), URL validated at startup,
+  any client error = timed 503, startup WARN if unconfigured, correlation ID sent, Boot `RestClient.Builder`
+  (`http.client.requests`), HTTP/1.1. `LegacyBulkheadIT` + before/after (in the WIP block).
+- 3c1df3b flags: `feature.flags.age`, `feature.flags.rollout.pct{flag}`, `feature.flags.shadow{flag}`; load never
+  throws (last loaded, else fallbacks; 1 attempt per interval); change log; V7 `updated_at` trigger; kill-switch delay
+  documented as not a hard bound.
+- db27a0d tests: real salt tests; rehearsal observes the served split, predicts by cause, 5 kill-switch offsets.
+- Refuted (record in the handbook): rollout-validity-4 (rehearsal circularity), rollout-validity-6 (invalidate during
+  outage; now fixed anyway), prod-docs-5 (served split; now observed anyway), code-concurrency-3 (exposure order),
+  -4 (cold load Javadoc), -6 (Retry-After / per-request WARN). Details: the workflow journal under
+  `~/.claude/projects/.../subagents/workflows/wf_484d0fa9-856/journal.jsonl`.
 
 **Next actions, in order:**
-1. Run `mvn -B verify` (log to a file, grep it) and the Python tests. Fix anything that fails and record it in the WIP block.
-2. Step 6: adversarial review with a Workflow (as in Phase 6: 3 reviewers on code/concurrency, rollout/shadow
-   validity and experiment methodology, and production readiness + doc honesty; then 1 skeptic; read-only, no Maven).
-   Fix the confirmed findings with tests and record all of them.
-3. Step 7: replace the WIP block with the full Phase 7 section (fixed subheadings; decisions table must include: no new
-   dependency (JDK HttpServer and RestClient), V6 seeded at 100% and why, fallback = the current path, no retries on the
-   legacy call, shadow only for legacy-served users, async bounded shadow, flag key as salt, legacy definition differs on
-   purpose; "differs from production": no admin API/audit for flags, no reverse shadow during canary, no automatic
-   canary analysis or auto-rollback, per-instance convergence ≤ refresh-after, the shadow compares only successful legacy
-   answers, simulated dependency, client-side latency on loopback). Update "Start here" (architecture, status table,
-   a local rollout demo that has actually been run), the Glossary (feature flag, kill switch, canary, shadow traffic,
-   read timeout) and Open issues. Run the full suite, commit, overwrite this file, and STOP with a 3-5 line report.
+1. On mains power: `caffeinate -i mvn -B verify -pl discount-service -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false
+   -Dit.test=RolloutRehearsalExperiment` (log to a file). Copy `discount-service/target/experiments/rollout-rehearsal.csv`
+   to `docs/data/phase-7-rollout-rehearsal-2026-11-25.csv`. Check: observed split matches the prediction, mismatches
+   equal predicted per cause, kill-switch delay vs offset.
+2. Full `mvn -B verify` + Python tests; record counts.
+3. Step 7: replace the WIP block with the full Phase 7 section (fixed subheadings). Must include: decisions (no new
+   dependency; V6 seeded at 100% and why; fallback = current path; no retries; bulkhead; shadow only for
+   legacy-served users; async bounded shadow; entitlement-level mismatch + cause; eager counters; flag key as salt;
+   legacy definition differs on purpose; missing order service = 503 not startup failure); run-1 figures marked
+   [UNVERIFIED] (CSV not kept) and "198 s" replaced by measured values; "differs from production" (no admin API or
+   audit of who/why, no reverse shadow during canary, no automatic canary analysis/rollback, kill switch needs
+   PostgreSQL and is not a hard bound, shadow compares only successful legacy answers, shadow warms Redis so canary
+   latency is warm-cache, simulated dependency, client-side latency on loopback, no circuit breaker (bulkhead only),
+   `cause=unexpected` includes consumer lag). Update Start here (architecture, status table, a local rollout demo
+   actually run), Glossary (feature flag, kill switch, canary, shadow traffic, read timeout, bulkhead), Open issues.
+   Commit, overwrite this file, STOP with a 3-5 line report.
 
 **Run and test.**
 ```
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 mvn -B verify
 python3 -m unittest discover -s discount-service/analysis -v
-docker compose -f infra/docker-compose.yml up -d
-$JAVA_HOME/bin/java -jar discount-service/target/discount-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 ```
-
-**Open issues** (details in HANDBOOK "Open issues and technical debt"):
-- Redis budget ledger reload window (not the default); no reconciliation job; no campaign/experiment/flag admin API.
-- One RUNNING experiment; untriggered exposures; no per-variant guardrails.
-- `processed_events` retention, no DLT replay tool, Kafka pinned to 3.8.1.
-- No CI or Dockerfile; Python tests not in `mvn verify`; k6 not installed (Phase 8: `brew install k6`).
