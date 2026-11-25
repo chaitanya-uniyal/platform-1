@@ -1243,6 +1243,36 @@ Easy to get wrong:
 
 ---
 
+## Initiative 1, Phase 8: Load testing and tuning
+
+> WORK IN PROGRESS (started 2026-11-25). Notes are added as things happen; the final section replaces this block.
+
+Planned steps: (1) Dockerfile and a Compose `load` profile (the app under CPU and memory limits, Prometheus, Grafana,
+k6 from the official image on the same network); (2) a synthetic seed and k6 scripts (40 products per call, Zipf user
+IDs); (3) baseline; (4) find the bottleneck with metrics, fix it, before/after per change; (5) CI with a coverage
+floor; (6) adversarial review; (7) docs and the Initiative 1 retrospective.
+
+Notes so far:
+- k6 is not installed on the host. It runs from the pinned `grafana/k6:1.3.0` image instead, on the Compose network, so
+  load does not go through Docker Desktop's host port proxy. Images checked by `docker pull` on 2026-11-25:
+  `grafana/k6:1.3.0`, `prom/prometheus:v3.5.0`, `grafana/grafana:12.1.0`, `eclipse-temurin:21.0.8_9-jre-noble`.
+- `pmset -g custom` shows `lowpowermode 1` on both battery and AC: macOS Low Power Mode throttles the CPU. No
+  measurement is taken until it is off (it would make every number, and every before/after, unrepresentative).
+- Understand pass (workflow `wf_d1896860-8e7`: 4 readers + a critic). Suspects, NOT measured: the single-flight Caffeine
+  layer keeps nothing (`expireAfterWrite(ZERO)`, so a Redis GET per request, also for Zipf-hot users); per item, 3
+  stream sorts over the rules and a meter-registry lookup (40 per request); Hikari 10 with a 1 s acquire timeout on the
+  miss path; Bean Validation's 41 regex matches. Measurement gaps found: `http.server.requests` had no buckets (no
+  server p99 of the whole request), no Tomcat thread metrics, `entitlement.cache` counts loads not requests, nothing
+  timed the PostgreSQL fallback; and the Compose Kafka listener only advertises `localhost`, so a container cannot use it.
+- Step 1 (instruments only, added before the baseline so it includes them): `http.server.requests` buckets, Tomcat
+  MBean registry, Lettuce latency buckets (`RedisMetricsConfig`), `entitlement.lookups`, `entitlement.db.load`.
+  Error: `LoadMetricsIT.theBottleneckSeriesAreExported:43->send:30 expected: 200 but was: 404` on `/actuator/prometheus`
+  (`mvn -B verify -pl discount-service -Dtest=NONE -Dit.test=LoadMetricsIT -Dsurefire.failIfNoSpecifiedTests=false`).
+  Spring Boot tests switch metric exporters off unless the test has `@AutoConfigureObservability`
+  (`DiscountControllerTest` already had it). Added; 1/1.
+
+---
+
 ## Glossary
 
 | Term | Meaning |

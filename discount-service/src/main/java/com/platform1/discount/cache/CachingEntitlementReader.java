@@ -5,7 +5,9 @@ import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.platform1.discount.entitlement.Entitlement;
 import com.platform1.discount.entitlement.EntitlementReader;
 import com.platform1.discount.entitlement.EntitlementRepository;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
 import java.util.Optional;
 import org.slf4j.Logger;
@@ -39,16 +41,23 @@ public class CachingEntitlementReader implements EntitlementReader {
     private final EntitlementCache cache;
     private final MeterRegistry metrics;
     private final LoadingCache<String, Optional<Entitlement>> singleFlight;
+    /** Every call to find(), so lookups minus entitlement.cache loads = callers that shared another's load. */
+    private final Counter lookups;
+    /** The PostgreSQL read on a cache miss or a cache error. */
+    private final Timer dbLoad;
 
     public CachingEntitlementReader(EntitlementRepository repository, EntitlementCache cache, MeterRegistry metrics) {
         this.repository = repository;
         this.cache = cache;
         this.metrics = metrics;
         this.singleFlight = Caffeine.newBuilder().expireAfterWrite(Duration.ZERO).build(this::load);
+        this.lookups = metrics.counter("entitlement.lookups");
+        this.dbLoad = Timer.builder("entitlement.db.load").publishPercentileHistogram().register(metrics);
     }
 
     @Override
     public Optional<Entitlement> find(String userId) {
+        lookups.increment();
         return singleFlight.get(userId);
     }
 
@@ -84,7 +93,7 @@ public class CachingEntitlementReader implements EntitlementReader {
             log.warn("Cache read failed for user {}, falling back to database", userId, e);
         }
 
-        Optional<Entitlement> fromDb = repository.find(userId);
+        Optional<Entitlement> fromDb = dbLoad.record(() -> repository.find(userId));
         if (cacheUsable) {
             try {
                 fromDb.ifPresentOrElse(cache::put, () -> cache.putAbsent(userId));

@@ -46,8 +46,14 @@ server:
   tomcat:
     threads:
       max: 200                # Tomcat's default, stated here because legacy.order-service.max-concurrent must stay well below it
+    mbeanregistry:
+      enabled: true           # Phase 8: tomcat.threads.busy / current / config.max, to see thread-pool saturation
 
 management:
+  metrics:
+    distribution:
+      percentiles-histogram:
+        "[http.server.requests]": true   # Phase 8: server-side p95/p99 of the WHOLE request (incl. JSON and validation)
   endpoints:
     web:
       exposure:

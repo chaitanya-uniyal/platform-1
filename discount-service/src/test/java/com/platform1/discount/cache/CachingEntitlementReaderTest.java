@@ -45,6 +45,21 @@ class CachingEntitlementReaderTest {
     }
 
     @Test
+    void everyLookupIsCountedAndOnlyDatabaseReadsAreTimed() {
+        when(cache.get("u1")).thenReturn(new CacheLookup.Hit(e));
+        when(cache.get("u2")).thenReturn(new CacheLookup.Miss());
+        when(repo.find("u2")).thenReturn(Optional.empty());
+
+        reader.find("u1");
+        reader.find("u1");
+        reader.find("u2");
+
+        assertThat(metrics.counter("entitlement.lookups").count()).isEqualTo(3.0);
+        assertThat(metrics.counter("entitlement.cache", "result", "hit").count()).isEqualTo(2.0);
+        assertThat(metrics.timer("entitlement.db.load").count()).isEqualTo(1);
+    }
+
+    @Test
     void evictionFailureDoesNotPropagate() {
         org.mockito.Mockito.doThrow(new RedisConnectionFailureException("down")).when(cache).evict("u1");
         reader.invalidate("u1"); // must not throw: the TTL bounds staleness
