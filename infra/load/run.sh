@@ -20,6 +20,11 @@
 # Output in infra/k6/results/ (git-ignored): <run>.json, <run>-prewarm.json, <run>-server.json, <run>-docker-stats.txt.
 set -euo pipefail
 RUN=${1:?usage: run.sh <run-name>}
+# A laptop that sleeps mid-run produces garbage numbers (it happened twice: Phase 7 on battery, Phase 8 on AC).
+# caffeinate -i (no idle sleep) -s (no system sleep on AC) for the whole run.
+if [[ -z "${CAFFEINATED:-}" ]]; then
+  CAFFEINATED=1 exec caffeinate -is "$0" "$@"
+fi
 INFRA="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$INFRA/.." && pwd)"
 cd "$INFRA"

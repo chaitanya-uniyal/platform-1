@@ -175,6 +175,8 @@ export function handleSummary(data) {
   // VALID); a run is INVALID when k6 could not deliver the load or the run was cut short.
   const reasons = [];
   if (!complete) reasons.push(`stopped early (${(ranMs / 1000).toFixed(0)} s of ${(expectedMs / 1000).toFixed(0)} s)`);
+  // A run that took much LONGER than planned was frozen part of the time (the laptop slept in ramp-base-2).
+  if (MODE !== 'prewarm' && ranMs > expectedMs + 30000) reasons.push(`ran ${(ranMs / 1000).toFixed(0)} s, planned ${(expectedMs / 1000).toFixed(0)} s (sleep or freeze?)`);
   if ((dropped.count || 0) > 0) reasons.push(`dropped_iterations=${dropped.count}`);
   if (!(reqs.count > 0)) reasons.push('no requests');
   if (MODE !== 'prewarm' && !(checks.rate > 0.999)) reasons.push(`checks_rate=${checks.rate}`);

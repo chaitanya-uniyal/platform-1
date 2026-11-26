@@ -1347,7 +1347,17 @@ Notes so far:
   first. It cost about 0.24 ms of CPU per request against k6's 0.50 ms, so k6 (4 cores at the 60% limit, about 4,800/s)
   would run out first. Also 153 iterations dropped during the climbs (k6 added VUs mid-run: 109 against 100
   pre-allocated). Changes: app on 1 core (`cpuset "0"`, `ActiveProcessorCount=1`), k6 on 5 cores, 200 VUs pre-allocated.
-- 2026-11-26 ~20:55: plugged in; `pmset -g custom` now shows `lowpowermode 0` on both battery and AC.
+- 2026-11-26, after ramp-base-1: plugged in; `pmset -g custom` now shows `lowpowermode 0` on both battery and AC.
+- Ramp on 1 app core (`MODE=ramp STAGES=500:10s,500:30s,...,4000:10s,4000:30s infra/load/run.sh ramp-base-2`)
+  failed, and the code was not the cause. Output: `RESULT client latency ms (ramp, exact): ... max=1069557.04` and
+  `RESULT server window=1390s` for a 320 s ramp; the 3,000/s hold had server 2,509.9/s, k6 p99 1,812 ms and 16,223
+  dropped; 3,500 and 4,000 had no data. `pmset -g log`: `20:36:01 Entering Sleep state due to 'Idle Sleep' ... Using
+  AC (Charge:32%) 605 secs`, then `20:54:05 Wake from Deep Idle`; the docker stats file has gaps of 607 s and 473 s
+  at the same times. **Wrong assumption:** that AC power prevents sleep (it only stops sleep on battery being urgent;
+  idle sleep still happens). The holds before the sleep (500-2,500/s, 20:32:30-20:35:50) are clean: 2,500/s served
+  at 48% of the core, k6 p99 3.38 ms. Fixes: run.sh re-executes itself under `caffeinate -is`; a run is INVALID if it
+  ran more than 30 s longer than planned, or if docker stats has a gap over 20 s (re-reading ramp-base-2 now prints
+  `a 607 s gap between docker stats samples (the machine froze or slept)`).
 
 ---
 

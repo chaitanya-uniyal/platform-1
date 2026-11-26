@@ -71,8 +71,10 @@ def ratio(a, b):
 
 
 def container_cpu(stats_file, start, end):
-    """Mean CPU (in cores) per container over [start, end] from `docker stats` samples ("123.4%" = 1.234 cores)."""
+    """Mean CPU (in cores) per container over [start, end] from `docker stats` samples ("123.4%" = 1.234 cores),
+    and the largest gap between samples (a gap far above the ~5 s interval means the machine froze or slept)."""
     samples, last_ts, errors = {}, None, 0
+    stamps = []
     for line in open(stats_file):
         parts = line.split()
         if len(parts) >= 2 and parts[1] == "SAMPLER_ERROR":
@@ -82,12 +84,15 @@ def container_cpu(stats_file, start, end):
             continue
         ts = int(parts[0])
         last_ts = ts if last_ts is None else max(last_ts, ts)
+        stamps.append(ts)
         if start <= ts <= end:
             name = re.sub(r"^infra-k6-run-.*", "k6", parts[1])
             samples.setdefault(name, []).append(float(parts[2].rstrip("%")) / 100)
     mean = {n: sum(v) / len(v) for n, v in samples.items()}
     count = max((len(v) for v in samples.values()), default=0)
-    return mean, count, last_ts, errors
+    stamps = sorted(set(t for t in stamps if start - 10 <= t <= end + 10))
+    max_gap = max((b - a for a, b in zip(stamps, stamps[1:])), default=None)
+    return mean, count, last_ts, errors, max_gap
 
 
 def main():
@@ -158,7 +163,8 @@ def main():
         "gc_pauses": scalar(f"sum(increase(jvm_gc_pause_seconds_count[{w}]))", end),
         "alloc_mb_per_s": scaled(ratio(scalar(f"sum(increase(jvm_gc_memory_allocated_bytes_total[{w}]))", end), length), 1e-6),
     }
-    cpu, samples, last_sample, sampler_errors = container_cpu(sys.argv[3], start, end)
+    cpu, samples, last_sample, sampler_errors, max_gap = container_cpu(sys.argv[3], start, end)
+    v["docker_stats_max_gap_s"] = max_gap
     v["container_cpu_cores_mean"] = cpu
     v["docker_stats_samples_in_window"] = samples
     rps = v["requests_per_s"]
@@ -179,6 +185,8 @@ def main():
         reasons.append("too few docker stats samples to check the generator's CPU")
     elif k6_cpu > K6_CPU_LIMIT * K6_CORES:
         reasons.append(f"k6 used {k6_cpu:.2f} of its {K6_CORES} cores: the generator may be the limit")
+    if max_gap is not None and max_gap > 20:
+        reasons.append(f"a {max_gap} s gap between docker stats samples (the machine froze or slept)")
     if last_sample is None or last_sample < end - 10:
         reasons.append("the docker stats sampler stopped before the end of the window")
     valid = not reasons
