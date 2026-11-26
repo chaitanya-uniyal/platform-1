@@ -1423,6 +1423,35 @@ Notes so far:
   the old stream code (kept in the test): 2,000 random rule sets (ties, inactive and disabled rules, capped
   percents) × 4 tiers × first-order on/off × 5 products = 80,000 comparisons, all equal. 27 unit + 16 integration
   tests passed.
+- Before/after at 2,000/s (`MODE=steady RATE=2000 WARMUP=60s DURATION=120s infra/load/ab.sh cpu 3 <A> <B> <C>`:
+  A = baseline 01bfebb, B = fix 1 0ab1556, C = fix 1 + 2 9d0a6f2, interleaved A B C × 3, 2026-11-26 21:47-22:22 IST;
+  [data](data/phase-8-fixes-2000rps-2026-11-26.csv), [comparison](data/phase-8-fixes-2000rps-2026-11-26-comparison.txt)).
+  All 9 runs VALID. Median [min-max] of 3; "real" = the ranges do not overlap:
+  - Fix 1: app CPU 0.211 [0.202-0.214] → 0.160 [0.159-0.161] ms/request (−24.1%, real); allocation 570.3 → 288.2 MB/s
+    (−49.5%, real); client p95 1.560 → 1.138 ms (−27.1%, real), p99 4.130 → 3.319 ms (−19.6%, real), p50 within noise;
+    server mean 0.291 → 0.223 ms (−23.3%, real).
+  - Fix 2: app CPU 0.160 → 0.132 [0.131-0.139] ms/request (−17.9%, real); allocation 288.2 → 144.0 MB/s (−50.0%,
+    real); client p95 1.138 → 0.938 ms (−17.6%, real), p99 within noise; server mean 0.223 → 0.194 ms (−13.1%, real).
+  - The miss ratio is flagged "+0.2% real" (0.283 vs 0.283): the rule only says the ranges do not overlap, and a
+    difference can be "real" and still not matter.
+  - Power: the charger was disconnected for part of the session (each result records it): A and B had 2 runs on
+    battery and 1 on AC, C had 1 and 2; Low Power Mode was off in all 9. CPU per request is tight within each arm
+    whatever the source, and interleaving spreads the conditions over the arms.
+- Capacity, before/after (`MODE=ramp STAGES=2000:10s,2000:30s,3000:...,6000:10s,6000:30s MAX_VUS=800 infra/load/ab.sh
+  cap 2 <baseline 01bfebb9ee89> <fix 1+2 9d0a6f2e1e25>`, 2026-11-26 22:40-23:05 IST, all on battery, Low Power Mode
+  off; [data](data/phase-8-capacity-ramps-2026-11-26.json)). Per hold: k6 p99 (native-histogram estimate), dropped,
+  app CPU. SLO = p99 < 50 ms with the hold served in full:
+  - Baseline r1: 4,000/s 35.82 ms, 0 dropped, 0.84 → 4,500/s 155.31 ms, 416 dropped → saturated at 99% CPU, at most
+    4,598/s served. Highest hold within the SLO: 4,000/s.
+  - Baseline r2: missed the SLO already at 2,000/s (p99 109.92 ms) and dropped from 3,000/s; at most 4,819/s served.
+  - Fix 1 + 2 r1: within the SLO to 5,000/s (24.34 ms; the 4,500 hold had a transient: 72.41 ms, 184 dropped);
+    5,500/s 195.70 ms; 99% CPU at 6,000/s with 5,821/s served.
+  - Fix 1 + 2 r2: within the SLO at every hold up to 6,000/s (9.06 ms, 0 dropped, 0.86 of the core). Its real ceiling
+    is above 6,000/s, near where k6 reaches its 60% limit (0.57 ms of k6 CPU per request).
+  - Reading: maximum served throughput rose from about 4,600-4,800/s to ≥ 5,800-6,000/s (about +25%). The SLO capacity
+    is noisy: two runs of the same build differ by a factor of 2 (baseline: 4,000 vs < 2,000/s). The spread comes from
+    tail stalls (seconds-long freezes with Tomcat at 200 threads), whose trigger is still [UNVERIFIED]. Those stalls are
+    now the main open problem on this path.
 
 ---
 
