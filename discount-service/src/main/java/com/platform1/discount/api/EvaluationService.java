@@ -106,9 +106,10 @@ public class EvaluationService {
     private List<EvaluateResponse.ItemResult> price(Entitlement entitlement, EvaluateRequest request,
                                                     List<DiscountRuleDefinition> rules, Instant now) {
         EvaluationContext context = new EvaluationContext(entitlement);
+        RulesEngine.Plan plan = engine.plan(rules, now);   // once per request, not per item
         return request.items().stream().map(item -> {
             BigDecimal list = item.listPrice().setScale(2, RoundingMode.UNNECESSARY);
-            AppliedDiscount applied = engine.evaluate(context, item.productId(), rules, now);
+            AppliedDiscount applied = plan.evaluate(context, item.productId());
             return new EvaluateResponse.ItemResult(item.productId(), list, applied.percent(),
                     Pricing.finalPrice(list, applied.percent()), applied.ruleId(), applied.reason());
         }).toList();

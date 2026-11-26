@@ -1407,6 +1407,22 @@ Notes so far:
     decimals and is rejected.
   - `expected: ["items[1].<list element> | must not be null"]` for a null item: the path is a container-element node,
     not a bean node. Both fixed; 16/16 (with `DiscountControllerTest`).
+- First A/B of fix 1 at 3,000/s (`MODE=steady RATE=3000 WARMUP=60s DURATION=120s infra/load/ab.sh fix1 3
+  platform1/discount-service:01bfebb9ee89 platform1/discount-service:0ab1556652b6`) produced no usable comparison: 5
+  of 6 runs were INVALID (dropped 662 / 37 / 1,741 for A, 846 / 111 for B; only B-r1 was VALID, with client p99
+  5.30 ms and app CPU 0.167 ms/request, against 0.21-0.22 for the baseline in the ramp and the JFR run). No WARN logs
+  in any run, so Redis timeouts are not needed for a stall. In the worst run (A-r3), the drops coincide with the
+  app's core at 94-99% busy: that run cost about 0.27-0.33 ms CPU per request. **Wrong assumption:** that cpuset makes
+  the app's core the same from run to run. The Docker VM's CPU 0 is a host thread that macOS can put on a performance
+  or an efficiency core (the M4 has both), which cpuset cannot control [UNVERIFIED as the cause; it fits the
+  1.5x spread in CPU per request]. 3,000/s on one core is too close to saturation for a comparison, so A/Bs move to
+  2,000/s (about 45% of the core).
+- Fix 2: `RulesEngine.plan(rules, now)` filters and sorts the active rules once per request; `Plan.evaluate` then
+  walks the prepared lists per item (before: one stream with `filter`, `sorted` and `findFirst` per item and per
+  rule type, 120 per 40-item request; 13.2% of the CPU in the profile). `RulesEnginePlanTest` is a differential test against
+  the old stream code (kept in the test): 2,000 random rule sets (ties, inactive and disabled rules, capped
+  percents) × 4 tiers × first-order on/off × 5 products = 80,000 comparisons, all equal. 27 unit + 16 integration
+  tests passed.
 
 ---
 

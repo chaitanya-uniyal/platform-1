@@ -3,6 +3,7 @@ package com.platform1.discount.rules;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -25,20 +26,54 @@ public class RulesEngine {
         this.maxPercent = properties.maxPercent();
     }
 
+    /** One item, one-off. For many items with the same rules and instant, build a {@link #plan} once instead. */
     public AppliedDiscount evaluate(
             EvaluationContext context, String productId, List<DiscountRuleDefinition> rules, Instant now) {
+        return plan(rules, now).evaluate(context, productId);
+    }
+
+    /**
+     * The rules active at {@code now}, grouped by strategy in precedence order and sorted by priority (highest
+     * first; the sort is stable, so equal priorities keep their catalog order, as before). A request prices its 40
+     * items against the same rules at the same instant, so this filtering and sorting is done once per request, not
+     * once per item and type (Phase 8: it was 13% of the CPU of a 40-item request).
+     */
+    public Plan plan(List<DiscountRuleDefinition> rules, Instant now) {
+        List<List<DiscountRuleDefinition>> byStrategy = new ArrayList<>(strategies.size());
         for (DiscountRule strategy : strategies) {
-            Optional<AppliedDiscount> hit = rules.stream()
-                    .filter(r -> r.type() == strategy.type() && r.isActiveAt(now))
-                    .sorted(Comparator.comparingInt(DiscountRuleDefinition::priority).reversed())
-                    .map(r -> strategy.match(context, productId, r).map(m -> applied(r, m)))
-                    .flatMap(Optional::stream)
-                    .findFirst();
-            if (hit.isPresent()) {
-                return hit.get();
+            List<DiscountRuleDefinition> active = new ArrayList<>();
+            for (DiscountRuleDefinition r : rules) {
+                if (r.type() == strategy.type() && r.isActiveAt(now)) {
+                    active.add(r);
+                }
             }
+            active.sort(Comparator.comparingInt(DiscountRuleDefinition::priority).reversed());
+            byStrategy.add(List.copyOf(active));
         }
-        return AppliedDiscount.none();
+        return new Plan(byStrategy);
+    }
+
+    /** Rules prepared for one request; immutable, so it can be shared by the shadow comparison too. */
+    public final class Plan {
+        private final List<List<DiscountRuleDefinition>> byStrategy;
+
+        private Plan(List<List<DiscountRuleDefinition>> byStrategy) {
+            this.byStrategy = byStrategy;
+        }
+
+        /** The first type (in precedence order) with a matching rule wins; within it the highest priority. */
+        public AppliedDiscount evaluate(EvaluationContext context, String productId) {
+            for (int i = 0; i < strategies.size(); i++) {
+                DiscountRule strategy = strategies.get(i);
+                for (DiscountRuleDefinition r : byStrategy.get(i)) {
+                    Optional<RuleMatch> match = strategy.match(context, productId, r);
+                    if (match.isPresent()) {
+                        return applied(r, match.get());
+                    }
+                }
+            }
+            return AppliedDiscount.none();
+        }
     }
 
     /** @throws IllegalStateException if a param the rule reads has an invalid value */
