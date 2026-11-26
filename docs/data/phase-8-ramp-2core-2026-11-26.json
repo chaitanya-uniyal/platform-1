@@ -1,0 +1,153 @@
+{
+ "note": "SYNTHETIC load (Phase 8). Ramp with the app on 2 cores: the app was not the limit (see HANDBOOK Phase 8).",
+ "meta": {
+  "run": "ramp-base-1",
+  "mode": "ramp",
+  "rate": 500,
+  "warmup": "60s",
+  "duration": "120s",
+  "window_s": 360,
+  "expected_ms": 360000,
+  "ran_ms": 360001.236167,
+  "complete": true,
+  "valid": false,
+  "reasons": [
+   "dropped_iterations=153"
+  ],
+  "throughput_per_s": 1246.0972222222222,
+  "stages": "250:10s,250:30s,500:10s,500:30s,750:10s,750:30s,1000:10s,1000:30s,1250:10s,1250:30s,1500:10s,1500:30s,1750:10s,1750:30s,2000:10s,2000:30s,2500:10s,2500:30s",
+  "prewarm_reqs": null,
+  "users": 1000000,
+  "zipf_s": 1,
+  "items": 40,
+  "slo_p99_ms": 50,
+  "vus": 100,
+  "max_vus": 500,
+  "base_url": "http://app:8080",
+  "low_power_mode": "0",
+  "java_tool_options": "-XX:+UseG1GC -XX:InitialRAMPercentage=70 -XX:MaxRAMPercentage=70 -XX:ActiveProcessorCount=2 -XX:+ExitOnOutOfMemoryError ",
+  "battery": "28%",
+  "app_image": "platform1/discount-service:8f651a4ad8f8",
+  "started": "2026-11-26T14:52:35Z",
+  "restart": "1",
+  "git_sha": "8f651a4ad8f8",
+  "image_id": "sha256:2bf03b8a063d125f495425a160548e17d01e3aeb89dbef5adcb573bc351de739",
+  "host": "Apple M4, 10 cores, 16 GB",
+  "power": "Battery Power"
+ },
+ "k6_measured": {
+  "http_req_failed{scenario:ramp}": {
+   "passes": 0,
+   "fails": 448595,
+   "rate": 0
+  },
+  "dropped_iterations{scenario:ramp}": {
+   "count": 153,
+   "rate": 0.4249985406411917
+  },
+  "http_req_duration{scenario:ramp}": {
+   "p(99.9)": 28.972323750002598,
+   "min": 0.167916,
+   "med": 0.265458,
+   "max": 354.804458,
+   "count": 448595,
+   "avg": 0.46465205602382226,
+   "p(90)": 0.489625,
+   "p(95)": 0.730125,
+   "p(99)": 2.789667
+  },
+  "checks{scenario:ramp}": {
+   "rate": 1,
+   "passes": 453086,
+   "fails": 0
+  },
+  "http_reqs{scenario:ramp}": {
+   "rate": 1246.0929433917345,
+   "count": 448595
+  }
+ },
+ "server": {
+  "window": {
+   "start": 1795704777.9987638,
+   "end": 1795705138.0,
+   "seconds": 360.00123620033264
+  },
+  "values": {
+   "scraped_throughout": true,
+   "requests_per_s": 1244.2055540694569,
+   "non_2xx": 0.0,
+   "server_ms_estimate": {
+    "p50": 0.19498147064540935,
+    "p95": 0.5074702792452831,
+    "p99": 1.0730591982353008,
+    "p99.9": 10.578256862160488
+   },
+   "server_mean_ms": 0.3034670982834191,
+   "service_method_mean_ms": 0.20320401233206706,
+   "service_method_p99_ms_estimate": 0.7908764119883885,
+   "inflight_mean": 0.3775754491615718,
+   "entitlement_lookups": 447918.57982298493,
+   "entitlement_loads": {
+    "hit": 234642.22333646953,
+    "miss": 132989.81966095584,
+    "negative_hit": 79906.25299297461,
+    "error": 0.0
+   },
+   "miss_ratio": 0.2971585244267198,
+   "miss_ratio_first_half": 0.33969975770222377,
+   "miss_ratio_second_half": 0.281466811233603,
+   "redis_get_mean_ms": 0.054004049533106294,
+   "redis_get_p99_ms_estimate": 0.22945802144588048,
+   "db_loads": 132990.83375117608,
+   "db_load_mean_ms": 0.09052247364327491,
+   "db_load_p99_ms_estimate": 0.32524818747899165,
+   "hikari_busy_mean": 0.002743668007714994,
+   "hikari_acquire_mean_ms": 0.0009753630704287599,
+   "hikari_acquire_max_ms_decaying": 6.987959,
+   "hikari_timeouts": 0.0,
+   "hikari_pending_max_sampled": 0.0,
+   "tomcat_busy_max_sampled": 5.0,
+   "tomcat_current_max_sampled": 91.0,
+   "process_cpu_share_of_app_cores": 0.1536769444026572,
+   "gc_pause_s_per_s": 0.0014619750472321163,
+   "gc_pauses": 250.48028439596845,
+   "alloc_mb_per_s": 349.3656155891704,
+   "container_cpu_cores_mean": {
+    "k6": 0.6253281690140846,
+    "infra-app-1": 0.30052253521126765,
+    "infra-grafana-1": 0.0009478873239436617,
+    "infra-kafka-1": 0.0124887323943662,
+    "infra-prometheus-1": 0.0006154929577464788,
+    "infra-postgres-1": 0.01804788732394366,
+    "infra-redis-1": 0.028702816901408443
+   },
+   "docker_stats_samples_in_window": 71,
+   "app_cpu_ms_per_request": 0.2415376898361693,
+   "k6_cpu_ms_per_request": 0.5025923304785184
+  },
+  "valid": false,
+  "reasons": [
+   "k6: dropped_iterations=153"
+  ],
+  "lines": [
+   "RESULT server window=360s rps=1244.21 non_2xx=0.00 mean_ms=0.303 estimate_ms p50=0.19 p95=0.51 p99=1.07 p99.9=10.58 | service method mean_ms=0.203 p99_estimate=0.79 | in flight (mean)=0.38",
+   "RESULT cache lookups=447918.58 loads={\"hit\": 234642, \"miss\": 132990, \"negative_hit\": 79906, \"error\": 0} miss_ratio=0.297 (halves 0.340 / 0.281) redis GET mean_ms=0.054 p99_estimate=0.23 db loads=132990.83 mean_ms=0.091 p99_estimate=0.33",
+   "RESULT pool busy_mean=0.003 of 10 acquire mean_ms=0.001 max_ms(decaying)=6.99 timeouts=0.00 pending_max(sampled)=0.00 | tomcat busy_max(sampled)=5.00 current_max(sampled)=91.00",
+   "RESULT jvm process_cpu=0.15 of 2 cores gc_pause_s/s=0.001 gc_pauses=250.48 alloc_MB/s=349.37",
+   "RESULT cpu cores (docker stats mean, 71 samples) app=0.30 grafana=0.00 kafka=0.01 postgres=0.02 prometheus=0.00 redis=0.03 k6=0.63 | app ms/request=0.24 k6 ms/request=0.50",
+   "RESULT run validity=INVALID reason=k6: dropped_iterations=153"
+  ]
+ },
+ "steps": [
+  "  rate server rps k6 p50 ms k6 p99 ms srv mean ms  dropped  non-2xx  app cpu pool busy",
+  "   250      249.9      0.65      2.61       0.596        0        0     0.09     0.000",
+  "   500      499.9      0.37      2.41       0.337        0        0     0.08     0.000",
+  "   750      750.1      0.27      2.05       0.244        0        0     0.09     0.000",
+  "  1000     1000.2      0.29      3.37       0.324        0        0     0.12     0.003",
+  "  1250     1250.2      0.28      2.73       0.266        0        0     0.14     0.000",
+  "  1500     1499.8      0.26      2.49       0.244        0        0     0.15     0.000",
+  "  1750     1750.2      0.26      2.62       0.249        0        0     0.19     0.000",
+  "  2000     1999.8      0.26      2.41       0.242        0        0     0.21     0.000",
+  "  2500     2499.6      0.26      2.57       0.245        0        0     0.26     0.000"
+ ]
+}

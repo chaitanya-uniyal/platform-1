@@ -1335,6 +1335,19 @@ Notes so far:
     the 1% body check; duration parsing; Prometheus down; pool saturation unobservable (the DB read's timer includes the
     pool wait); "whole request" excludes Tomcat queueing (true, but the client-minus-server gap shows it); native
     memory; stop grace period.
+- Error: `run.sh: refusing: containers outside this stack are running ... /infra-postgres-1 /infra-kafka-1 ...` (the
+  stack's own containers). `docker compose ps -q` prints 64-character IDs and `docker ps -q` 12-character ones;
+  fixed with `--no-trunc` (commit after a1b0627). Then the check run (`MODE=steady RATE=200 WARMUP=10s DURATION=20s
+  PREWARM_REQS=5000 infra/load/run.sh check-1`) was VALID end to end. k6's native histograms in Prometheus gave p99
+  3.57 ms for it, against 3.55 ms in k6's exact summary.
+- First ramp, app on 2 cores (`MODE=ramp STAGES=250:10s,250:30s,...,2500:10s,2500:30s infra/load/run.sh ramp-base-1`,
+  commit 8f651a4ad8f8, 2026-11-26, on battery, Low Power Mode off; [data](data/phase-8-ramp-2core-2026-11-26.json)):
+  every hold from 250 to 2,500/s was served in full (server 249.9 ... 2,499.6/s), with k6 p99 at 2.05-3.37 ms (native-histogram
+  estimates), 0 errors, and the app at 9-26% of its 2 cores. **Wrong assumption:** I expected the 2-core app to saturate
+  first. It cost about 0.24 ms of CPU per request against k6's 0.50 ms, so k6 (4 cores at the 60% limit, about 4,800/s)
+  would run out first. Also 153 iterations dropped during the climbs (k6 added VUs mid-run: 109 against 100
+  pre-allocated). Changes: app on 1 core (`cpuset "0"`, `ActiveProcessorCount=1`), k6 on 5 cores, 200 VUs pre-allocated.
+- 2026-11-26 ~20:55: plugged in; `pmset -g custom` now shows `lowpowermode 0` on both battery and AC.
 
 ---
 

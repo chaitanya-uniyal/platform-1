@@ -29,8 +29,8 @@ import urllib.request
 
 PROMETHEUS = "http://localhost:9090"
 EVAL = 'uri="/v1/discounts/evaluate"'
-APP_CORES = 2          # infra/docker-compose.yml: app cpuset 0-1
-K6_CORES = 4           # k6 cpuset 6-9
+APP_CORES = 1          # infra/docker-compose.yml: app cpuset 0
+K6_CORES = 5           # k6 cpuset 5-9
 K6_CPU_LIMIT = 0.60    # share of k6's cores above which the generator may be the bottleneck
 
 
