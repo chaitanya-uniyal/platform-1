@@ -1,0 +1,11 @@
+# SYNTHETIC load, Phase 8. infra/load/ab.sh cpu 3 <A> <B> <C>, MODE=steady RATE=2000 WARMUP=60s DURATION=120s, app 1 core. A=baseline 01bfebb, B=fix 1 (validator) 0ab1556, C=fix 1+2 (rule plan) 9d0a6f2. Apple M4, Docker Desktop.
+run,arm,git_sha,started_utc,power,low_power_mode,rate,valid,client_p50_ms,client_p95_ms,client_p99_ms,client_p999_ms,throughput_per_s,error_rate,server_mean_ms,service_method_mean_ms,miss_ratio,app_cpu_ms_per_request,k6_cpu_ms_per_request,alloc_mb_per_s,gc_pause_s_per_s
+cpu-A-r1,A,01bfebb9ee89,2026-11-26T16:17:36Z,Battery Power,0,2000,True,0.236,1.4,4.13,10.254,2000.008,0,0.2906,0.1941,0.2825,0.2113,0.5445,570.35,0.00325
+cpu-A-r2,A,01bfebb9ee89,2026-11-26T16:29:20Z,Battery Power,0,2000,True,0.228,1.56,3.998,8.896,2000,0,0.2815,0.1826,0.2837,0.2018,0.5062,569.32,0.00823
+cpu-A-r3,A,01bfebb9ee89,2026-11-26T16:40:53Z,AC Power,0,2000,True,0.239,1.931,5.689,38.619,2000.008,0,0.3271,0.2245,0.2828,0.2144,0.5579,584.78,0.00615
+cpu-B-r1,B,0ab1556652b6,2026-11-26T16:21:42Z,Battery Power,0,2000,True,0.198,1.138,3.319,6.918,2000.008,0,0.2196,0.1683,0.2821,0.1608,0.5281,285.2,0.00449
+cpu-B-r2,B,0ab1556652b6,2026-11-26T16:33:14Z,Battery Power,0,2000,True,0.241,1.297,3.848,9.869,2000.008,0,0.2402,0.1854,0.2829,0.1605,0.5314,293.16,0.00476
+cpu-B-r3,B,0ab1556652b6,2026-11-26T16:44:51Z,AC Power,0,2000,True,0.209,1.033,3.126,6.052,2000.008,0,0.2228,0.1731,0.2828,0.1586,0.5237,288.18,0.0013
+cpu-C-r1,C,9d0a6f2e1e25,2026-11-26T16:25:35Z,Battery Power,0,2000,True,0.204,1.011,3.304,17.274,2000,0,0.1985,0.1506,0.2834,0.1311,0.5328,139.79,0.00169
+cpu-C-r2,C,9d0a6f2e1e25,2026-11-26T16:37:06Z,AC Power,0,2000,True,0.207,0.935,3.173,6.528,2000.008,0,0.1936,0.1456,0.2835,0.1317,0.5303,151.04,0.00074
+cpu-C-r3,C,9d0a6f2e1e25,2026-11-26T16:48:42Z,AC Power,0,2000,True,0.197,0.938,3.208,6.253,2000.008,0,0.1922,0.1434,0.283,0.1385,0.5317,144.03,0.00256

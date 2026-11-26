@@ -1,0 +1,35 @@
+=== A (platform1/discount-service:01bfebb9ee89) vs B (platform1/discount-service:0ab1556652b6)
+arm cpu-A-r: 3 valid: cpu-A-r1, cpu-A-r2, cpu-A-r3
+arm cpu-B-r: 3 valid: cpu-B-r1, cpu-B-r2, cpu-B-r3
+
+measure                                              cpu-A-r                             cpu-B-r   verdict
+client p50 ms                        0.236 [0.228-0.239] n=3             0.209 [0.198-0.241] n=3   -11.2% within noise
+client p95 ms                        1.560 [1.400-1.931] n=3             1.138 [1.033-1.297] n=3   -27.1% real
+client p99 ms                        4.130 [3.998-5.689] n=3             3.319 [3.126-3.848] n=3   -19.6% real
+client p99.9 ms                    10.254 [8.896-38.619] n=3             6.918 [6.052-9.869] n=3   -32.5% within noise
+throughput /s               2000.008 [2000.000-2000.008] n=3    2000.008 [2000.008-2000.008] n=3   +0.0% within noise
+error rate                           0.000 [0.000-0.000] n=3             0.000 [0.000-0.000] n=3   +nan% within noise
+server mean ms                       0.291 [0.282-0.327] n=3             0.223 [0.220-0.240] n=3   -23.3% real
+service method mean ms               0.194 [0.183-0.224] n=3             0.173 [0.168-0.185] n=3   -10.9% within noise
+cache miss ratio                     0.283 [0.282-0.284] n=3             0.283 [0.282-0.283] n=3   +0.0% within noise
+redis GET mean ms                    0.056 [0.054-0.060] n=3             0.053 [0.052-0.054] n=3   -5.6% within noise
+app CPU ms / request                 0.211 [0.202-0.214] n=3             0.160 [0.159-0.161] n=3   -24.1% real
+alloc MB/s                     570.348 [569.323-584.784] n=3       288.179 [285.201-293.164] n=3   -49.5% real
+
+=== B (platform1/discount-service:0ab1556652b6) vs C (platform1/discount-service:9d0a6f2e1e25)
+arm cpu-B-r: 3 valid: cpu-B-r1, cpu-B-r2, cpu-B-r3
+arm cpu-C-r: 3 valid: cpu-C-r1, cpu-C-r2, cpu-C-r3
+
+measure                                              cpu-B-r                             cpu-C-r   verdict
+client p50 ms                        0.209 [0.198-0.241] n=3             0.204 [0.197-0.207] n=3   -2.8% within noise
+client p95 ms                        1.138 [1.033-1.297] n=3             0.938 [0.935-1.011] n=3   -17.6% real
+client p99 ms                        3.319 [3.126-3.848] n=3             3.208 [3.173-3.304] n=3   -3.3% within noise
+client p99.9 ms                      6.918 [6.052-9.869] n=3            6.528 [6.253-17.274] n=3   -5.6% within noise
+throughput /s               2000.008 [2000.008-2000.008] n=3    2000.008 [2000.000-2000.008] n=3   +0.0% within noise
+error rate                           0.000 [0.000-0.000] n=3             0.000 [0.000-0.000] n=3   +nan% within noise
+server mean ms                       0.223 [0.220-0.240] n=3             0.194 [0.192-0.198] n=3   -13.1% real
+service method mean ms               0.173 [0.168-0.185] n=3             0.146 [0.143-0.151] n=3   -15.9% real
+cache miss ratio                     0.283 [0.282-0.283] n=3             0.283 [0.283-0.284] n=3   +0.2% real
+redis GET mean ms                    0.053 [0.052-0.054] n=3             0.051 [0.050-0.052] n=3   -3.6% real
+app CPU ms / request                 0.160 [0.159-0.161] n=3             0.132 [0.131-0.139] n=3   -17.9% real
+alloc MB/s                     288.179 [285.201-293.164] n=3       144.026 [139.785-151.038] n=3   -50.0% real
