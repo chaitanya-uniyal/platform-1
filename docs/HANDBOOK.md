@@ -1381,6 +1381,32 @@ Notes so far:
   - Instrument bug, the Phase 7 lesson again: `entitlement.cache{result="error"}` was created at its first increment,
     so `increase()` reported 0 errors for the window while the counter held 52. All four result series are now
     registered at startup (`CachingEntitlementReaderTest`; this also removes a registry lookup per load).
+- Finding the bottleneck with a profile (JFR, `settings=profile`, during a steady 3,000/s run, commit 01bfebb):
+  - First recording (`diag-jfr-1`, VALID run, client p99 8.40 ms, app 0.21 ms CPU and 830 MB/s allocated, about
+    277 KB per request) was unusable: JFR keeps 64 frames by default and 961 of 1,187 samples were truncated before
+    reaching the servlet. (`jfr print` also shows only 5 frames unless given `--stack-depth`.) Re-recorded with
+    `-XX:FlightRecorderOptions=stackdepth=512` (`diag-jfr-2`; that run was INVALID, with 1,937 dropped and p99 104 ms,
+    because deep-stack sampling costs CPU on one core. It is used for the breakdown only).
+  - CPU samples (1,328): request threads 91.6%. **Bean Validation 42.2%**, `EvaluationService.evaluate` 22.4% (of
+    which `RulesEngine.evaluate` 13.2%, almost all in its stream `findFirst`/`sorted` per item; the entitlement lookup
+    5.6%, with Redis 2.1%, its JSON 1.6% and JDBC 1.4%), Jackson writing the response 9.9%, Jackson reading the request 9.3%,
+    http.server.requests observation 3.2%, Tomcat outside the filter chain 4.9%, the Lettuce I/O thread 2.9%, the Prometheus
+    scrape 0.2%, logging 0.3%.
+  - Inside validation (560 samples): property-path nodes 36.1%, validator engine bookkeeping 32.3%, the regex
+    only 10.9%. The cost is Hibernate Validator's per-element cascade over 40 items × about 5 constraints, paid even
+    when everything is valid.
+  - **Wrong assumption:** the plan's likely candidates (pool size, cache hit rate, per-item lookups) and my own first
+    guesses (the Redis round trip, the single Lettuce connection) were not where the time went. The pool was busy
+    0.014 connections on average, and Redis was 2.1% of the CPU.
+- Fix 1: one container constraint `@ValidItems` (`ItemsValidator`) replaces the per-item annotations plus `@Valid`, with
+  the same rules, messages and paths. `ItemsValidatorTest` is a differential test against the old annotations, kept
+  unchanged in the test: every edge-case combination, 3,000 generated requests, and `Ids.isValid` (a character loop)
+  against the regex on 20,000 strings. On its first run it caught two mistakes of mine:
+  - `expected: ["items[0].listPrice | numeric value out of bounds (<7 digits>.<2 digits> expected)"] but was: []`
+    for `1.500`. **Wrong assumption:** Hibernate Validator's `@Digits` does NOT strip trailing zeros; 1.500 has 3
+    decimals and is rejected.
+  - `expected: ["items[1].<list element> | must not be null"]` for a null item: the path is a container-element node,
+    not a bean node. Both fixed; 16/16 (with `DiscountControllerTest`).
 
 ---
 

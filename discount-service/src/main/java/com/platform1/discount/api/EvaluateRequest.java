@@ -1,11 +1,7 @@
 package com.platform1.discount.api;
 
-import jakarta.validation.Valid;
-import jakarta.validation.constraints.DecimalMin;
-import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
-import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
@@ -17,11 +13,14 @@ import java.util.List;
  */
 public record EvaluateRequest(
         @NotBlank @Pattern(regexp = Ids.PATTERN, message = Ids.MESSAGE) String userId,
-        @NotEmpty @Size(max = EvaluateRequest.MAX_ITEMS) List<@NotNull @Valid Item> items) {
+        @NotEmpty @Size(max = EvaluateRequest.MAX_ITEMS) @ValidItems List<Item> items) {
 
     public static final int MAX_ITEMS = 50;
 
-    public record Item(
-            @NotBlank @Pattern(regexp = Ids.PATTERN, message = Ids.MESSAGE) String productId,
-            @NotNull @DecimalMin("0.00") @Digits(integer = 7, fraction = 2) BigDecimal listPrice) {}
+    /**
+     * One product on the page. Its rules are checked by {@link ItemsValidator} (via {@link ValidItems} on the list),
+     * not by field annotations: a non-null item, {@code productId} not blank and matching {@link Ids#PATTERN},
+     * {@code listPrice} not null, >= 0.00 and at most 7 integer and 2 fraction digits.
+     */
+    public record Item(String productId, BigDecimal listPrice) {}
 }
