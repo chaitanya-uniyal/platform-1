@@ -45,6 +45,14 @@ class CachingEntitlementReaderTest {
     }
 
     @Test
+    void everyResultSeriesExistsAtZeroBeforeTheFirstLoad() {
+        for (String result : new String[] {"hit", "negative_hit", "miss", "error"}) {
+            assertThat(metrics.find("entitlement.cache").tag("result", result).counter()).isNotNull()
+                    .extracting(c -> c.count()).isEqualTo(0.0);
+        }
+    }
+
+    @Test
     void everyLookupIsCountedAndOnlyDatabaseReadsAreTimed() {
         when(cache.get("u1")).thenReturn(new CacheLookup.Hit(e));
         when(cache.get("u2")).thenReturn(new CacheLookup.Miss());

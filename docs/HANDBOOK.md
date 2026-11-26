@@ -1358,6 +1358,29 @@ Notes so far:
   at 48% of the core, k6 p99 3.38 ms. Fixes: run.sh re-executes itself under `caffeinate -is`; a run is INVALID if it
   ran more than 30 s longer than planned, or if docker stats has a gap over 20 s (re-reading ramp-base-2 now prints
   `a 607 s gap between docker stats samples (the machine froze or slept)`).
+- Baseline ramp, app on 1 core (`... infra/load/run.sh ramp-base-3`, commit c36c4a4bb385, 2026-11-26 20:57-21:03
+  IST, AC power, Low Power Mode off, `caffeinate -is`; [data](data/phase-8-ramp-baseline-2026-11-26.json)). Every
+  hold was served in full with 0 errors and 0 dropped. Values per rate: server rps / k6 p99 ms (native-histogram
+  estimate) / app CPU share of its core:
+  500 → 499.9 / 3.11 / 0.17 · 1,000 → 1,000.3 / 3.20 / 0.22 · 1,500 → 1,500.2 / 3.13 / 0.31 · 2,000 → 1,998.9 /
+  **656.82** / 0.53 · 2,500 → 2,501.2 / 5.85 / 0.56 · 3,000 → 2,999.0 / 5.32 / 0.62 · 3,500 → 3,500.4 / 6.54 / 0.74
+  · 4,000 → 3,999.2 / 36.99 / 0.81. 1,404 iterations dropped outside the holds. Whole run: app 0.22 ms CPU per
+  request, k6 0.55 ms, allocation 667.52 MB/s at 2,204.67 rps mean (about 0.30 MB per request).
+- The 2,000/s spike, investigated (Prometheus range queries at 5 s, app logs, Redis):
+  - At 21:00:08.06, 52 requests logged `WARN CachingEntitlementReader Cache read failed for user ..., falling back to
+    database` with `org.springframework.dao.QueryTimeoutException: Redis command timed out` (the 100 ms command
+    timeout), all within 15 ms. In the next scrape: max request 1,384.5 ms, Tomcat threads 51 → 200, JVM threads 105
+    → 256, Redis GET max 187.9 ms, DB read max 405.3 ms, Hikari acquire max 346.1 ms, and the GC pause max only 24 ms.
+  - Not JIT: `rate(jvm_compilation_time_ms_total)` peaked at start-up (20:57:21), not at 21:00. Not the Prometheus
+    scrape: 2,806 samples, 415 KB, median 18.7 ms, p90 26.7 ms (the only scrape over 100 ms was at 20:57:51). Not Redis: `SLOWLOG GET` holds only
+    the FLUSHALL (11 ms; threshold 10 ms). So the GETs waited on the CLIENT side: the app's Lettuce I/O thread did not
+    run for ≥ 100 ms. The trigger (a JVM pause or the VM's scheduling of the one core) is [UNVERIFIED].
+  - The amplifier is clear: one short pause became a 1.4 s stall. Every timed-out read builds an exception, logs a
+    WARN with a full stack trace and goes to PostgreSQL, all on the one core. Requests queue, and Tomcat creates 150
+    threads.
+  - Instrument bug, the Phase 7 lesson again: `entitlement.cache{result="error"}` was created at its first increment,
+    so `increase()` reported 0 errors for the window while the counter held 52. All four result series are now
+    registered at startup (`CachingEntitlementReaderTest`; this also removes a registry lookup per load).
 
 ---
 

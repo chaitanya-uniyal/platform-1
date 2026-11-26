@@ -9,7 +9,10 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Primary;
@@ -39,20 +42,25 @@ public class CachingEntitlementReader implements EntitlementReader {
 
     private final EntitlementRepository repository;
     private final EntitlementCache cache;
-    private final MeterRegistry metrics;
     private final LoadingCache<String, Optional<Entitlement>> singleFlight;
     /** Every call to find(), so lookups minus entitlement.cache loads = callers that shared another's load. */
     private final Counter lookups;
     /** The PostgreSQL read on a cache miss or a cache error. */
     private final Timer dbLoad;
+    /**
+     * entitlement.cache{result}, registered at startup: a series created at its first increment is invisible to
+     * Prometheus increase() for that increment (Phase 8 lost a burst of 52 errors that way, as Phase 7 did mismatches).
+     */
+    private final Map<String, Counter> results;
 
     public CachingEntitlementReader(EntitlementRepository repository, EntitlementCache cache, MeterRegistry metrics) {
         this.repository = repository;
         this.cache = cache;
-        this.metrics = metrics;
         this.singleFlight = Caffeine.newBuilder().expireAfterWrite(Duration.ZERO).build(this::load);
         this.lookups = metrics.counter("entitlement.lookups");
         this.dbLoad = Timer.builder("entitlement.db.load").publishPercentileHistogram().register(metrics);
+        this.results = Stream.of("hit", "negative_hit", "miss", "error")
+                .collect(Collectors.toUnmodifiableMap(r -> r, r -> metrics.counter("entitlement.cache", "result", r)));
     }
 
     @Override
@@ -106,6 +114,6 @@ public class CachingEntitlementReader implements EntitlementReader {
     }
 
     private void count(String result) {
-        metrics.counter("entitlement.cache", "result", result).increment();
+        results.get(result).increment();
     }
 }
