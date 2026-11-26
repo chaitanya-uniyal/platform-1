@@ -3,22 +3,29 @@
 #
 #   docker compose -f infra/docker-compose.yml up -d                  # datastores only (app runs on the host)
 #   docker compose -f infra/docker-compose.yml --profile load up -d   # + the app in a container, Prometheus, Grafana
-#   docker compose -f infra/docker-compose.yml --profile load run --rm k6 run /scripts/evaluate.js
+#   infra/load/run.sh <run-name>                                     # one load run (builds, resets, measures)
+#
+# Every published port is bound to 127.0.0.1: these are local-only services with local-only credentials and no
+# authentication (Grafana is anonymous, Prometheus accepts remote writes), so nothing else on the network can reach them.
 #
 # CPU layout (Phase 8; Docker Desktop VM with 10 CPUs). `cpuset` pins each service to its own cores, so the load
 # generator, the datastores and the app do not take CPU from each other, and there is no CFS quota throttling
 # (a `cpus:` limit throttles inside each 100 ms period, which shows up as p99 spikes). The VM's CPUs still run on
-# whatever host cores macOS picks (performance or efficiency), which cpuset cannot control.
-#   app 0-3 · postgres 4-5 · redis 6 · kafka, prometheus, grafana 7 · k6 8-9
+# whatever host cores macOS picks (performance or efficiency), which cpuset cannot control, and containers started
+# outside this file are not pinned (run.sh refuses to run while any are running).
+#   app 0-1 · postgres 2-3 · redis 4 · kafka, prometheus, grafana 5 · k6 6-9
+# The app gets 2 cores and k6 4, so the service under test runs out of CPU long before the load generator does
+# (the smoke run cost k6 about half the CPU per request that it cost the app). run.sh marks a run INVALID if k6
+# averages more than 60% of its cores.
 services:
   postgres:
     image: postgres:16-alpine
-    cpuset: "4-5"
+    cpuset: "2-3"
     environment:
       POSTGRES_DB: discount
       POSTGRES_USER: discount
       POSTGRES_PASSWORD: discount
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U discount -d discount"]
@@ -31,10 +38,10 @@ services:
   # (budget keys must never be evicted, Phase 5).
   redis:
     image: redis:7-alpine
-    cpuset: "6"
+    cpuset: "4"
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb",
               "--maxmemory-policy", "noeviction"]
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -46,8 +53,8 @@ services:
   # (a client is told to reconnect to the ADVERTISED address, so containers cannot use "localhost").
   kafka:
     image: apache/kafka:3.8.1
-    cpuset: "7"
-    ports: ["9092:9092"]
+    cpuset: "5"
+    ports: ["127.0.0.1:9092:9092"]
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -68,10 +75,10 @@ services:
   app:
     profiles: [load]
     build: ../discount-service
-    image: platform1/discount-service:local
-    cpuset: "0-3"
+    image: ${APP_IMAGE:-platform1/discount-service:local}   # run.sh sets a tag per git commit
+    cpuset: "0-1"
     mem_limit: 2g
-    ports: ["8080:8080"]
+    ports: ["127.0.0.1:8080:8080"]
     environment:
       SPRING_PROFILES_ACTIVE: prod
       DB_URL: jdbc:postgresql://postgres:5432/discount
@@ -79,10 +86,11 @@ services:
       DB_PASSWORD: discount
       REDIS_HOST: redis
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      # Fixed heap (no resize noise), G1 stated explicitly (ergonomics pick Serial below 2 CPUs / 1792 MB),
-      # processor count stated so the measurement records it. ${APP_JAVA_OPTS} lets one run add flags.
+      # Fixed heap (no resize noise); the collector stated explicitly (ergonomics would pick Serial below 2 CPUs or
+      # 1792 MB), and replaceable as a whole with APP_GC (two collector flags at once stop the JVM at start); the
+      # processor count stated so the measurement records it. APP_JAVA_OPTS adds flags for one run.
       JAVA_TOOL_OPTIONS: >-
-        -XX:+UseG1GC -XX:InitialRAMPercentage=70 -XX:MaxRAMPercentage=70 -XX:ActiveProcessorCount=4
+        ${APP_GC:--XX:+UseG1GC} -XX:InitialRAMPercentage=70 -XX:MaxRAMPercentage=70 -XX:ActiveProcessorCount=2
         -XX:+ExitOnOutOfMemoryError ${APP_JAVA_OPTS:-}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health/readiness"]
@@ -98,25 +106,26 @@ services:
   prometheus:
     profiles: [load]
     image: prom/prometheus:v3.5.0
-    cpuset: "7"
+    cpuset: "5"
     mem_limit: 512m
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d",
-              "--web.enable-remote-write-receiver"]   # k6 pushes its client-side metrics here
-    ports: ["9090:9090"]
+              "--web.enable-remote-write-receiver",   # k6 pushes its client-side metrics here
+              "--enable-feature=native-histograms"]   # k6 latency as histograms, so Grafana can window them
+    ports: ["127.0.0.1:9090:9090"]
     volumes: ["./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "promdata:/prometheus"]
 
   # Local only: anonymous read access, no login (see HANDBOOK Phase 8, "differs from production").
   grafana:
     profiles: [load]
     image: grafana/grafana:12.1.0
-    cpuset: "7"
+    cpuset: "5"
     mem_limit: 256m
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/discount-load.json
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
     volumes: ["./grafana/provisioning:/etc/grafana/provisioning:ro", "./grafana/dashboards:/var/lib/grafana/dashboards:ro"]
     depends_on: [prometheus]
 
@@ -124,11 +133,14 @@ services:
   k6:
     profiles: [load]
     image: grafana/k6:1.3.0
-    cpuset: "8-9"
+    cpuset: "6-9"
     mem_limit: 1g
     environment:
       K6_PROMETHEUS_RW_SERVER_URL: http://prometheus:9090/api/v1/write
-      K6_PROMETHEUS_RW_TREND_STATS: "p(50),p(95),p(99),max"
+      # Native histograms instead of k6's cumulative p(99) gauges (those include the warm-up and never forget it), so
+      # the dashboard can compute a windowed p99 per testid and scenario; stale markers end a run's series at exit.
+      K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM: "true"
+      K6_PROMETHEUS_RW_STALE_MARKERS: "true"
     volumes: ["./k6:/scripts:ro", "./k6/results:/results"]
     depends_on: [app, prometheus]
 

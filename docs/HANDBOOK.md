@@ -1301,6 +1301,40 @@ Notes so far:
   for bundle discount-service: lines covered ratio is 0.94, but expected minimum is 0.99`. The CI workflow passes
   `actionlint` 1.7.7 (0 errors; my first call used a wrong flag, `-color=never`, `invalid boolean value`) and run.sh
   passes `shellcheck` 0.10.0. The workflow has never run on GitHub (the repo has no remote): [UNVERIFIED].
+- Harness review re-run (workflow `wf_fce2c71e-db0`, 2026-11-26: 3 reviewers, then one skeptic per finding): 34
+  findings, 24 confirmed (3 pairs are duplicates), 10 refuted. Confirmed and fixed before any baseline:
+  - run.sh measured whatever image was last built, with no record of the code. It now builds HEAD, refuses
+    uncommitted code, tags the image with the commit (`org.opencontainers.image.revision`), and records the SHA,
+    image ID, the JVM's actual `JAVA_TOOL_OPTIONS`, the power source, the battery level and the Low Power Mode state in every result.
+  - The generator could be the limit: in the smoke run, k6 on 2 cores spent about half the CPU per request that the
+    app on 4 spent. New layout: app 2 cores, k6 4 cores. A run is INVALID if k6 averages above 60% of its cores, or the
+    server received more than 1% off the intended rate.
+  - One run per configuration cannot separate an effect from noise: `ab.sh` interleaves A/B runs, and
+    `aggregate.py` gives the median and min-max per arm. A difference counts only if the ranges do not overlap, and an A/A run
+    measures the noise floor first.
+  - Cache not stationary after FLUSHALL + 60 s: a pre-warm of a fixed NUMBER of requests (120,000), the same at every
+    rate, and the miss ratio printed for both halves of the window.
+  - Validity: k6 exit 99 mixed "SLO missed" (a result) with "dropped iterations" (not a measurement). Now each run
+    prints VALID/INVALID with the reason: dropped iterations, failed checks, stopped early, stale or missing summary,
+    scrape gaps, or k6 exits other than 0/99.
+  - Missing series printed as 0.00 ms (now n/a). Pool and thread saturation from 5 s gauge samples (now Little's law:
+    busy time per second, plus acquire mean and timeouts). Server percentiles are labelled bucket estimates; k6's
+    exact percentiles are the numbers of record, and exact means come from sum/count.
+  - Grafana's k6 panel showed the warm-up's cumulative p99 (k6 now exports native histograms, and the panels are filtered by testid
+    and scenario). Ports bound to 127.0.0.1 (anonymous Grafana and a Prometheus write receiver were on all
+    interfaces). Strict parameter parsing (`USERS=1e6` used to mean 1 user). `APP_GC` replaces the collector, because
+    two collector flags stop the JVM. The docker stats sampler survives errors. Runs are refused while containers outside
+    the stack are running, since those are not pinned to cores.
+  - Request mix, not just user mix (computed with the query below; per user 40.00 / 4.98 / 29.99 / 17.01 / 8.03%):
+    per request new 33.91%, cancelled-only 9.62%, BRONZE 32.95%, SILVER 17.45%, GOLD 6.07% (rank 1 is BRONZE, ranks 2-3
+    cancelled-only). `WITH u AS (SELECT g, ((hashtext('lt-'||g)::bigint % 100)+100)%100 b FROM generate_series(1,1000000) g),
+    c AS (SELECT g, CASE WHEN b<40 THEN 'new' WHEN b<45 THEN 'cancelled' WHEN b<75 THEN 'bronze' WHEN b<92 THEN
+    'silver' ELSE 'gold' END cat FROM u) SELECT cat, 100.0*count(*)/1e6, 100*sum(1.0/g)/(SELECT sum(1.0/g) FROM c)
+    FROM c GROUP BY cat;`
+  - Refuted (10): separate VU pools per scenario; single ramp figures; client vs server spans (to be documented);
+    the 1% body check; duration parsing; Prometheus down; pool saturation unobservable (the DB read's timer includes the
+    pool wait); "whole request" excludes Tomcat queueing (true, but the client-minus-server gap shows it); native
+    memory; stop grace period.
 
 ---
 

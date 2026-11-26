@@ -13,6 +13,9 @@ RUN java -Djarmode=tools -jar app.jar extract --layers --launcher --destination 
 
 # Stage 2: the runtime. Same JRE as the build (21.0.8), glibc (Ubuntu noble) rather than musl.
 FROM eclipse-temurin:21.0.8_9-jre-noble
+# Which commit this image was built from (infra/load/run.sh passes it), so a measurement can name the code it measured.
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
 RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --no-create-home app
 WORKDIR /app
 COPY --from=layers /build/extracted/dependencies/ ./

@@ -6,7 +6,7 @@
  ],
  "timezone": "browser",
  "schemaVersion": 39,
- "version": 1,
+ "version": 2,
  "refresh": "5s",
  "time": {
   "from": "now-15m",
@@ -57,7 +57,7 @@
      }
     },
     {
-     "expr": "sum(rate(k6_http_reqs_total[$__rate_interval]))",
+     "expr": "sum(rate(k6_http_reqs_total{testid=~\"$testid\",scenario=~\"$scenario\"}[$__rate_interval]))",
      "legendFormat": "k6 sent",
      "refId": "B",
      "datasource": {
@@ -133,7 +133,7 @@
   {
    "id": 3,
    "type": "timeseries",
-   "title": "Latency seen by k6 (client, incl. network)",
+   "title": "Latency seen by k6 (client, incl. network; windowed, selected testid and scenario)",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -165,7 +165,7 @@
    },
    "targets": [
     {
-     "expr": "max(k6_http_req_duration_p50)",
+     "expr": "histogram_quantile(0.5, sum(rate(k6_http_req_duration_seconds{testid=~\"$testid\",scenario=~\"$scenario\"}[$__rate_interval])))",
      "legendFormat": "p50",
      "refId": "A",
      "datasource": {
@@ -174,7 +174,7 @@
      }
     },
     {
-     "expr": "max(k6_http_req_duration_p95)",
+     "expr": "histogram_quantile(0.95, sum(rate(k6_http_req_duration_seconds{testid=~\"$testid\",scenario=~\"$scenario\"}[$__rate_interval])))",
      "legendFormat": "p95",
      "refId": "B",
      "datasource": {
@@ -183,7 +183,7 @@
      }
     },
     {
-     "expr": "max(k6_http_req_duration_p99)",
+     "expr": "histogram_quantile(0.99, sum(rate(k6_http_req_duration_seconds{testid=~\"$testid\",scenario=~\"$scenario\"}[$__rate_interval])))",
      "legendFormat": "p99",
      "refId": "C",
      "datasource": {
@@ -291,7 +291,7 @@
      }
     },
     {
-     "expr": "sum(rate(k6_dropped_iterations_total[$__rate_interval]))",
+     "expr": "sum(rate(k6_dropped_iterations_total{testid=~\"$testid\",scenario=~\"$scenario\"}[$__rate_interval]))",
      "legendFormat": "k6 dropped/s",
      "refId": "B",
      "datasource": {
@@ -707,5 +707,79 @@
    ]
   }
  ],
- "description": "Server-side and k6 client-side views of POST /v1/discounts/evaluate, with the resources that can bound it. Committed JSON: edit here, not in the UI."
+ "description": "Server-side and k6 client-side views of POST /v1/discounts/evaluate, with the resources that can bound it. Committed JSON: edit here, not in the UI.",
+ "templating": {
+  "list": [
+   {
+    "name": "testid",
+    "label": "k6 run",
+    "type": "query",
+    "datasource": {
+     "type": "prometheus",
+     "uid": "prometheus"
+    },
+    "query": {
+     "query": "label_values(k6_http_reqs_total, testid)",
+     "refId": "testid"
+    },
+    "definition": "label_values(k6_http_reqs_total, testid)",
+    "refresh": 2,
+    "includeAll": true,
+    "multi": true,
+    "allValue": ".*",
+    "sort": 2,
+    "current": {
+     "selected": true,
+     "text": [
+      "All"
+     ],
+     "value": [
+      "$__all"
+     ]
+    }
+   },
+   {
+    "name": "scenario",
+    "label": "k6 scenario",
+    "type": "custom",
+    "query": "measure,ramp,warmup,prewarm",
+    "multi": true,
+    "includeAll": true,
+    "allValue": ".*",
+    "current": {
+     "selected": true,
+     "text": [
+      "measure",
+      "ramp"
+     ],
+     "value": [
+      "measure",
+      "ramp"
+     ]
+    },
+    "options": [
+     {
+      "text": "measure",
+      "value": "measure",
+      "selected": true
+     },
+     {
+      "text": "ramp",
+      "value": "ramp",
+      "selected": true
+     },
+     {
+      "text": "warmup",
+      "value": "warmup",
+      "selected": false
+     },
+     {
+      "text": "prewarm",
+      "value": "prewarm",
+      "selected": false
+     }
+    ]
+   }
+  ]
+ }
 }

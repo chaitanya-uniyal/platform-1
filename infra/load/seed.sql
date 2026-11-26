@@ -5,6 +5,9 @@
 --   40% new (NO row, like a real user before the first order event; answered as first-order eligible)
 --    5% cancelled-only (row, first-order eligible, tier NONE)
 --   30% BRONZE (1-2 orders) · 17% SILVER (3-9) · 8% GOLD (10+)
+-- That split is per USER. Per REQUEST (Zipf s = 1.0 over 1,000,000 users) the hot ranks dominate: new 33.91%,
+-- cancelled-only 9.62%, BRONZE 32.95%, SILVER 17.45%, GOLD 6.07% (rank 1 is BRONZE, ranks 2-3 cancelled-only;
+-- query in HANDBOOK, Phase 8). Explain results with the server's own entitlement.cache counts, not these shares.
 -- Re-running replaces the population (the rows are deleted first), so every run starts from the same data.
 \set ON_ERROR_STOP on
 BEGIN;
