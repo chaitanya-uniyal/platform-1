@@ -117,6 +117,7 @@ if [[ $k6_exit != 0 && $k6_exit != 99 ]] || [[ ! -s "$RESULTS/$RUN.json" ]]; the
 fi
 sleep 8   # one more scrape and one more docker stats sample after the last request
 kill "$sampler" 2> /dev/null || true
+wait "$sampler" 2> /dev/null || true   # reap it, so bash prints no "Terminated" job notice
 
 python3 load/server_stats.py "$RESULTS/$RUN.json" "$k6_end" "$RESULTS/$RUN-docker-stats.txt" > "$RESULTS/$RUN-server.json"
 python3 -c 'import json,sys; [print(l) for l in json.load(open(sys.argv[1]))["lines"]]' "$RESULTS/$RUN-server.json"

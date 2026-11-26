@@ -128,7 +128,8 @@ def main():
     v = {
         "scraped_throughout": scalar(f'min_over_time(up{{job="discount-service"}}[{w}])', end) == 1,
         "requests_per_s": ratio(scalar(f"sum(increase(http_server_requests_seconds_count{{{EVAL}}}[{w}]))", end), length),
-        "non_2xx": scalar(f'sum(increase(http_server_requests_seconds_count{{{EVAL},outcome!="SUCCESS"}}[{w}]))', end),
+        # no non-2xx series at all means none happened (the request series itself is checked separately)
+        "non_2xx": scalar(f'sum(increase(http_server_requests_seconds_count{{{EVAL},outcome!="SUCCESS"}}[{w}])) or vector(0)', end),
         "server_ms_estimate": {f"p{p * 100:g}": scaled(q(p, "http_server_requests_seconds", EVAL), 1000)
                                for p in (0.5, 0.95, 0.99, 0.999)},
         "server_mean_ms": mean_ms("http_server_requests_seconds", EVAL),
