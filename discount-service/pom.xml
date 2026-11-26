@@ -13,6 +13,13 @@
   <artifactId>discount-service</artifactId>
   <name>discount-service</name>
 
+  <properties>
+    <!-- Coverage floor checked by `mvn verify` (JaCoCo, unit + integration tests). Set just below the measured value
+         (HANDBOOK, Phase 8), so a change that drops tested code fails the build; raise it as coverage grows. -->
+    <coverage.line.minimum>0.93</coverage.line.minimum>
+    <coverage.branch.minimum>0.78</coverage.branch.minimum>
+  </properties>
+
   <dependencies>
     <!-- Only what the skeleton needs. Web, JPA, Redis, Kafka etc. are added in the
          phase that first uses them, each with an explanation. -->
@@ -125,6 +132,50 @@
               <goal>integration-test</goal>
               <goal>verify</goal>
             </goals>
+          </execution>
+        </executions>
+      </plugin>
+      <!-- Coverage floor (Phase 8, with CI). JaCoCo is the standard Java coverage agent; build-time only, nothing
+           ships with the service. Not managed by the Spring Boot BOM, so the version is pinned here.
+           One data file for unit AND integration tests (prepare-agent sets argLine, which Surefire and Failsafe both
+           use), so the floor counts what the Testcontainers tests exercise too. -->
+      <plugin>
+        <groupId>org.jacoco</groupId>
+        <artifactId>jacoco-maven-plugin</artifactId>
+        <version>0.8.13</version>
+        <executions>
+          <execution>
+            <id>agent</id>
+            <goals><goal>prepare-agent</goal></goals>
+          </execution>
+          <execution>
+            <id>report</id>
+            <phase>verify</phase>
+            <goals><goal>report</goal></goals>
+          </execution>
+          <execution>
+            <id>floor</id>
+            <phase>verify</phase>
+            <goals><goal>check</goal></goals>
+            <configuration>
+              <rules>
+                <rule>
+                  <element>BUNDLE</element>
+                  <limits>
+                    <limit>
+                      <counter>LINE</counter>
+                      <value>COVEREDRATIO</value>
+                      <minimum>${coverage.line.minimum}</minimum>
+                    </limit>
+                    <limit>
+                      <counter>BRANCH</counter>
+                      <value>COVEREDRATIO</value>
+                      <minimum>${coverage.branch.minimum}</minimum>
+                    </limit>
+                  </limits>
+                </rule>
+              </rules>
+            </configuration>
           </execution>
         </executions>
       </plugin>

@@ -1290,6 +1290,17 @@ Notes so far:
   - Smoke run, NOT a measurement (Low Power Mode on; `MODE=steady RATE=200 WARMUP=10s DURATION=20s
     infra/load/run.sh smoke-1`): 4,001 requests, 0 failed, 0 dropped; server counted 199.88/s and 0 non-2xx; every
     server series returned a value. The pipeline works end to end.
+- Harness review, first attempt (workflow `wf_fce2c71e-db0`): all 3 reviewers failed with `You've hit your 5-hour
+  limit · resets 1:30am (Asia/Calcutta)`, so there were no findings, which is not the same as a clean review. It was re-run on 2026-11-26.
+- 2026-11-26: `pmset -g custom` shows `lowpowermode 0` on battery but still `1` on AC. Runs are taken on battery
+  (the source in use); plugging in would switch to the throttled AC profile.
+- Step 5 (done early, independent of measurements): JaCoCo 0.8.13 (**new build plugin**; unit + integration tests
+  in one data file) and `.github/workflows/ci.yml`. Measured with `mvn -B verify` (2026-11-26, Apple M4): 167 unit + 89
+  integration, line coverage 1,294 / 1,368 = 94.59%, branch 456 / 568 = 80.28%. Floor set to 0.93 lines / 0.78
+  branches. Floor check: `mvn -B verify -pl discount-service -Dcoverage.line.minimum=0.99` fails with `Rule violated
+  for bundle discount-service: lines covered ratio is 0.94, but expected minimum is 0.99`. The CI workflow passes
+  `actionlint` 1.7.7 (0 errors; my first call used a wrong flag, `-color=never`, `invalid boolean value`) and run.sh
+  passes `shellcheck` 0.10.0. The workflow has never run on GitHub (the repo has no remote): [UNVERIFIED].
 
 ---
 
