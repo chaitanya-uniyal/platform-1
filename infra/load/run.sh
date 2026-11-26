@@ -38,7 +38,7 @@ battery=$(pmset -g batt | grep -Eo '[0-9]+%' | head -1)
 [[ "$lpm" == 0 || "${FORCE:-0}" == 1 ]] \
   || refuse "macOS Low Power Mode is on (drawing from $power): the CPU is throttled. FORCE=1 to run anyway."
 mine=$("${dc[@]}" ps -q | sort)
-others=$(comm -13 <(echo "$mine") <(docker ps -q | sort) | tr '\n' ' ')
+others=$(comm -13 <(echo "$mine") <(docker ps -q --no-trunc | sort) | tr '\n' ' ')
 if [[ -n "${others// /}" && "${ALLOW_FOREIGN:-0}" != 1 ]]; then
   # shellcheck disable=SC2086  # $others is a list of IDs and must split into separate arguments
   refuse "containers outside this stack are running; they are not pinned and share the app's cores: $(docker inspect -f '{{.Name}}' $others | tr '\n' ' ')"
