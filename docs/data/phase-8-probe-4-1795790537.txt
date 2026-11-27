@@ -1,0 +1,8 @@
+# TRANSCRIBED: the raw probe file of this session was overwritten by a later probe.sh start (fixed after the Phase 8 review).
+# GAP lines copied verbatim from the session's printed 'grep GAP' output; SPAN is conservative: first run's pre-warm start to last run's window end.
+# session tthreads
+SPAN 1795790537000 1795792362996
+GAP 1795791892691 21
+GAP 1795791926581 21
+GAP 1795791934824 135
+GAP 1795792174014 21

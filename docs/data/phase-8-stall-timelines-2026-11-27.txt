@@ -1,3 +1,6 @@
+# Phase 8 stall timelines, regenerated after the review with stall_timeline.py at commit 445ab22 (probe data only from files whose SPAN covers the run;
+# the diag/tthreads/acpow probe sessions are TRANSCRIBED from the session's printed output, see phase-8-probe-*.txt).
+
 ### acpow-A-r2
 20:52:18.287 p  safepoint ICBufferFull total 20.9 ms (reaching 0.5 ms)
 20:52:19.358 p  safepoint ICBufferFull total 34.2 ms (reaching 0.1 ms)
@@ -16,11 +19,15 @@
 20:53:26.000 p  scrape         2 requests > 50 ms   tomcat threads 134
 20:54:17.952 W  safepoint G1CollectForAllocation total 23.2 ms (reaching 0.1 ms)
 20:54:21.000 W  scrape       187 requests > 50 ms   tomcat threads 200
+20:54:23.206 W  probe     core 4 late 25 ms
+20:54:23.820 W  probe     core 0 late 31 ms
 20:54:24.477 W  safepoint G1CollectForAllocation total 23.9 ms (reaching 0.4 ms)
 20:54:25.145 W  safepoint G1CollectForAllocation total 21.8 ms (reaching 0.1 ms)
 20:54:26.000 W  scrape       303 requests > 50 ms   tomcat threads 200
+20:54:28.954 W  probe     core 4 late 27 ms
 20:54:31.000 W  scrape       717 requests > 50 ms   tomcat threads 200
 20:54:36.000 W  scrape       520 requests > 50 ms   tomcat threads 200
+20:54:39.278 W  probe     core 0 late 22 ms
 20:54:41.000 W  scrape       180 requests > 50 ms   tomcat threads 200
 20:54:41.764 W  safepoint G1CollectForAllocation total 24.5 ms (reaching 0.2 ms)
 20:54:42.611 W  safepoint G1CollectForAllocation total 22.8 ms (reaching 0.2 ms)
@@ -28,6 +35,7 @@
 20:54:50.615 W  safepoint G1CollectForAllocation total 21.0 ms (reaching 0.1 ms)
 20:54:51.000 W  scrape       641 requests > 50 ms   tomcat threads 200
 20:54:56.000 W  scrape        23 requests > 50 ms   tomcat threads 200
+20:55:00.994 W  probe     core 4 late 22 ms
 20:55:01.000 W  scrape       142 requests > 50 ms   tomcat threads 200
 20:55:06.000 W  scrape       427 requests > 50 ms   tomcat threads 200
 20:55:11.000 W  scrape         7 requests > 50 ms   tomcat threads 200
@@ -41,36 +49,9 @@
 20:56:01.000 W  scrape         5 requests > 50 ms   tomcat threads 200
 
 from 20:52:16 (pre-warm) to 20:56:01, window from 20:54:01: 29 scrapes with requests over 50 ms (19 in the window, 5207 requests); max tomcat threads 200
-probe core 0: 0 gaps over 20 ms (max 0 ms); 0 of 29 slow scrapes had one in the same 5 s
-probe core 4: 0 gaps over 20 ms (max 0 ms); 0 of 29 slow scrapes had one in the same 5 s
+probe core 0: 2 gaps over 20 ms (max 31 ms); 2 of 29 slow scrapes had one in the same 5 s
+probe core 4: 3 gaps over 20 ms (max 27 ms); 4 of 29 slow scrapes had one in the same 5 s
 safepoints >= 20 ms: 11
-
-  scrape   slow threads app CPU%  work us c0  work us c4
-20:54:06      0     134     67.8           -           -
-20:54:11      0     134     67.8           -           -
-20:54:16      0     134     80.6           -           -
-20:54:21    187     200     97.6           -           -
-20:54:26    303     200     98.6           -           -
-20:54:31    717     200     98.6           -           -
-20:54:36    520     200     78.7           -           -
-20:54:41    180     200     95.3           -           -
-20:54:46    900     200     88.8           -           -
-20:54:51    641     200     92.0           -           -
-20:54:56     23     200     89.6           -           -
-20:55:01    142     200     78.4           -           -
-20:55:06    427     200     86.4           -           -
-20:55:11      7     200     79.2           -           -
-20:55:16      0     200     79.4           -           -
-20:55:21    257     200     78.6           -           -
-20:55:26     38     200     78.2           -           -
-20:55:31      1     200     83.9           -           -
-20:55:36    410     200     95.1           -           -
-20:55:41    255     200     77.1           -           -
-20:55:46      4     200     77.5           -           -
-20:55:51      0     200     78.6           -           -
-20:55:56    190     200     89.1           -           -
-20:56:01      5     200      1.7           -           -
-20:56:06      0     200      5.3           -           -
 
 ### spd-r3
 22:11:24.000 p  scrape       186 requests > 50 ms   tomcat threads 34
@@ -120,8 +101,12 @@ safepoints >= 20 ms: 0
 
 ### tthreads-A-r4
 20:35:22.000 p  scrape       118 requests > 50 ms   tomcat threads 34
+20:35:26.581 p  probe     core 4 late 21 ms
+20:35:26.599 p  probe     core 0 late 38 ms
 20:35:27.000 p  scrape         7 requests > 50 ms   tomcat threads 34
 20:35:32.000 p  scrape        37 requests > 50 ms   tomcat threads 34
+20:35:34.824 p  probe     core 4 late 135 ms
+20:35:34.831 p  probe     core 0 late 126 ms
 20:35:35.168 p  safepoint Cleanup total 24.3 ms (reaching 0.1 ms)
 20:35:35.322 p  safepoint G1CollectForAllocation total 23.7 ms (reaching 0.1 ms)
 20:35:37.000 p  scrape        88 requests > 50 ms   tomcat threads 34
@@ -131,56 +116,30 @@ safepoints >= 20 ms: 0
 20:38:30.600 W  safepoint G1PauseRemark total 94.3 ms (reaching 0.0 ms)
 
 from 20:35:07 (pre-warm) to 20:38:50, window from 20:36:50: 7 scrapes with requests over 50 ms (0 in the window, 0 requests); max tomcat threads 92
-probe core 0: 0 gaps over 20 ms (max 0 ms); 0 of 7 slow scrapes had one in the same 5 s
-probe core 4: 0 gaps over 20 ms (max 0 ms); 0 of 7 slow scrapes had one in the same 5 s
+probe core 0: 2 gaps over 20 ms (max 126 ms); 3 of 7 slow scrapes had one in the same 5 s
+probe core 4: 2 gaps over 20 ms (max 135 ms); 3 of 7 slow scrapes had one in the same 5 s
 safepoints >= 20 ms: 3
 
-  scrape   slow threads app CPU%  work us c0  work us c4
-20:36:52      0      53     44.3           -           -
-20:36:57      0      53     45.9           -           -
-20:37:02      0      53     52.8           -           -
-20:37:07      0      53     45.1           -           -
-20:37:12      0      53     47.9           -           -
-20:37:17      0      53     45.0           -           -
-20:37:22      0      53     45.0           -           -
-20:37:27      0      53     44.9           -           -
-20:37:32      0      53     45.6           -           -
-20:37:37      0      53     43.6           -           -
-20:37:42      0      53     42.8           -           -
-20:37:47      0      53     45.2           -           -
-20:37:52      0      53     47.0           -           -
-20:37:57      0      53     44.7           -           -
-20:38:02      0      53     44.6           -           -
-20:38:07      0      53     44.7           -           -
-20:38:12      0      53     44.9           -           -
-20:38:17      0      53     43.5           -           -
-20:38:22      0      53     42.7           -           -
-20:38:27      0      53     45.1           -           -
-20:38:32      0      53     48.6           -           -
-20:38:37      0      92     45.4           -           -
-20:38:42      0      92     44.3           -           -
-20:38:47      0      92     45.0           -           -
-20:38:52      0      92      7.4           -           -
+### frz: FREEZE_MS=1000 at 3,000/s; A baseline 200 threads, B baseline 32, C fix 1+2 200, D fix 1+2 32 (freeze_recovery.py at commit 09d5fda)
+client requests over 50 ms (k6 native histograms, estimates); recovery = unpause to the first of 3 pushes with at most 10 slow requests each
+run                freeze ms slow before freeze..+15s    rest       recovery CPU before CPU after threads dropped   p99 ms   max ms
+frz-A-r1          1118-1176           35          869     545            9 s       0.63      0.70     200    2935    30.81   1435.2
+frz-A-r2          1133-1198           16          337     190           24 s       0.64      0.74     200    3012    13.55   1234.0
+frz-A-r3          1091-1154           28          610    9396  not recovered       0.70      0.75     200    3480    93.69   1482.1
+frz-A-r median                        28          610     545           24 s       0.64      0.74     200    3012    30.81   1435.2
 
-### frz (FREEZE_MS=1000, 3,000/s; A baseline 200 threads, B baseline 32, C fix 200, D fix 32). Server-side counts are biased toward 32 threads; see the handbook.
-run                freeze ms slow before slow after       recovery CPU before CPU after threads dropped   p99 ms   max ms
-frz-A-r1          1118-1176            7        290  not recovered       0.63      0.70     200    2935    30.81   1435.2
-frz-A-r2          1133-1198           14        101        <= 64 s       0.64      0.74     200    3012    13.55   1234.0
-frz-A-r3          1091-1154            3       1562  not recovered       0.70      0.75     200    3480    93.69   1482.1
-frz-A-r median                         7        290  not recovered       0.64      0.74     200    3012    30.81   1435.2
+frz-B-r1          1093-1151           46          457      36           19 s       0.69      0.72      32    2839    20.55   1268.5
+frz-B-r2          1120-1185            4          353      33            9 s       0.74      0.73      32    2926    12.74   1187.6
+frz-B-r3          1110-1184         1355         2396    2148           40 s       0.85      0.70      32    3309    71.89   1367.7
+frz-B-r median                        46          457      36           19 s       0.74      0.72      32    2926    20.55   1268.5
 
-frz-B-r1          1093-1151            2         19  not recovered       0.69      0.72      32    2839    20.55   1268.5
-frz-B-r2          1120-1185            2          4  not recovered       0.74      0.73      32    2926    12.74   1187.6
-frz-B-r3          1110-1184           31        160  not recovered       0.85      0.70      32    3309    71.89   1367.7
-frz-B-r median                         2         19  not recovered       0.74      0.72      32    2926    20.55   1268.5
+frz-C-r1          1123-1184            0          303     260            9 s       0.50      0.53     200    2933     8.27   1181.7
+frz-C-r2          1125-1184            2          328    1063           10 s       0.45      0.61     200    2932    28.59   1194.0
+frz-C-r3          1102-1163           -0          824     779           25 s       0.52      0.49     200    2863    22.13   1271.9
+frz-C-r median                         0          328     779           10 s       0.50      0.53     200    2932    22.13   1194.0
 
-frz-C-r1          1123-1184            0         32        <= 39 s       0.50      0.53     200    2933     8.27   1181.7
-frz-C-r2          1125-1184            0        450  not recovered       0.45      0.61     200    2932    28.59   1194.0
-frz-C-r3          1102-1163            2        419        <= 19 s       0.52      0.49     200    2863    22.13   1271.9
-frz-C-r median                         0        419        <= 39 s       0.50      0.53     200    2932    22.13   1194.0
-
-frz-D-r1          1114-1172            0          2        <= 24 s       0.50      0.52      32    2863     5.63   1142.3
-frz-D-r2          1118-1180            0        116  not recovered       0.49      0.57      32    6072    46.14   1293.4
-frz-D-r3          1119-1179            2          1         <= 5 s       0.48      0.45      32    2924    16.73   1302.1
-frz-D-r median                         0          2        <= 24 s       0.49      0.52      32    2924    16.73   1293.4
+frz-D-r1          1114-1172            3          304      84           25 s       0.50      0.52      32    2863     5.63   1142.3
+frz-D-r2          1118-1180            6          316    3022           34 s       0.49      0.57      32    6072    46.14   1293.4
+frz-D-r3          1119-1179           93          382     132           35 s       0.48      0.45      32    2924    16.73   1302.1
+frz-D-r median                         6          316     132           34 s       0.49      0.52      32    2924    16.73   1293.4
 

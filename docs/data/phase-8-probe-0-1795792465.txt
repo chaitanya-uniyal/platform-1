@@ -1,0 +1,11 @@
+# TRANSCRIBED: the raw probe file of this session was overwritten by a later probe.sh start (fixed after the Phase 8 review).
+# GAP lines copied verbatim from the session's printed 'grep GAP' output; SPAN is conservative: first run's pre-warm start to last run's window end.
+# session acpow
+SPAN 1795792465000 1795793883999
+GAP 1795792475502 21
+GAP 1795793063820 31
+GAP 1795793079278 22
+GAP 1795793236150 28
+GAP 1795793294348 27
+GAP 1795793474756 47
+GAP 1795793539324 33
