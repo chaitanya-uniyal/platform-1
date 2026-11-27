@@ -7,6 +7,8 @@ Usage: stall_timeline.py <results-dir> <run> [<threshold ms>]
   reads <run>-server.json (window), <run>-prewarm.json (start), probe-<core>.txt (probe.sh), <run>-jvm.log
   (-Xlog:safepoint,gc with the time decoration) when present, and queries Prometheus on localhost:9090.
 
+When the probes printed WORK lines, a per-scrape table follows: slow requests, Tomcat threads, the app's CPU % and
+the probe's thread CPU time for its fixed work on each core (a higher number = a slower core).
 Slow requests per scrape come from the histogram buckets (count above the smallest bucket bound >= the threshold,
 default 100 ms), as the difference between consecutive scrapes. Not from http_server_requests_seconds_max: Micrometer's
 max decays over about 2 minutes, so one slow request shows up in every scrape for that long.
@@ -54,6 +56,48 @@ def probe_gaps(results):
         gaps[core] = [(int(f[1]) / 1000.0, int(f[2])) for f in (line.split() for line in open(path))
                       if f and f[0] == "GAP"]
     return gaps
+
+
+def probe_work(results):
+    """WORK lines: core -> [(epoch s, thread CPU us for the fixed work)]."""
+    work = {}
+    for path in sorted(glob.glob(os.path.join(results, "probe-*.txt"))):
+        core = os.path.basename(path)[len("probe-"):-len(".txt")]
+        work[core] = [(int(f[1]) / 1000.0, int(f[2])) for f in (line.split() for line in open(path))
+                      if f and f[0] == "WORK"]
+    return work
+
+
+def app_cpu_samples(results, run):
+    path = os.path.join(results, run + "-docker-stats.txt")
+    out = []
+    if os.path.exists(path):
+        for line in open(path):
+            f = line.split()
+            if len(f) > 2 and f[1] == "infra-app-1" and f[2].endswith("%"):
+                out.append((int(f[0]), float(f[2][:-1])))
+    return out
+
+
+def speed_table(results, run, start, end, slow, threads):
+    """Per scrape in the window: slow requests, Tomcat threads, the app's CPU % (nearest docker stats sample) and
+    the median CPU time of the probe's fixed work on each core in that 5 s (higher = slower core)."""
+    work = probe_work(results)
+    if not any(work.values()):
+        return
+    cpu = app_cpu_samples(results, run)
+    cores = sorted(work)
+    print(f"\n{'scrape':>8} {'slow':>6} {'threads':>7} {'app CPU%':>8} " + " ".join(f"{'work us c' + c:>11}" for c in cores))
+    for t in sorted(threads):
+        if not start <= t <= end + STEP:
+            continue
+        near = min(cpu, key=lambda s: abs(s[0] - t), default=None)
+        cols = []
+        for c in cores:
+            xs = sorted(us for at, us in work[c] if t - STEP < at <= t)
+            cols.append(f"{xs[len(xs) // 2]:11d}" if xs else f"{'-':>11}")
+        print(f"{datetime.fromtimestamp(t):%H:%M:%S} {slow.get(t, 0):6.0f} {threads[t]:7.0f} "
+              f"{near[1] if near and abs(near[0] - t) <= 5 else float('nan'):8.1f} " + " ".join(cols))
 
 
 def safepoints(path, threshold_ms=20.0):
@@ -114,6 +158,7 @@ def main():
         print(f"probe core {core}: {len(span)} gaps over 20 ms (max {max(span, default=0)} ms); "
               f"{near} of {len(slow)} slow scrapes had one in the same 5 s")
     print(f"safepoints >= 20 ms: {sum(1 for t, *_ in sps if start <= t <= end)}")
+    speed_table(results, run, w_start, end, slow, threads)
 
 
 if __name__ == "__main__":

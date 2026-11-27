@@ -1514,6 +1514,50 @@ Notes so far:
     Smoke run (`FREEZE_MS=1000 FREEZE_AT=25 RATE=1000 ...`): the pause lasted 1,113-1,170 ms (unpause itself
     takes about 0.1 s), the app was running afterwards, and the server histogram counted 4 slow requests while the
     client's max was 1,173 ms (requests that arrive during a freeze are queued before Tomcat's timer starts).
+- Failure experiment, an injected 1 s freeze (`OPTS_B=-Dserver.tomcat.threads.max=32
+  OPTS_D=-Dserver.tomcat.threads.max=32 FREEZE_MS=1000 FREEZE_AT=90 MODE=steady RATE=3000 WARMUP=60s DURATION=120s
+  infra/load/ab.sh frz 3 <baseline> <baseline> <fix 1+2> <fix 1+2>`; A = baseline 200 threads, B = baseline 32,
+  C = fix 200, D = fix 32; 2026-11-27 21:12-22:00 IST; reps 1-2 on AC, rep 3 on battery for every arm). Pauses
+  lasted 1,091-1,198 ms.
+  - **Wrong first reading (mine):** `freeze_recovery.py` defined recovery as "the last scrape with a slow request",
+    so one stray slow request near the end read as "not recovered" (B-r2 had 4 slow requests in total). And the
+    server's slow count is biased toward 32 threads: with fewer threads the backlog waits in the socket and the
+    accept queue, outside Tomcat's timer. Only the client side is a fair comparison here.
+  - Client side (k6 native histograms in Prometheus, cumulative counts differenced between pushes; estimates),
+    requests over 50 ms. Freeze to +15 s: A 337 / 610 / 869, B 353 / 457 / 2,396, C 303 / 328 / 824, D 304 / 316 /
+    382. Rest of the window: A 190 / 545 / 9,396, B 33 / 36 / 2,148, C 260 / 779 / 1,063, D 84 / 132 / 3,022.
+  - Reading: **every arm got through the 1 s freeze within about 15 s** (about 300 slow requests is the number of
+    k6 connections stuck in the pause), and none stayed degraded because of it. The larger numbers come from
+    spontaneous stalls later in the window (A-r3: 371-518 slow per scrape at +25-35 s with the CPU at 100%), which
+    the injected freeze did not cause. With 32 threads the medians are lower, but every range overlaps: **within
+    noise, and fix 3 is not kept.** It would also break the Phase 7 bulkhead's assumption (50 permits well below the
+    thread count).
+  - So the natural trigger is not "a 1 s pause". The probe cannot see a core that runs but runs slower (the vCPU on an
+    efficiency core), and that would also raise CPU per request at the same load. StallProbe now also measures the
+    thread CPU time of a fixed amount of work once a second. Idle test (25 s, cores 0 and 4, nothing running):
+    3,130-7,665 µs for the same work, so **the VM's core speed changes by up to 2.4× from second to second**.
+- Core speed under load (`infra/load/probe.sh start 1500 0 4`, then 4 × `ALLOW_FOREIGN=1 BUILD=0
+  APP_IMAGE=<baseline 01bfebb> MODE=steady RATE=3000 WARMUP=60s DURATION=120s infra/load/run.sh spd-r<i>`, 2026-11-27
+  22:02-22:20 IST, battery 72-65%, Low Power Mode off). r1, r2, r4 VALID (p99 5.43-6.08 ms); r3 stalled (341
+  dropped, max 367 ms; 169 + 70 slow requests in the scrapes at 22:14:14 and 22:14:19).
+  - Under load the core speed was steady: the fixed work took 3,223-3,351 µs on core 0 in every 5 s of r3's window,
+    3,339-3,351 µs during the stall (3,660 µs in the scrape after). **A slower core is ruled out for this stall.**
+  - What did change: the app's CPU jumped from about 63% to 87.5% for one docker stats sample (22:14:09), at the
+    same 3,000/s, just before the slow requests. In Prometheus (10 s windows): GC pause time 68 and 82 ms (others
+    46-58 ms), JIT compilation 378 ms in the 10 s ending 22:14:15; but similar JIT bursts (334, 516 ms) at other
+    times caused no stall. No WARN logs; Redis command max normal. The baseline allocates about 800-900 MB/s, so it
+    runs about 1.7 young GC pauses per second (max 21 ms).
+  - **Conclusion, tail stalls.** Trigger [UNVERIFIED], but narrowed by measurement. Ruled out: the host not running
+    the core (the probe was on time during freezes), a slower core (stable work time during a stall), the Redis server
+    (SLOWLOG clean), single long GC pauses (max 21-24 ms), battery power (a freeze on AC). Seen at stalls:
+    short bursts of extra CPU inside the JVM at constant load, with JIT and GC work as candidates; on one core they compete
+    with the request threads. What decides the outcome is **headroom**. At 3,000/s on 2026-11-27: the fix 1+2 build
+    in 12 runs (diag-stall-1, tthreads ×8, acpow-B ×3) had 0 seconds-long freezes (3 runs dropped 12-87 iterations,
+    max ≤ 137 ms); the baseline in 7 runs (acpow-A ×3, spd ×4) had 1 freeze (max 2,000 ms, 5,966 dropped) and 1
+    short stall (367 ms, 341 dropped). Fix 1+2 did not remove the trigger; they made the service absorb it.
+    No fix 3 is kept. The production answer is headroom (scale out before ~50-60% CPU), more than one core per
+    instance (GC and JIT threads would not compete with requests), and load shedding (a concurrency limit that
+    rejects fast instead of letting a queue grow); none is built here (see "differs from production").
 
 ---
 
