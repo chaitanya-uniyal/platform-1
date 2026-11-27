@@ -1495,6 +1495,25 @@ Notes so far:
     diag-jfr-1 and the 9 runs today) 1 of 10 dropped (65), max 17-137 ms. But the battery runs were also the older
     builds (0.16-0.21 ms CPU per request, about 50-65% of the core at 3,000/s, against 0.14 ms, about 42%). Power
     and headroom are confounded; the next A/B separates them.
+- Power vs headroom (`ALLOW_FOREIGN=1 APP_JAVA_OPTS=<-Xlog> MODE=steady RATE=3000 WARMUP=60s DURATION=120s
+  infra/load/ab.sh acpow 3 <baseline 01bfebb> <fix 1+2 9d0a6f2>`, probes on, 2026-11-27 20:45-21:09 IST, **all on AC**):
+  - Baseline r2 froze on AC: client p99 290.99 ms, p99.9 1,401 ms, max 2,000 ms, 5,966 dropped, server 2,948/s.
+    So battery power is not needed for a freeze. Baseline r1 / r3: VALID, p99 6.47 / 7.46 ms. Fix 1+2: 12, 87 and 0
+    dropped, max 125 / 135 / 59 ms, never a freeze.
+  - During that freeze the probe on core 0 was never more than 31 ms late (core 4: 27 ms). The probe shares core 0
+    with the app, so **the core was running**: the freeze is inside the app's container, not the host.
+  - **The mechanism (measured):** the app's CPU share (docker stats, 5 s samples) was 67-68% for the first 15 s,
+    then 80-98% for the rest of the window, **at the same 3,000/s**. CPU per request rose from 0.23 (r1, r3) to 0.27
+    ms. Before it: 3 G1 young pauses of 21.8-23.9 ms within 8 s (20:54:17-25), and probes on both cores 25-31 ms
+    late. A small trigger built a backlog; Tomcat went to 200 threads; in that state each request costs more CPU,
+    so the headroom that was left (about 30%) could not drain the queue, and the open-model load kept arriving.
+    This is a **metastable failure**: the overload keeps itself going after the trigger is gone. The fix build had
+    a transient to 64-73% in r2 and fell back to 48-54% (about 50% headroom), and recovered.
+  - The thread-cap question is better asked of the build that freezes, and with the same trigger every time:
+    `run.sh` gets `FREEZE_MS` (docker pause of the app during the window) and `freeze_recovery.py` (commit 124e49b).
+    Smoke run (`FREEZE_MS=1000 FREEZE_AT=25 RATE=1000 ...`): the pause lasted 1,113-1,170 ms (unpause itself
+    takes about 0.1 s), the app was running afterwards, and the server histogram counted 4 slow requests while the
+    client's max was 1,173 ms (requests that arrive during a freeze are queued before Tomcat's timer starts).
 
 ---
 
