@@ -102,6 +102,8 @@ def main():
         mark = "W" if t >= w_start else "p"   # W = in the measured window, p = pre-warm or warm-up
         print(f"{datetime.fromtimestamp(t).strftime('%H:%M:%S.%f')[:-3]} {mark}  {text}")
     in_window = {t: n for t, n in slow.items() if w_start < t <= end + STEP}
+    # from the pre-warm on only: the samples just before it can still be the previous run's container
+    threads = {t: v for t, v in threads.items() if start <= t <= end + STEP}
     print(f"\nfrom {datetime.fromtimestamp(start):%H:%M:%S} (pre-warm) to {datetime.fromtimestamp(end):%H:%M:%S}, "
           f"window from {datetime.fromtimestamp(w_start):%H:%M:%S}: {len(slow)} scrapes with requests over "
           f"{le * 1000:.0f} ms ({len(in_window)} in the window, {sum(in_window.values()):.0f} requests); "

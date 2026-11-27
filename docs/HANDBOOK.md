@@ -1452,6 +1452,49 @@ Notes so far:
     is noisy: two runs of the same build differ by a factor of 2 (baseline: 4,000 vs < 2,000/s). The spread comes from
     tail stalls (seconds-long freezes with Tomcat at 200 threads), whose trigger is still [UNVERIFIED]. Those stalls are
     now the main open problem on this path.
+- 2026-11-27, stall diagnosis tooling (commit 35f01cd). To tell "the core was not running" from "the stall is inside
+  the app": `StallProbe` (a 1 ms sleep loop in its own container pinned to one core, logging every wake-up over 20 ms
+  late), one on the app's core 0 and one on core 4, plus the JVM's own safepoint and GC log
+  (`-Xlog:safepoint=info,gc=info:file=/tmp/jvm.log:time,uptime`), lined up by `stall_timeline.py`.
+  - Error: `(eval):1: command not found: shellcheck`. It is not installed on the host; the earlier check used the
+    `koalaman/shellcheck:v0.10.0` image (`docker run --rm -v "$PWD:/mnt:ro" koalaman/shellcheck:v0.10.0 <files>`).
+  - Idle probe (15 s, nothing running): the largest lateness was 12 ms on both cores, no gap over 20 ms.
+  - Error: the first probe.sh collected the logs in a background subshell; my wait loop then looked for containers
+    that subshell had already removed (`error: no such object: stall-probe-0`, repeated). probe.sh now has explicit
+    `start` and `collect` steps.
+  - **Wrong assumption:** that `http_server_requests_seconds_max` is the slowest request per scrape. Micrometer's max
+    decays over about 2 minutes, so one 581 ms request from the warm-up appeared in 19 consecutive scrapes of the
+    measured window. The timeline now counts slow requests per scrape from the histogram buckets.
+  - Diagnostic run `diag-stall-1` (`ALLOW_FOREIGN=1 BUILD=0 APP_IMAGE=platform1/discount-service:9d0a6f2e1e25
+    APP_JAVA_OPTS=<the -Xlog above> MODE=steady RATE=3000 WARMUP=60s DURATION=120s infra/load/run.sh diag-stall-1`,
+    2026-11-27 20:01-20:05 IST, AC, Low Power Mode off): VALID and no stall. Client p50 0.18 / p99 5.33 / max 60.10
+    ms, 0 dropped, app 0.14 ms CPU per request, 0 requests over 50 ms in the window. Safepoints over 20 ms only in the
+    first 18 s after the JVM started (G1 and inline-cache `ICBufferFull`, 21-28 ms). One probe gap on both cores at
+    once (20:01:37, 30 and 27 ms) during the pre-warm. When k6 stepped from the pre-warm to 3,000/s (20:02:10), 56
+    requests took over 50 ms and Tomcat grew from 34 to 145 threads: the pool balloons on a rate step even without a
+    freeze, and the threads stay.
+- Candidate fix 3, Tomcat threads capped at 32 (one image, two settings: `ALLOW_FOREIGN=1 APP_JAVA_OPTS=<-Xlog>
+  OPTS_B="-Dserver.tomcat.threads.max=32 <-Xlog>" MODE=steady RATE=3000 WARMUP=60s DURATION=120s infra/load/ab.sh
+  tthreads 4 <9d0a6f2> <9d0a6f2>`, probes on cores 0 and 4 for all 8 runs, 2026-11-27 20:12-20:43 IST, AC, Low
+  Power Mode off). Checked in run B-r1: the JVM flags include the property and `tomcat_threads_config_max_threads` = 32.
+  - Result: **no effect, not kept.** 7 of 8 runs VALID. Every client percentile within noise (p99 3.45 [3.38-4.24]
+    vs 3.57 [3.51-4.11] ms; p99.9 9.65 vs 9.88 ms; CPU per request 0.143 vs 0.140 ms). Only the thread count changed (max 53-123
+    vs 32). The argument for it (fewer runnable threads during a freeze) could not be tested: **no seconds-long
+    stall happened in any of the 9 runs today** (yesterday: in most runs at 3,000/s).
+  - The one blip (A-r4, INVALID: 65 dropped, client max 137 ms) lines up with a **G1 Remark pause of 87.2 ms**
+    (safepoint total 94.3 ms) inside the window, at 213 s uptime, in a cycle started by `CodeCache GC Threshold`: as
+    the JIT fills the code cache, G1 runs a cycle that unloads compiled code, and with `ActiveProcessorCount=1`
+    the JVM has one GC thread. Every run had one large Remark (9-87 ms; the others 2-8 ms). The server histogram
+    shows 0 requests over 50 ms then: requests that arrive during a pause wait in the socket, before Tomcat's
+    timer starts, so only the client sees it.
+  - The probes saw one **VM-wide freeze**: cores 0 and 4 were both late by 126 and 135 ms within 7 ms of each
+    other (20:35:34, during A-r4's pre-warm). Both cores at once is the host not running the VM, not the app.
+    Over 45 minutes: core 0 had 2 gaps over 20 ms (38, 126 ms), core 4 had 4 (21, 21, 135, 21 ms).
+  - All steady runs so far, by power source (rate 3,000/s; from each result's metadata): on **battery** (2026-11-26,
+    fix 1 A/B) 5 of 6 runs dropped iterations (37-1,741) with client max 189-1,312 ms; on **AC** (2026-11-26
+    diag-jfr-1 and the 9 runs today) 1 of 10 dropped (65), max 17-137 ms. But the battery runs were also the older
+    builds (0.16-0.21 ms CPU per request, about 50-65% of the core at 3,000/s, against 0.14 ms, about 42%). Power
+    and headroom are confounded; the next A/B separates them.
 
 ---
 
