@@ -9,8 +9,9 @@ that could not be checked is marked [UNVERIFIED], and anything not measured is m
 ## Start here
 
 **What this is.** A marketplace discount service, built in the order a real one evolves. It answers "what discount
-does this user get on these 40 products?" on every page view (the plan's latency budget is tens of milliseconds; not
-measured yet, [TBD] in Phase 8). It spends campaign budgets without overspending: guaranteed by the default SQL ledger,
+does this user get on these 40 products?" on every page view (the plan's latency budget is tens of milliseconds;
+measured in Phase 8 on one pinned laptop core: p99 3.2 ms at 2,000/s, at least 5,800/s served, with rare seconds-long
+stalls still unexplained). It spends campaign budgets without overspending: guaranteed by the default SQL ledger,
 while the optional Redis ledger has one known window (see Open issues). It is a learning project: one laptop, synthetic data, failures introduced on purpose and then fixed.
 
 **Architecture (Initiative 1 as built)**
@@ -32,6 +33,9 @@ Kafka orders.placed ──► idempotent consumer ──► PostgreSQL entitleme
 Prometheus metrics at /actuator/prometheus; health at /actuator/health/{liveness,readiness}
 Rollout: UPDATE feature_flags (rollout_pct, shadow) → every instance within about 5 s; rollout_pct = 0 is the kill switch
 analysis/ab_analysis.py: exposures + orders (CSV) ──► SRM check ──► two-proportion z-test
+Load (Phase 8, Compose profile `load`): k6 (open model, Zipf users, 40 items; cores 5-9) ──► app (image per commit,
+  1 core) ──► Prometheus (5 s) ──► Grafana; run.sh: VALID/INVALID per run; ab.sh: interleaved A/B; StallProbe per core
+CI: .github/workflows/ci.yml (build, all tests, JaCoCo floor 93% lines / 78% branches, Python tests, image), never run on GitHub
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -90,7 +94,23 @@ Experiments (not part of `mvn verify`; they measure, they do not assert), each r
 `RolloutRehearsalExperiment` (about 3.5 min; run it under `caffeinate -i` so the laptop cannot sleep).
 Analysis tests: `python3 -m unittest discover -s discount-service/analysis -v`.
 
-**Status** (last verified 2026-11-25 23:02 IST, `mvn -B verify`, Apple M4, 10 cores, 16 GB)
+Run a load test (Phase 8; checked 2026-11-27 23:04 IST with the `smoke-review-1` run below, scaled down). macOS Low
+Power Mode must be off (`pmset -g | grep lowpower` shows 0), infra/ must be committed, and no Maven build may run
+meanwhile. A full run takes about 4 minutes; start long ones in the background.
+```bash
+docker compose -f infra/docker-compose.yml --profile load up -d --wait postgres redis kafka prometheus grafana
+MODE=steady RATE=200 WARMUP=10s DURATION=20s PREWARM_REQS=5000 infra/load/run.sh first-1   # builds HEAD; migrates a fresh volume [UNVERIFIED]
+docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -v n=1000000 -f - < infra/load/seed.sql
+MODE=steady RATE=2000 WARMUP=60s DURATION=120s infra/load/run.sh base-1                  # one measured run: RESULT lines, VALID/INVALID
+infra/load/ab.sh cmp 3 platform1/discount-service:<sha-A> platform1/discount-service:<sha-B>   # interleaved A/B, then the comparison
+infra/load/probe.sh start 1800 0 4   # optional stall probes (then ALLOW_FOREIGN=1 for run.sh), later: infra/load/probe.sh collect
+```
+Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
+first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 MODE=steady RATE=1000 WARMUP=10s
+DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
+`harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
+
+**Status** (last verified 2026-11-27 23:07 IST, `mvn -B clean verify`, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -100,11 +120,11 @@ Analysis tests: `python3 -m unittest discover -s discount-service/analysis -v`.
 | I1 P5 Budgets and redemption | done | 71 / 60 |
 | I1 P6 Experimentation | done | 129 / 75 (+ 18 Python) |
 | I1 P7 Rollout machinery | done | 166 / 88 (+ 18 Python) |
-| I1 P8 Load testing | not started | – |
+| I1 P8 Load testing and tuning | done | 173 / 89 (+ 18 Python); coverage 94.46% lines, 81.55% branches |
 | Initiatives 2, 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
-**The 12 things to understand**
+**The 13 things to understand**
 1. Reads vastly outnumber writes, so the answer is **precomputed** (the entitlement) and cached. The order service is never called on the read path.
 2. "First order" has an explicit definition: refunds count, cancellations don't, guest orders count only once linked.
 3. Order events carry a **snapshot plus a version**, not "something changed". Applying only newer versions makes duplicates and reordering harmless.
@@ -121,6 +141,9 @@ The P1-P4 counts come from re-running `mvn -B verify` at each phase's final comm
     switch** that takes about 5 s, not a hard bound. A slow dependency needs timeouts **and a bulkhead**: a timeout alone
     let it stall users who never call it.
 12. Every number in this file was measured on a laptop through Docker Desktop. It shows the mechanism, not production capacity.
+13. **Measure before believing.** The load-test bottleneck was request validation (42% of the CPU), not any of the
+    usual suspects. A result counts only from a VALID run, compared over interleaved runs against the noise. The
+    service, not the generator, must saturate first.
 
 ---
 
@@ -438,7 +461,7 @@ Local check 2026-11-24: one event sent with `kafka-console-producer.sh` changed 
 ### Where it differs from production
 A single broker with replication factor 1, no schema registry (JSON instead of Avro/Protobuf), no real user-service
 stream (tests register users), synthetic events. Failure modes not handled yet: a long database outage sends every
-event to the DLT once the attempts run out (4 by default); a failed eviction after commit leaves Redis stale until the TTL expires (counted as `entitlement.cache{result=error}`).
+event to the DLT once the attempts run out (4 by default); a failed eviction after commit leaves Redis stale until the TTL expires (counted as `entitlement.cache{result=error}`; since the Phase 8 review `result=evict_error`, so `error` means a failed read only).
 
 ### Defend it
 1. **What happens if an event is processed twice?** The second insert into `processed_events` hits the primary key and
@@ -1245,319 +1268,393 @@ Easy to get wrong:
 
 ## Initiative 1, Phase 8: Load testing and tuning
 
-> WORK IN PROGRESS (started 2026-11-25). Notes are added as things happen; the final section replaces this block.
+### What we built
+- **A load-test stack** (`infra/docker-compose.yml`, profile `load`). The service runs as a container image
+  (`discount-service/Dockerfile`: layered, non-root, tagged with its git commit) next to PostgreSQL, Redis, Kafka,
+  Prometheus (5 s scrapes), Grafana (a provisioned dashboard) and k6 (the official `grafana/k6:1.3.0` image, on the
+  same Docker network). Each service is pinned to its own CPU cores: the **app gets one core** (cpuset 0), PostgreSQL
+  1-2, Redis 3, Kafka, Prometheus and Grafana 4, and **k6 gets five** (5-9).
+- **A realistic request generator** (`infra/k6/evaluate.js`, `lib/zipf.js`). Every request asks about 40 products.
+  User IDs are drawn from a **Zipf distribution** (s = 1.0 over 1,000,000 synthetic users), so a few users are very hot
+  and most are cold, as in real traffic. The population is **synthetic** (`infra/load/seed.sql`). It uses an **open
+  model**: k6 starts requests at a fixed rate, whether or not earlier ones have finished.
+- **A run procedure that produces numbers you can trust** (`infra/load/run.sh`):
+  - It refuses to run on Low Power Mode, uncommitted code or harness changes, or foreign containers.
+  - It builds the commit into an image, resets the data, flushes Redis and starts a fresh JVM.
+  - It pre-warms the cache with a fixed number of requests, runs k6, then reads the server side from Prometheus
+    (`server_stats.py`).
+  - It prints **VALID or INVALID with the reason**.
 
-Planned steps: (1) Dockerfile and a Compose `load` profile (the app under CPU and memory limits, Prometheus, Grafana,
-k6 from the official image on the same network); (2) a synthetic seed and k6 scripts (40 products per call, Zipf user
-IDs); (3) baseline; (4) find the bottleneck with metrics, fix it, before/after per change; (5) CI with a coverage
-floor; (6) adversarial review; (7) docs and the Initiative 1 retrospective.
+  `ab.sh` interleaves builds (A B A B ...), and `aggregate.py` gives median and min-max per arm.
+- **Instruments** that were missing for finding a bottleneck: whole-request server histograms (50 µs resolution),
+  Tomcat thread metrics, Redis command latency, `entitlement.lookups`, `entitlement.db.load`, and cache counters
+  registered at startup.
+- **Two performance fixes**, each with a differential test against the code it replaced:
+  - **Fix 1:** one-pass request validation (`@ValidItems` / `ItemsValidator`, `Ids.isValid`).
+  - **Fix 2:** rules sorted once per request (`RulesEngine.plan`).
+- **Diagnosis tools for tail stalls:**
+  - `StallProbe`: a 1 ms sleep loop pinned to a core, plus a fixed amount of work timed in thread CPU.
+  - `probe.sh`, `stall_timeline.py`, `freeze_recovery.py`.
+  - `run.sh FREEZE_MS`, a failure injection that `docker pause`s the app.
+- **CI**: `.github/workflows/ci.yml` runs build, all tests, the coverage floor (JaCoCo: 93% lines, 78% branches), the
+  Python analysis tests, and the image build. It has never run on GitHub: [UNVERIFIED].
 
-Notes so far:
-- k6 is not installed on the host. It runs from the pinned `grafana/k6:1.3.0` image instead, on the Compose network, so
-  load does not go through Docker Desktop's host port proxy. Images checked by `docker pull` on 2026-11-25:
-  `grafana/k6:1.3.0`, `prom/prometheus:v3.5.0`, `grafana/grafana:12.1.0`, `eclipse-temurin:21.0.8_9-jre-noble`.
-- `pmset -g custom` shows `lowpowermode 1` on both battery and AC: macOS Low Power Mode throttles the CPU. No
-  measurement is taken until it is off (it would make every number, and every before/after, unrepresentative).
-- Understand pass (workflow `wf_d1896860-8e7`: 4 readers + a critic). Suspects, NOT measured: the single-flight Caffeine
-  layer keeps nothing (`expireAfterWrite(ZERO)`, so a Redis GET per request, also for Zipf-hot users); per item, 3
-  stream sorts over the rules and a meter-registry lookup (40 per request); Hikari 10 with a 1 s acquire timeout on the
-  miss path; Bean Validation's 41 regex matches. Measurement gaps found: `http.server.requests` had no buckets (no
-  server p99 of the whole request), no Tomcat thread metrics, `entitlement.cache` counts loads not requests, nothing
-  timed the PostgreSQL fallback; and the Compose Kafka listener only advertises `localhost`, so a container cannot use it.
-- Step 1 (instruments only, added before the baseline so it includes them): `http.server.requests` buckets, Tomcat
-  MBean registry, Lettuce latency buckets (`RedisMetricsConfig`), `entitlement.lookups`, `entitlement.db.load`.
-  Error: `LoadMetricsIT.theBottleneckSeriesAreExported:43->send:30 expected: 200 but was: 404` on `/actuator/prometheus`
-  (`mvn -B verify -pl discount-service -Dtest=NONE -Dit.test=LoadMetricsIT -Dsurefire.failIfNoSpecifiedTests=false`).
-  Spring Boot tests switch metric exporters off unless the test has `@AutoConfigureObservability`
-  (`DiscountControllerTest` already had it). Added; 1/1.
-- Bucket resolution: Micrometer's and Lettuce's lowest histogram bucket is 1 ms by default, so sub-millisecond
-  requests and Redis GETs would all land in one bucket. Lowered to 50 µs (with a 5 s top) before any baseline.
-- Step 2 harness: `discount-service/Dockerfile` (layered, non-root, re-packages the Maven jar), Compose `load`
-  profile (app pinned to cpuset 0-3 / 2 GB, postgres 4-5, redis 6, kafka+prometheus+grafana 7, k6 8-9), Kafka gets
-  an internal listener `kafka:29092`, Redis runs without persistence and with `noeviction` at 512 MB, Prometheus
-  scrapes every 5 s, a provisioned Grafana dashboard, `infra/load/{seed.sql,reset.sql,run.sh,server_stats.py}`,
-  `infra/k6/{evaluate.js,lib/zipf.js,zipf-check.js}`.
-  - Seed bug caught before running: `abs(hashtext(...)) % 100` would overflow on `hashtext = -2^31` (the Phase 6
-    `Math.abs` trap); replaced by a bigint modulo.
-  - k6's `rate` for a `{scenario:measure}` sub-metric divides by the whole test, warm-up included; the script divides
-    the count by the measured window instead.
-  - Zipf sampler check (`docker compose ... run --rm --no-deps k6 run /scripts/zipf-check.js`, 2,000,000 draws
-    each): chi-square over 1,000 ranks z = 0.73 (s=1.0), −2.02 (s=0.8), 0.51 (s=1.2); at n = 1,000,000, s = 1.0 the
-    top 1 / 10 / 100 / 1,000 / 10,000 users got 6.95 / 20.42 / 36.10 / 52.09 / 68.05% of draws (exact 6.95 / 20.35
-    / 36.04 / 52.01 / 68.00%).
-  - Seed (`-v n=1000000`, 4.3 s): 599,962 rows, BRONZE 299,865, SILVER 170,095, GOLD 80,250, cancelled-only 49,752;
-    the other ~40% have no row (new users).
-  - Smoke run, NOT a measurement (Low Power Mode on; `MODE=steady RATE=200 WARMUP=10s DURATION=20s
-    infra/load/run.sh smoke-1`): 4,001 requests, 0 failed, 0 dropped; server counted 199.88/s and 0 non-2xx; every
-    server series returned a value. The pipeline works end to end.
-- Harness review, first attempt (workflow `wf_fce2c71e-db0`): all 3 reviewers failed with `You've hit your 5-hour
-  limit · resets 1:30am (Asia/Calcutta)`, so there were no findings, which is not the same as a clean review. It was re-run on 2026-11-26.
-- 2026-11-26: `pmset -g custom` shows `lowpowermode 0` on battery but still `1` on AC. Runs are taken on battery
-  (the source in use); plugging in would switch to the throttled AC profile.
-- Step 5 (done early, independent of measurements): JaCoCo 0.8.13 (**new build plugin**; unit + integration tests
-  in one data file) and `.github/workflows/ci.yml`. Measured with `mvn -B verify` (2026-11-26, Apple M4): 167 unit + 89
-  integration, line coverage 1,294 / 1,368 = 94.59%, branch 456 / 568 = 80.28%. Floor set to 0.93 lines / 0.78
-  branches. Floor check: `mvn -B verify -pl discount-service -Dcoverage.line.minimum=0.99` fails with `Rule violated
-  for bundle discount-service: lines covered ratio is 0.94, but expected minimum is 0.99`. The CI workflow passes
-  `actionlint` 1.7.7 (0 errors; my first call used a wrong flag, `-color=never`, `invalid boolean value`) and run.sh
-  passes `shellcheck` 0.10.0. The workflow has never run on GitHub (the repo has no remote): [UNVERIFIED].
-- Harness review re-run (workflow `wf_fce2c71e-db0`, 2026-11-26: 3 reviewers, then one skeptic per finding): 34
-  findings, 24 confirmed (3 pairs are duplicates), 10 refuted. Confirmed and fixed before any baseline:
-  - run.sh measured whatever image was last built, with no record of the code. It now builds HEAD, refuses
-    uncommitted code, tags the image with the commit (`org.opencontainers.image.revision`), and records the SHA,
-    image ID, the JVM's actual `JAVA_TOOL_OPTIONS`, the power source, the battery level and the Low Power Mode state in every result.
-  - The generator could be the limit: in the smoke run, k6 on 2 cores spent about half the CPU per request that the
-    app on 4 spent. New layout: app 2 cores, k6 4 cores. A run is INVALID if k6 averages above 60% of its cores, or the
-    server received more than 1% off the intended rate.
-  - One run per configuration cannot separate an effect from noise: `ab.sh` interleaves A/B runs, and
-    `aggregate.py` gives the median and min-max per arm. A difference counts only if the ranges do not overlap, and an A/A run
-    measures the noise floor first.
-  - Cache not stationary after FLUSHALL + 60 s: a pre-warm of a fixed NUMBER of requests (120,000), the same at every
-    rate, and the miss ratio printed for both halves of the window.
-  - Validity: k6 exit 99 mixed "SLO missed" (a result) with "dropped iterations" (not a measurement). Now each run
-    prints VALID/INVALID with the reason: dropped iterations, failed checks, stopped early, stale or missing summary,
-    scrape gaps, or k6 exits other than 0/99.
-  - Missing series printed as 0.00 ms (now n/a). Pool and thread saturation from 5 s gauge samples (now Little's law:
-    busy time per second, plus acquire mean and timeouts). Server percentiles are labelled bucket estimates; k6's
-    exact percentiles are the numbers of record, and exact means come from sum/count.
-  - Grafana's k6 panel showed the warm-up's cumulative p99 (k6 now exports native histograms, and the panels are filtered by testid
-    and scenario). Ports bound to 127.0.0.1 (anonymous Grafana and a Prometheus write receiver were on all
-    interfaces). Strict parameter parsing (`USERS=1e6` used to mean 1 user). `APP_GC` replaces the collector, because
-    two collector flags stop the JVM. The docker stats sampler survives errors. Runs are refused while containers outside
-    the stack are running, since those are not pinned to cores.
-  - Request mix, not just user mix (computed with the query below; per user 40.00 / 4.98 / 29.99 / 17.01 / 8.03%):
-    per request new 33.91%, cancelled-only 9.62%, BRONZE 32.95%, SILVER 17.45%, GOLD 6.07% (rank 1 is BRONZE, ranks 2-3
-    cancelled-only). `WITH u AS (SELECT g, ((hashtext('lt-'||g)::bigint % 100)+100)%100 b FROM generate_series(1,1000000) g),
-    c AS (SELECT g, CASE WHEN b<40 THEN 'new' WHEN b<45 THEN 'cancelled' WHEN b<75 THEN 'bronze' WHEN b<92 THEN
-    'silver' ELSE 'gold' END cat FROM u) SELECT cat, 100.0*count(*)/1e6, 100*sum(1.0/g)/(SELECT sum(1.0/g) FROM c)
-    FROM c GROUP BY cat;`
-  - Refuted (10): separate VU pools per scenario; single ramp figures; client vs server spans (to be documented);
-    the 1% body check; duration parsing; Prometheus down; pool saturation unobservable (the DB read's timer includes the
-    pool wait); "whole request" excludes Tomcat queueing (true, but the client-minus-server gap shows it); native
-    memory; stop grace period.
-- Error: `run.sh: refusing: containers outside this stack are running ... /infra-postgres-1 /infra-kafka-1 ...` (the
-  stack's own containers). `docker compose ps -q` prints 64-character IDs and `docker ps -q` 12-character ones;
-  fixed with `--no-trunc` (commit after a1b0627). Then the check run (`MODE=steady RATE=200 WARMUP=10s DURATION=20s
-  PREWARM_REQS=5000 infra/load/run.sh check-1`) was VALID end to end. k6's native histograms in Prometheus gave p99
-  3.57 ms for it, against 3.55 ms in k6's exact summary.
-- First ramp, app on 2 cores (`MODE=ramp STAGES=250:10s,250:30s,...,2500:10s,2500:30s infra/load/run.sh ramp-base-1`,
-  commit 8f651a4ad8f8, 2026-11-26, on battery, Low Power Mode off; [data](data/phase-8-ramp-2core-2026-11-26.json)):
-  every hold from 250 to 2,500/s was served in full (server 249.9 ... 2,499.6/s), with k6 p99 at 2.05-3.37 ms (native-histogram
-  estimates), 0 errors, and the app at 9-26% of its 2 cores. **Wrong assumption:** I expected the 2-core app to saturate
-  first. It cost about 0.24 ms of CPU per request against k6's 0.50 ms, so k6 (4 cores at the 60% limit, about 4,800/s)
-  would run out first. Also 153 iterations dropped during the climbs (k6 added VUs mid-run: 109 against 100
-  pre-allocated). Changes: app on 1 core (`cpuset "0"`, `ActiveProcessorCount=1`), k6 on 5 cores, 200 VUs pre-allocated.
-- 2026-11-26, after ramp-base-1: plugged in; `pmset -g custom` now shows `lowpowermode 0` on both battery and AC.
-- Ramp on 1 app core (`MODE=ramp STAGES=500:10s,500:30s,...,4000:10s,4000:30s infra/load/run.sh ramp-base-2`)
-  failed, and the code was not the cause. Output: `RESULT client latency ms (ramp, exact): ... max=1069557.04` and
-  `RESULT server window=1390s` for a 320 s ramp; the 3,000/s hold had server 2,509.9/s, k6 p99 1,812 ms and 16,223
-  dropped; 3,500 and 4,000 had no data. `pmset -g log`: `20:36:01 Entering Sleep state due to 'Idle Sleep' ... Using
-  AC (Charge:32%) 605 secs`, then `20:54:05 Wake from Deep Idle`; the docker stats file has gaps of 607 s and 473 s
-  at the same times. **Wrong assumption:** that AC power prevents sleep (it only stops sleep on battery being urgent;
-  idle sleep still happens). The holds before the sleep (500-2,500/s, 20:32:30-20:35:50) are clean: 2,500/s served
-  at 48% of the core, k6 p99 3.38 ms. Fixes: run.sh re-executes itself under `caffeinate -is`; a run is INVALID if it
-  ran more than 30 s longer than planned, or if docker stats has a gap over 20 s (re-reading ramp-base-2 now prints
-  `a 607 s gap between docker stats samples (the machine froze or slept)`).
-- Baseline ramp, app on 1 core (`... infra/load/run.sh ramp-base-3`, commit c36c4a4bb385, 2026-11-26 20:57-21:03
-  IST, AC power, Low Power Mode off, `caffeinate -is`; [data](data/phase-8-ramp-baseline-2026-11-26.json)). Every
-  hold was served in full with 0 errors and 0 dropped. Values per rate: server rps / k6 p99 ms (native-histogram
-  estimate) / app CPU share of its core:
-  500 → 499.9 / 3.11 / 0.17 · 1,000 → 1,000.3 / 3.20 / 0.22 · 1,500 → 1,500.2 / 3.13 / 0.31 · 2,000 → 1,998.9 /
-  **656.82** / 0.53 · 2,500 → 2,501.2 / 5.85 / 0.56 · 3,000 → 2,999.0 / 5.32 / 0.62 · 3,500 → 3,500.4 / 6.54 / 0.74
-  · 4,000 → 3,999.2 / 36.99 / 0.81. 1,404 iterations dropped outside the holds. Whole run: app 0.22 ms CPU per
-  request, k6 0.55 ms, allocation 667.52 MB/s at 2,204.67 rps mean (about 0.30 MB per request).
-- The 2,000/s spike, investigated (Prometheus range queries at 5 s, app logs, Redis):
-  - At 21:00:08.06, 52 requests logged `WARN CachingEntitlementReader Cache read failed for user ..., falling back to
-    database` with `org.springframework.dao.QueryTimeoutException: Redis command timed out` (the 100 ms command
-    timeout), all within 15 ms. In the next scrape: max request 1,384.5 ms, Tomcat threads 51 → 200, JVM threads 105
-    → 256, Redis GET max 187.9 ms, DB read max 405.3 ms, Hikari acquire max 346.1 ms, and the GC pause max only 24 ms.
-  - Not JIT: `rate(jvm_compilation_time_ms_total)` peaked at start-up (20:57:21), not at 21:00. Not the Prometheus
-    scrape: 2,806 samples, 415 KB, median 18.7 ms, p90 26.7 ms (the only scrape over 100 ms was at 20:57:51). Not Redis: `SLOWLOG GET` holds only
-    the FLUSHALL (11 ms; threshold 10 ms). So the GETs waited on the CLIENT side: the app's Lettuce I/O thread did not
-    run for ≥ 100 ms. The trigger (a JVM pause or the VM's scheduling of the one core) is [UNVERIFIED].
-  - The amplifier is clear: one short pause became a 1.4 s stall. Every timed-out read builds an exception, logs a
-    WARN with a full stack trace and goes to PostgreSQL, all on the one core. Requests queue, and Tomcat creates 150
-    threads.
-  - Instrument bug, the Phase 7 lesson again: `entitlement.cache{result="error"}` was created at its first increment,
-    so `increase()` reported 0 errors for the window while the counter held 52. All four result series are now
-    registered at startup (`CachingEntitlementReaderTest`; this also removes a registry lookup per load).
-- Finding the bottleneck with a profile (JFR, `settings=profile`, during a steady 3,000/s run, commit 01bfebb):
-  - First recording (`diag-jfr-1`, VALID run, client p99 8.40 ms, app 0.21 ms CPU and 830 MB/s allocated, about
-    277 KB per request) was unusable: JFR keeps 64 frames by default and 961 of 1,187 samples were truncated before
-    reaching the servlet. (`jfr print` also shows only 5 frames unless given `--stack-depth`.) Re-recorded with
-    `-XX:FlightRecorderOptions=stackdepth=512` (`diag-jfr-2`; that run was INVALID, with 1,937 dropped and p99 104 ms,
-    because deep-stack sampling costs CPU on one core. It is used for the breakdown only).
-  - CPU samples (1,328): request threads 91.6%. **Bean Validation 42.2%**, `EvaluationService.evaluate` 22.4% (of
-    which `RulesEngine.evaluate` 13.2%, almost all in its stream `findFirst`/`sorted` per item; the entitlement lookup
-    5.6%, with Redis 2.1%, its JSON 1.6% and JDBC 1.4%), Jackson writing the response 9.9%, Jackson reading the request 9.3%,
-    http.server.requests observation 3.2%, Tomcat outside the filter chain 4.9%, the Lettuce I/O thread 2.9%, the Prometheus
-    scrape 0.2%, logging 0.3%.
-  - Inside validation (560 samples): property-path nodes 36.1%, validator engine bookkeeping 32.3%, the regex
-    only 10.9%. The cost is Hibernate Validator's per-element cascade over 40 items × about 5 constraints, paid even
-    when everything is valid.
-  - **Wrong assumption:** the plan's likely candidates (pool size, cache hit rate, per-item lookups) and my own first
-    guesses (the Redis round trip, the single Lettuce connection) were not where the time went. The pool was busy
-    0.014 connections on average, and Redis was 2.1% of the CPU.
-- Fix 1: one container constraint `@ValidItems` (`ItemsValidator`) replaces the per-item annotations plus `@Valid`, with
-  the same rules, messages and paths. `ItemsValidatorTest` is a differential test against the old annotations, kept
-  unchanged in the test: every edge-case combination, 3,000 generated requests, and `Ids.isValid` (a character loop)
-  against the regex on 20,000 strings. On its first run it caught two mistakes of mine:
-  - `expected: ["items[0].listPrice | numeric value out of bounds (<7 digits>.<2 digits> expected)"] but was: []`
-    for `1.500`. **Wrong assumption:** Hibernate Validator's `@Digits` does NOT strip trailing zeros; 1.500 has 3
-    decimals and is rejected.
-  - `expected: ["items[1].<list element> | must not be null"]` for a null item: the path is a container-element node,
-    not a bean node. Both fixed; 16/16 (with `DiscountControllerTest`).
-- First A/B of fix 1 at 3,000/s (`MODE=steady RATE=3000 WARMUP=60s DURATION=120s infra/load/ab.sh fix1 3
-  platform1/discount-service:01bfebb9ee89 platform1/discount-service:0ab1556652b6`) produced no usable comparison: 5
-  of 6 runs were INVALID (dropped 662 / 37 / 1,741 for A, 846 / 111 for B; only B-r1 was VALID, with client p99
-  5.30 ms and app CPU 0.167 ms/request, against 0.21-0.22 for the baseline in the ramp and the JFR run). No WARN logs
-  in any run, so Redis timeouts are not needed for a stall. In the worst run (A-r3), the drops coincide with the
-  app's core at 94-99% busy: that run cost about 0.27-0.33 ms CPU per request. **Wrong assumption:** that cpuset makes
-  the app's core the same from run to run. The Docker VM's CPU 0 is a host thread that macOS can put on a performance
-  or an efficiency core (the M4 has both), which cpuset cannot control [UNVERIFIED as the cause; it fits the
-  1.5x spread in CPU per request]. 3,000/s on one core is too close to saturation for a comparison, so A/Bs move to
-  2,000/s (about 45% of the core).
-- Fix 2: `RulesEngine.plan(rules, now)` filters and sorts the active rules once per request; `Plan.evaluate` then
-  walks the prepared lists per item (before: one stream with `filter`, `sorted` and `findFirst` per item and per
-  rule type, 120 per 40-item request; 13.2% of the CPU in the profile). `RulesEnginePlanTest` is a differential test against
-  the old stream code (kept in the test): 2,000 random rule sets (ties, inactive and disabled rules, capped
-  percents) × 4 tiers × first-order on/off × 5 products = 80,000 comparisons, all equal. 27 unit + 16 integration
-  tests passed.
-- Before/after at 2,000/s (`MODE=steady RATE=2000 WARMUP=60s DURATION=120s infra/load/ab.sh cpu 3 <A> <B> <C>`:
-  A = baseline 01bfebb, B = fix 1 0ab1556, C = fix 1 + 2 9d0a6f2, interleaved A B C × 3, 2026-11-26 21:47-22:22 IST;
-  [data](data/phase-8-fixes-2000rps-2026-11-26.csv), [comparison](data/phase-8-fixes-2000rps-2026-11-26-comparison.txt)).
-  All 9 runs VALID. Median [min-max] of 3; "real" = the ranges do not overlap:
-  - Fix 1: app CPU 0.211 [0.202-0.214] → 0.160 [0.159-0.161] ms/request (−24.1%, real); allocation 570.3 → 288.2 MB/s
-    (−49.5%, real); client p95 1.560 → 1.138 ms (−27.1%, real), p99 4.130 → 3.319 ms (−19.6%, real), p50 within noise;
-    server mean 0.291 → 0.223 ms (−23.3%, real).
-  - Fix 2: app CPU 0.160 → 0.132 [0.131-0.139] ms/request (−17.9%, real); allocation 288.2 → 144.0 MB/s (−50.0%,
-    real); client p95 1.138 → 0.938 ms (−17.6%, real), p99 within noise; server mean 0.223 → 0.194 ms (−13.1%, real).
-  - The miss ratio is flagged "+0.2% real" (0.283 vs 0.283): the rule only says the ranges do not overlap, and a
-    difference can be "real" and still not matter.
-  - Power: the charger was disconnected for part of the session (each result records it): A and B had 2 runs on
-    battery and 1 on AC, C had 1 and 2; Low Power Mode was off in all 9. CPU per request is tight within each arm
-    whatever the source, and interleaving spreads the conditions over the arms.
-- Capacity, before/after (`MODE=ramp STAGES=2000:10s,2000:30s,3000:...,6000:10s,6000:30s MAX_VUS=800 infra/load/ab.sh
-  cap 2 <baseline 01bfebb9ee89> <fix 1+2 9d0a6f2e1e25>`, 2026-11-26 22:40-23:05 IST, all on battery, Low Power Mode
-  off; [data](data/phase-8-capacity-ramps-2026-11-26.json)). Per hold: k6 p99 (native-histogram estimate), dropped,
-  app CPU. SLO = p99 < 50 ms with the hold served in full:
-  - Baseline r1: 4,000/s 35.82 ms, 0 dropped, 0.84 → 4,500/s 155.31 ms, 416 dropped → saturated at 99% CPU, at most
-    4,598/s served. Highest hold within the SLO: 4,000/s.
-  - Baseline r2: missed the SLO already at 2,000/s (p99 109.92 ms) and dropped from 3,000/s; at most 4,819/s served.
-  - Fix 1 + 2 r1: within the SLO to 5,000/s (24.34 ms; the 4,500 hold had a transient: 72.41 ms, 184 dropped);
-    5,500/s 195.70 ms; 99% CPU at 6,000/s with 5,821/s served.
-  - Fix 1 + 2 r2: within the SLO at every hold up to 6,000/s (9.06 ms, 0 dropped, 0.86 of the core). Its real ceiling
-    is above 6,000/s, near where k6 reaches its 60% limit (0.57 ms of k6 CPU per request).
-  - Reading: maximum served throughput rose from about 4,600-4,800/s to ≥ 5,800-6,000/s (about +25%). The SLO capacity
-    is noisy: two runs of the same build differ by a factor of 2 (baseline: 4,000 vs < 2,000/s). The spread comes from
-    tail stalls (seconds-long freezes with Tomcat at 200 threads), whose trigger is still [UNVERIFIED]. Those stalls are
-    now the main open problem on this path.
-- 2026-11-27, stall diagnosis tooling (commit 35f01cd). To tell "the core was not running" from "the stall is inside
-  the app": `StallProbe` (a 1 ms sleep loop in its own container pinned to one core, logging every wake-up over 20 ms
-  late), one on the app's core 0 and one on core 4, plus the JVM's own safepoint and GC log
-  (`-Xlog:safepoint=info,gc=info:file=/tmp/jvm.log:time,uptime`), lined up by `stall_timeline.py`.
-  - Error: `(eval):1: command not found: shellcheck`. It is not installed on the host; the earlier check used the
-    `koalaman/shellcheck:v0.10.0` image (`docker run --rm -v "$PWD:/mnt:ro" koalaman/shellcheck:v0.10.0 <files>`).
-  - Idle probe (15 s, nothing running): the largest lateness was 12 ms on both cores, no gap over 20 ms.
-  - Error: the first probe.sh collected the logs in a background subshell; my wait loop then looked for containers
-    that subshell had already removed (`error: no such object: stall-probe-0`, repeated). probe.sh now has explicit
-    `start` and `collect` steps.
-  - **Wrong assumption:** that `http_server_requests_seconds_max` is the slowest request per scrape. Micrometer's max
-    decays over about 2 minutes, so one 581 ms request from the warm-up appeared in 19 consecutive scrapes of the
-    measured window. The timeline now counts slow requests per scrape from the histogram buckets.
-  - Diagnostic run `diag-stall-1` (`ALLOW_FOREIGN=1 BUILD=0 APP_IMAGE=platform1/discount-service:9d0a6f2e1e25
-    APP_JAVA_OPTS=<the -Xlog above> MODE=steady RATE=3000 WARMUP=60s DURATION=120s infra/load/run.sh diag-stall-1`,
-    2026-11-27 20:01-20:05 IST, AC, Low Power Mode off): VALID and no stall. Client p50 0.18 / p99 5.33 / max 60.10
-    ms, 0 dropped, app 0.14 ms CPU per request, 0 requests over 50 ms in the window. Safepoints over 20 ms only in the
-    first 18 s after the JVM started (G1 and inline-cache `ICBufferFull`, 21-28 ms). One probe gap on both cores at
-    once (20:01:37, 30 and 27 ms) during the pre-warm. When k6 stepped from the pre-warm to 3,000/s (20:02:10), 56
-    requests took over 50 ms and Tomcat grew from 34 to 145 threads: the pool balloons on a rate step even without a
-    freeze, and the threads stay.
-- Candidate fix 3, Tomcat threads capped at 32 (one image, two settings: `ALLOW_FOREIGN=1 APP_JAVA_OPTS=<-Xlog>
-  OPTS_B="-Dserver.tomcat.threads.max=32 <-Xlog>" MODE=steady RATE=3000 WARMUP=60s DURATION=120s infra/load/ab.sh
-  tthreads 4 <9d0a6f2> <9d0a6f2>`, probes on cores 0 and 4 for all 8 runs, 2026-11-27 20:12-20:43 IST, AC, Low
-  Power Mode off). Checked in run B-r1: the JVM flags include the property and `tomcat_threads_config_max_threads` = 32.
-  - Result: **no effect, not kept.** 7 of 8 runs VALID. Every client percentile within noise (p99 3.45 [3.38-4.24]
-    vs 3.57 [3.51-4.11] ms; p99.9 9.65 vs 9.88 ms; CPU per request 0.143 vs 0.140 ms). Only the thread count changed (max 53-123
-    vs 32). The argument for it (fewer runnable threads during a freeze) could not be tested: **no seconds-long
-    stall happened in any of the 9 runs today** (yesterday: in most runs at 3,000/s).
-  - The one blip (A-r4, INVALID: 65 dropped, client max 137 ms) lines up with a **G1 Remark pause of 87.2 ms**
-    (safepoint total 94.3 ms) inside the window, at 213 s uptime, in a cycle started by `CodeCache GC Threshold`: as
-    the JIT fills the code cache, G1 runs a cycle that unloads compiled code, and with `ActiveProcessorCount=1`
-    the JVM has one GC thread. Every run had one large Remark (9-87 ms; the others 2-8 ms). The server histogram
-    shows 0 requests over 50 ms then: requests that arrive during a pause wait in the socket, before Tomcat's
-    timer starts, so only the client sees it.
-  - The probes saw one **VM-wide freeze**: cores 0 and 4 were both late by 126 and 135 ms within 7 ms of each
-    other (20:35:34, during A-r4's pre-warm). Both cores at once is the host not running the VM, not the app.
-    Over 45 minutes: core 0 had 2 gaps over 20 ms (38, 126 ms), core 4 had 4 (21, 21, 135, 21 ms).
-  - All steady runs so far, by power source (rate 3,000/s; from each result's metadata): on **battery** (2026-11-26,
-    fix 1 A/B) 5 of 6 runs dropped iterations (37-1,741) with client max 189-1,312 ms; on **AC** (2026-11-26
-    diag-jfr-1 and the 9 runs today) 1 of 10 dropped (65), max 17-137 ms. But the battery runs were also the older
-    builds (0.16-0.21 ms CPU per request, about 50-65% of the core at 3,000/s, against 0.14 ms, about 42%). Power
-    and headroom are confounded; the next A/B separates them.
-- Power vs headroom (`ALLOW_FOREIGN=1 APP_JAVA_OPTS=<-Xlog> MODE=steady RATE=3000 WARMUP=60s DURATION=120s
-  infra/load/ab.sh acpow 3 <baseline 01bfebb> <fix 1+2 9d0a6f2>`, probes on, 2026-11-27 20:45-21:09 IST, **all on AC**):
-  - Baseline r2 froze on AC: client p99 290.99 ms, p99.9 1,401 ms, max 2,000 ms, 5,966 dropped, server 2,948/s.
-    So battery power is not needed for a freeze. Baseline r1 / r3: VALID, p99 6.47 / 7.46 ms. Fix 1+2: 12, 87 and 0
-    dropped, max 125 / 135 / 59 ms, never a freeze.
-  - During that freeze the probe on core 0 was never more than 31 ms late (core 4: 27 ms). The probe shares core 0
-    with the app, so **the core was running**: the freeze is inside the app's container, not the host.
-  - **The mechanism (measured):** the app's CPU share (docker stats, 5 s samples) was 67-68% for the first 15 s,
-    then 80-98% for the rest of the window, **at the same 3,000/s**. CPU per request rose from 0.23 (r1, r3) to 0.27
-    ms. Before it: 3 G1 young pauses of 21.8-23.9 ms within 8 s (20:54:17-25), and probes on both cores 25-31 ms
-    late. A small trigger built a backlog; Tomcat went to 200 threads; in that state each request costs more CPU,
-    so the headroom that was left (about 30%) could not drain the queue, and the open-model load kept arriving.
-    This is a **metastable failure**: the overload keeps itself going after the trigger is gone. The fix build had
-    a transient to 64-73% in r2 and fell back to 48-54% (about 50% headroom), and recovered.
-  - The thread-cap question is better asked of the build that freezes, and with the same trigger every time:
-    `run.sh` gets `FREEZE_MS` (docker pause of the app during the window) and `freeze_recovery.py` (commit 124e49b).
-    Smoke run (`FREEZE_MS=1000 FREEZE_AT=25 RATE=1000 ...`): the pause lasted 1,113-1,170 ms (unpause itself
-    takes about 0.1 s), the app was running afterwards, and the server histogram counted 4 slow requests while the
-    client's max was 1,173 ms (requests that arrive during a freeze are queued before Tomcat's timer starts).
-- Failure experiment, an injected 1 s freeze (`OPTS_B=-Dserver.tomcat.threads.max=32
-  OPTS_D=-Dserver.tomcat.threads.max=32 FREEZE_MS=1000 FREEZE_AT=90 MODE=steady RATE=3000 WARMUP=60s DURATION=120s
-  infra/load/ab.sh frz 3 <baseline> <baseline> <fix 1+2> <fix 1+2>`; A = baseline 200 threads, B = baseline 32,
-  C = fix 200, D = fix 32; 2026-11-27 21:12-22:00 IST; reps 1-2 on AC, rep 3 on battery for every arm). Pauses
-  lasted 1,091-1,198 ms.
-  - **Wrong first reading (mine):** `freeze_recovery.py` defined recovery as "the last scrape with a slow request",
-    so one stray slow request near the end read as "not recovered" (B-r2 had 4 slow requests in total). And the
-    server's slow count is biased toward 32 threads: with fewer threads the backlog waits in the socket and the
-    accept queue, outside Tomcat's timer. Only the client side is a fair comparison here.
-  - Client side (k6 native histograms in Prometheus, cumulative counts differenced between pushes; estimates),
-    requests over 50 ms. Freeze to +15 s: A 337 / 610 / 869, B 353 / 457 / 2,396, C 303 / 328 / 824, D 304 / 316 /
-    382. Rest of the window: A 190 / 545 / 9,396, B 33 / 36 / 2,148, C 260 / 779 / 1,063, D 84 / 132 / 3,022.
-  - Reading: **every arm got through the 1 s freeze within about 15 s** (about 300 slow requests is the number of
-    k6 connections stuck in the pause), and none stayed degraded because of it. The larger numbers come from
-    spontaneous stalls later in the window (A-r3: 371-518 slow per scrape at +25-35 s with the CPU at 100%), which
-    the injected freeze did not cause. With 32 threads the medians are lower, but every range overlaps: **within
-    noise, and fix 3 is not kept.** It would also break the Phase 7 bulkhead's assumption (50 permits well below the
-    thread count).
-  - So the natural trigger is not "a 1 s pause". The probe cannot see a core that runs but runs slower (the vCPU on an
-    efficiency core), and that would also raise CPU per request at the same load. StallProbe now also measures the
-    thread CPU time of a fixed amount of work once a second. Idle test (25 s, cores 0 and 4, nothing running):
-    3,130-7,665 µs for the same work, so **the VM's core speed changes by up to 2.4× from second to second**.
-- Core speed under load (`infra/load/probe.sh start 1500 0 4`, then 4 × `ALLOW_FOREIGN=1 BUILD=0
-  APP_IMAGE=<baseline 01bfebb> MODE=steady RATE=3000 WARMUP=60s DURATION=120s infra/load/run.sh spd-r<i>`, 2026-11-27
-  22:02-22:20 IST, battery 72-65%, Low Power Mode off). r1, r2, r4 VALID (p99 5.43-6.08 ms); r3 stalled (341
-  dropped, max 367 ms; 169 + 70 slow requests in the scrapes at 22:14:14 and 22:14:19).
-  - Under load the core speed was steady: the fixed work took 3,223-3,351 µs on core 0 in every 5 s of r3's window,
-    3,339-3,351 µs during the stall (3,660 µs in the scrape after). **A slower core is ruled out for this stall.**
-  - What did change: the app's CPU jumped from about 63% to 87.5% for one docker stats sample (22:14:09), at the
-    same 3,000/s, just before the slow requests. In Prometheus (10 s windows): GC pause time 68 and 82 ms (others
-    46-58 ms), JIT compilation 378 ms in the 10 s ending 22:14:15; but similar JIT bursts (334, 516 ms) at other
-    times caused no stall. No WARN logs; Redis command max normal. The baseline allocates about 800-900 MB/s, so it
-    runs about 1.7 young GC pauses per second (max 21 ms).
-  - **Conclusion, tail stalls.** Trigger [UNVERIFIED], but narrowed by measurement. Ruled out: the host not running
-    the core (the probe was on time during freezes), a slower core (stable work time during a stall), the Redis server
-    (SLOWLOG clean), single long GC pauses (max 21-24 ms), battery power (a freeze on AC). Seen at stalls:
-    short bursts of extra CPU inside the JVM at constant load, with JIT and GC work as candidates; on one core they compete
-    with the request threads. What decides the outcome is **headroom**. At 3,000/s on 2026-11-27: the fix 1+2 build
-    in 12 runs (diag-stall-1, tthreads ×8, acpow-B ×3) had 0 seconds-long freezes (3 runs dropped 12-87 iterations,
-    max ≤ 137 ms); the baseline in 7 runs (acpow-A ×3, spd ×4) had 1 freeze (max 2,000 ms, 5,966 dropped) and 1
-    short stall (367 ms, 341 dropped). Fix 1+2 did not remove the trigger; they made the service absorb it.
-    No fix 3 is kept. The production answer is headroom (scale out before ~50-60% CPU), more than one core per
-    instance (GC and JIT threads would not compete with requests), and load shedding (a concurrency limit that
-    rejects fast instead of letting a queue grow); none is built here (see "differs from production").
+### Why it exists
+The plan's latency budget is "tens of milliseconds" on every page view, for 40 products at a time. A unit test cannot
+tell you whether that holds, where the time goes, or what breaks first. Phase 8 measures it, finds the real
+bottleneck with metrics instead of guessing, fixes it, and proves each fix with a before/after comparison. The surprise
+is the main lesson: none of the plan's likely suspects was the bottleneck.
+
+### How it works
+**Measuring without fooling yourself.** Five rules came out of things that went wrong (see Errors):
+1. **The service must saturate before the generator.** On 2 cores the app cost 0.24 ms of CPU per request and k6
+   0.50 ms, so k6 would have run out first. The app now has 1 core and k6 has 5. A run is INVALID if k6 averages
+   over 60% of its cores, or if the server received more than 1% off the intended rate.
+2. **Open model and "dropped iterations".** A closed model (N users each waiting for a reply) slows down when the
+   server slows down, and hides the stall. This is *coordinated omission*. In an open model, k6 starts requests on
+   schedule. When it has no free virtual user (VU) to start one with, it counts a *dropped iteration*. Any dropped
+   iteration makes a run INVALID.
+3. **A known start state.** Data reset, Redis flushed, a fresh JVM, then 120,000 pre-warm requests. Being a fixed
+   count, they leave the same cache at the end of the pre-warm. The steady warm-up then runs at RATE for 60 s, so
+   the cache at the start of the measured window is the same only for runs at the same RATE. Every A/B here
+   compares at one rate.
+4. **Noise first, then effects.** The same build varies from run to run (macOS decides which host cores and clock
+   speeds the Docker VM gets). So every comparison interleaves 3+ runs per arm. A difference counts as "real" only if
+   the min-max ranges do not overlap. That is conservative on purpose, and a "real" difference can still be too
+   small to matter.
+5. **Every number names its code and conditions.** Each result records the app's commit and image ID, the harness
+   commit and whether it was dirty, the JVM flags, the power source, the battery level and Low Power Mode. The run
+   wraps itself in `caffeinate -is`, and is INVALID if it ran 30 s longer than planned or the stats sampler had a gap
+   over 20 s (the laptop slept once mid-run).
+
+**Client and server numbers.** k6's percentiles are exact and are the numbers of record. Server percentiles come
+from histogram buckets, so they are estimates. The server timer starts when Tomcat picks up a request, so a request
+that waited in the socket during a pause is slow for the client and fast for the server. Means come from sum / count.
+
+**Finding the bottleneck.**
+1. Metrics first: the database pool was busy 0.014 connections on average, and Redis GETs took about 0.05 ms. So
+   neither the pool nor the cache was the limit.
+2. Then a CPU profile with JFR (Java Flight Recorder, the JVM's built-in sampling profiler) during a 3,000/s run.
+   The first recording was useless (stacks cut at 64 frames). With `stackdepth=512`, the 1,328 samples showed:
+   - **Bean Validation: 42.2%** of the CPU;
+   - the rules engine's per-item stream sorting: 13.2%;
+   - Jackson writing the response: 9.9%; reading the request: 9.3%;
+   - the whole entitlement lookup: 5.6%, of which Redis 2.1%.
+3. Inside validation, the regex was only 10.9%. The rest was Hibernate Validator's bookkeeping for cascading into
+   40 items × about 5 constraints: property-path nodes 36.1% and engine bookkeeping 32.3%. It is paid even when
+   every item is valid.
+
+**Fix 1: validate the items in one pass.** `@ValidItems` on the list replaces `@Valid` plus the per-field
+annotations. `ItemsValidator` loops over the items with plain comparisons and builds a path and message only for an
+invalid item, with the same rules, paths and messages as before:
+- the messages are the annotations' own keys, so they follow the request's `Accept-Language`;
+- `@Digits` counts trailing zeros;
+- `@NotBlank` is `trim().isEmpty()`.
+
+`ItemsValidatorTest` keeps the old annotated record and compares every edge case and 3,000 generated requests, under
+an English and a German interpolator. `Ids.isValid` (a character loop) is compared with the regex on 20,000 strings.
+
+**Fix 2: sort the rules once per request.** Before, each of the 40 items ran a stream with `filter`, `sorted` and
+`findFirst` for each rule type: 120 sorts per request. `RulesEngine.plan(rules, now)` filters and sorts the active
+rules once, and `Plan.evaluate` walks the prepared lists per item. `RulesEnginePlanTest` compares it with the old
+stream code: 2,000 random rule sets × 4 tiers × first-order on/off × 5 products = 80,000 equal answers.
+
+**Tail stalls, and why headroom matters.** On one core, the app sometimes froze for seconds: Tomcat at 200 threads,
+thousands of dropped iterations. The diagnosis, step by step:
+1. **Not the host.** A probe container pinned to the app's core stayed on time (≤ 31 ms late) during a 2-minute
+   baseline freeze, so the core was running.
+2. **Not a slower core.** During another stall, the probe's fixed work took normal CPU time when the stall began.
+3. **Not Redis** (SLOWLOG clean), and **not one long GC pause** (21-24 ms young pauses).
+4. **What was measured:** the app's CPU rose at the same request rate (67-68% → 77-99%). Once a backlog forms,
+   more threads run, each request costs more, and the backlog does not drain. This is a **metastable** overload:
+   it keeps itself going after the trigger is gone.
+
+The trigger is [UNVERIFIED]. Short bursts of JIT compilation and GC work on the one core are candidates. The fixed
+build stalled less often in the runs we have, but the counts are small (see Measurements). That it absorbs the
+trigger *because* it has more headroom is a hypothesis consistent with the CPU data, not a proven cause.
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| k6 1.3.0 from the official image, on the Compose network | k6 installed on the host; JMeter, Gatling, wrk | No host install; load stays inside the Docker VM (no host port proxy); k6 does open-model rates and native histograms; JS scripts are easy to read |
+| **Open model** (`constant-arrival-rate`, `ramping-arrival-rate`) | Closed model (fixed VUs in a loop) | A closed model slows down with the server and hides stalls (coordinated omission); real users do not wait for each other |
+| App pinned to **1 core**, k6 to 5 (cpusets) | `cpus:` limits; 2 or 4 app cores | `cpus:` throttles in 100 ms periods, which shows up as p99 spikes. With 2 app cores k6 would saturate first (0.50 vs 0.24 ms CPU per request); 1 core makes the service the thing measured |
+| Fixed-count pre-warm (120,000 requests) | A fixed pre-warm time | A time-based warm-up gives a different cache at each rate; a count gives the same cache at the end of the pre-warm (not at the start of the window across rates: Phase 8 review) |
+| VALID/INVALID verdict per run with reasons | Read k6's exit code | k6 exit 99 mixed "SLO missed" (a result) with "dropped iterations" (not a measurement) |
+| Interleaved A/B, 3+ runs per arm, "real" only if ranges do not overlap | One run per build; a t-test | One run cannot separate an effect from the laptop's noise; with 3 runs a t-test's assumptions are not credible, while non-overlap is simple and conservative |
+| SLO for capacity: p99 < 50 ms with the hold served in full | p95; mean | The plan says "tens of milliseconds"; p99 is what the slowest page in a hundred feels; a mean hides the tail |
+| Zipf s = 1.0 over 1,000,000 users; synthetic mix by a hash of the ID | Uniform users; real data | Real traffic is skewed (hot users); uniform would make the cache look worse than it is. There is no real data, so the mix is labelled synthetic and the per-request mix is computed (new 33.91%, BRONZE 32.95% ...) |
+| Every request sends an `X-Correlation-Id` | Leave it out | An upstream service would send one; the app's MDC and logging cost is part of the real path |
+| App in the `prod` profile with explicit JVM flags (G1, fixed heap at 70%, `ActiveProcessorCount=1`) | JVM ergonomics | Ergonomics picks the Serial collector below 2 CPUs; stating the flags makes every result record them |
+| **JaCoCo 0.8.13** (new build plugin), floor 0.93 lines / 0.78 branches, fresh unit and IT data merged in `verify` | No floor; a coverage service | Standard, build-time only, nothing ships. Floor just under the measured value, so a drop fails the build. One appending file let stale data count (review) |
+| Fix 1 as a hand-written container constraint | Bean Validation fail-fast mode; validate fewer fields; no validation | Fail-fast changes the error contract (one error, not all); fewer rules weakens input validation, which CLAUDE.md requires |
+| Fix 2 as a per-request plan | Cache the sorted rules in the rule cache | Rules are active by time (`active_from`/`active_to`), so "now" decides the set; one sort per request is already negligible |
+| **No fix 3** (Tomcat threads 200 → 32) | Keep it | A/B: within noise in steady runs and after an injected freeze; it would also break the Phase 7 bulkhead's assumption (50 permits well below the thread count) |
+| Probe in its own container on the app's core | Host tools (`powermetrics`), VM-level tracing | It answers one question directly ("was the core running, and how fast?") from where the app runs, with no privileges |
+
+### Wrong assumptions and what actually happened
+| Assumption | What happened |
+|---|---|
+| A 2-core app would saturate before k6 | k6 cost twice the app's CPU per request; it would have run out first (ramp-base-1) |
+| AC power prevents sleep | The laptop went into idle sleep on AC mid-run (`pmset -g log`: `Entering Sleep state due to 'Idle Sleep'`); the run reported a 1,069,557 ms max |
+| The plan's candidates (pool size, cache hit rate, per-item lookups) or the Redis round trip are the bottleneck | Validation was 42.2% of the CPU; Redis 2.1%, the pool almost idle |
+| Hibernate Validator's `@Digits` strips trailing zeros | It does not: 1.500 has 3 decimals and is rejected (caught by the differential test) |
+| A null list element's error path is a bean node | It is a container-element node, `items[1].<list element>` |
+| English message literals are "the same messages" | The annotations' messages follow `Accept-Language`; a German client got English item errors (review) |
+| `String.isBlank()` equals `@NotBlank` | `@NotBlank` uses `trim()`; they differ on NUL and Unicode spaces (review) |
+| cpuset gives the app the same core speed every run | The VM's CPU runs on whatever host core macOS picks; idle, the same work took 3,130-7,665 µs from second to second |
+| `http_server_requests_seconds_max` is the slowest request per scrape | It decays over about 2 minutes: one 581 ms request appeared in 19 scrapes |
+| Battery power causes the freezes | The baseline froze on AC too (acpow-A-r2) |
+| A 1 s injected pause reproduces the natural stall | Every arm recovered from it in 9-40 s (one run had a later spontaneous stall); the natural stall is a different, longer-lasting state |
+| "Back to the pre-freeze level" is a fair recovery measure | It is stricter for a build with no slow requests before the freeze; a fixed criterion is used instead |
+| The fixed-count pre-warm gives the same cache at every rate | Only at the end of the pre-warm; the steady warm-up at RATE follows (review) |
+
+### Errors and problems faced
+- **macOS Low Power Mode** was on (`pmset -g custom`: `lowpowermode 1`), which throttles the CPU. No measurement was
+  taken until it was off; run.sh now refuses it.
+- **`LoadMetricsIT ... expected: 200 but was: 404`** on `/actuator/prometheus`: Spring Boot tests turn metric
+  exporters off unless the test has `@AutoConfigureObservability`.
+- **Histogram floor of 1 ms** (Micrometer and Lettuce defaults) would have put every sub-millisecond request in one
+  bucket; lowered to 50 µs before any baseline.
+- **Seed overflow:** `abs(hashtext(...)) % 100` overflows on −2^31 (the Phase 6 `Math.abs` trap); replaced by a
+  bigint modulo.
+- **k6 `rate`** for a sub-metric divides by the whole test, warm-up included; the script divides by the window.
+- **The first harness review** failed with `You've hit your 5-hour limit`: no findings, which is not a clean review.
+  It was re-run (34 findings, 24 confirmed, all fixed before the baseline).
+- **`run.sh: refusing: containers outside this stack are running`** (the stack's own containers): `docker compose ps -q`
+  prints 64-character IDs, `docker ps -q` 12. Fixed with `--no-trunc`.
+- **The laptop slept mid-run** (ramp-base-2): `max=1069557.04` ms and a 607 s gap in docker stats. Runs now use
+  `caffeinate -is` and are INVALID after a sleep.
+- **Counter created at first use:** `entitlement.cache{result="error"}` reported 0 errors in a window where it held
+  52 (Prometheus `increase()` misses a new series' first increment). All result series are registered at startup.
+- **JFR truncated stacks**: 961 of 1,187 samples stopped at 64 frames before the servlet.
+- **`shellcheck` not installed** (`command not found`); run from `koalaman/shellcheck:v0.10.0`. `actionlint`: a wrong
+  flag first (`-color=never`: `invalid boolean value`).
+- **The probe's collector shell** removed the containers my wait loop was polling (`error: no such object:
+  stall-probe-0`); `probe.sh` got explicit start and collect steps.
+- **`increase(...[5s])` with 5 s scrapes** returned no data (it needs two samples in the range); 10 s ranges, or
+  differences of cumulative counts, instead.
+- **Phase 8 review** (workflow `wf_1a1db7d6-db8`, 2026-11-27: 4 reviewers, 3 skeptics with different lenses per
+  finding, a completeness critic; 71 agents): 17 confirmed, 5 refuted. All 17 fixed:
+  - **Fix 1's messages** were English literals, so item errors were no longer localised. They now use the message keys.
+  - **Fix 1's blank check** used `isBlank()` instead of `trim()`.
+  - **JaCoCo appended across runs**, so a local `verify` counted stale coverage. Fresh unit and IT files are now merged.
+  - **Probe files were overwritten by the next session**, and the timeline printed "0 gaps" for unwatched windows, so
+    the committed timelines read the wrong session. Probe files now carry a span, and the overwritten sessions'
+    gaps are transcribed from the printed output and labelled.
+  - **`freeze_recovery.py`** still used the server-side measure that the notes called wrong. It now measures on the
+    client side.
+  - **`BUILD=0` skipped the dirty check** although the harness is read live. infra/ must now be clean for any run.
+  - **`ramp_steps.py`** crashed on default stages.
+  - **On a fresh volume `reset.sql` ran before Flyway.** run.sh now migrates first: [UNVERIFIED], because testing it
+    would mean deleting the local database volume.
+  - **A failed cache write counted as a second load.** It now has its own `write_error` tag (and evictions
+    `evict_error`).
+  - **The pre-warm claim** said the same cache state at every rate; corrected.
+  - **The Grafana CPU panel** still said "4 cores".
+  - **Five documentation corrections**, applied in this section: the headroom conclusion was too strong, the
+    "slower core ruled out" claim was too strong, the acpow CPU range and GC-pause order were misquoted, the k6
+    generator limit was inconsistent, and two small ranges were misquoted.
+
+### Failure experiments
+**F1, the bottleneck made visible** (the profile above). Introduced by nothing: the baseline itself, at 3,000/s.
+After both fixes, CPU per request fell 37% (Measurements).
+
+**F2, an injected 1 s freeze** (`FREEZE_MS=1000 FREEZE_AT=90 MODE=steady RATE=3000 WARMUP=60s DURATION=120s
+infra/load/ab.sh frz 3 <baseline> <baseline> <fix> <fix>` with `OPTS_B` / `OPTS_D` =
+`-Dserver.tomcat.threads.max=32`, 2026-11-27 21:12-22:00 IST, reps 1-2 on AC and rep 3 on battery for every arm). The
+pause lasted 1,091-1,198 ms. Client requests over 50 ms (k6 native histograms, estimates; `freeze_recovery.py`; r1 / r2 / r3):
+
+| Arm | Freeze to +15 s | Rest of window | Recovery (3 pushes ≤ 10 slow) |
+|---|---|---|---|
+| A baseline, 200 threads | 869 / 337 / 610 | 545 / 190 / 9,396 | 9 s / 24 s / not recovered |
+| B baseline, 32 threads | 457 / 353 / 2,396 | 36 / 33 / 2,148 | 19 s / 9 s / 40 s |
+| C fix 1+2, 200 threads | 303 / 328 / 824 | 260 / 1,063 / 779 | 9 s / 10 s / 25 s |
+| D fix 1+2, 32 threads | 304 / 316 / 382 | 84 / 3,022 / 132 | 25 s / 34 s / 35 s |
+
+Reading:
+- About 300 slow requests is the floor: roughly one per k6 connection stuck in the pause.
+- Every range overlaps, so the thread cap makes no difference beyond noise, and **fix 3 is not kept**.
+- The "rest" column is spontaneous stalls that came on their own later in the window (A-r3: 371-518 slow requests per
+  scrape at +25-35 s with the CPU at 100%), and the fixed build had them too (D-r2: 6,072 dropped, about 3,100 more
+  than the pause alone explains).
+- A 1 s pause is not the same as the natural trigger: no arm stayed degraded because of the pause itself.
+
+**F3, the metastable freeze** (seen, not injected; acpow-A-r2, baseline, AC, 3,000/s). The app's CPU share (docker
+stats, 5 s samples) was 67.5-67.8% for the first three samples, then 77-99% for the rest of the window at the same load.
+CPU per request went from 0.23 to 0.27 ms. The client saw p99 290.99 ms, p99.9 1,401 ms and a 2,000 ms max, with 5,966
+dropped. Of the three young GC pauses of 21.8-23.9 ms near the start, only the first (20:54:17.9) came before the
+first slow scrape (20:54:21); the other two came during the stall. The probe on core 0 was at most 31 ms late
+(transcribed probe data, `docs/data/phase-8-probe-0-1795792465.txt`).
+
+### Measurements
+All on Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB, 10 CPUs), macOS 27.0.1, Low Power Mode off. Synthetic data.
+Raw data in `docs/data/phase-8-*`.
+
+**Baseline** (`MODE=ramp STAGES=500:10s,500:30s,...,4000:10s,4000:30s infra/load/run.sh ramp-base-3`, commit c36c4a4,
+2026-11-26 20:57-21:03 IST, AC, [data](data/phase-8-ramp-baseline-2026-11-26.json)). Every hold was served in full,
+with 0 errors. Values are k6 p99 (native-histogram estimate) and the app's share of its core:
+
+| Rate (/s) | 500 | 1,000 | 1,500 | 2,000 | 2,500 | 3,000 | 3,500 | 4,000 |
+|---|---|---|---|---|---|---|---|---|
+| Served (/s) | 499.9 | 1,000.3 | 1,500.2 | 1,998.9 | 2,501.2 | 2,999.0 | 3,500.4 | 3,999.2 |
+| k6 p99 (ms) | 3.11 | 3.20 | 3.13 | **656.82** (a stall) | 5.85 | 5.32 | 6.54 | 36.99 |
+| App CPU | 0.17 | 0.22 | 0.31 | 0.53 | 0.56 | 0.62 | 0.74 | 0.81 |
+
+Over the whole run, the app used 0.22 ms of CPU per request, k6 0.55 ms, and the app allocated 667.52 MB/s at
+2,204.67 requests/s.
+
+**Before/after per change at 2,000/s** (`MODE=steady RATE=2000 WARMUP=60s DURATION=120s infra/load/ab.sh cpu 3 <A> <B>
+<C>`, A = baseline 01bfebb, B = fix 1 0ab1556, C = fix 1 + 2 9d0a6f2, interleaved, 2026-11-26 21:47-22:22 IST, all 9
+runs VALID; [data](data/phase-8-fixes-2000rps-2026-11-26.csv),
+[comparison](data/phase-8-fixes-2000rps-2026-11-26-comparison.txt)). Median [min-max] of 3; "real" means the ranges
+do not overlap:
+
+| Measure | Baseline | Fix 1 (validation) | Fix 1 + 2 (rules plan) |
+|---|---|---|---|
+| App CPU per request (ms) | 0.211 [0.202-0.214] | 0.160 [0.159-0.161] (−24.1%, real) | 0.132 [0.131-0.139] (−17.9%, real) |
+| Allocation (MB/s) | 570.3 | 288.2 (−49.5%, real) | 144.0 (−50.0%, real) |
+| Client p50 (ms) | 0.236 | 0.209 (noise) | 0.204 (noise) |
+| Client p95 (ms) | 1.560 | 1.138 (−27.1%, real) | 0.938 (−17.6%, real) |
+| Client p99 (ms) | 4.130 | 3.319 (−19.6%, real) | 3.208 (noise) |
+| Server mean (ms) | 0.291 | 0.223 (−23.3%, real) | 0.194 (−13.1%, real) |
+| Throughput / error rate | 2,000.0/s / 0 | 2,000.0/s / 0 | 2,000.0/s / 0 |
+
+**Capacity** (`MODE=ramp STAGES=2000:10s,2000:30s,3000:...,6000:10s,6000:30s MAX_VUS=800 infra/load/ab.sh cap 2
+<baseline> <fix 1+2>`, 2026-11-26 22:40-23:05 IST, battery,
+[data](data/phase-8-capacity-ramps-2026-11-26.json)). The SLO is p99 < 50 ms with the hold served in full:
+- Baseline r1: highest hold within the SLO 4,000/s; at most 4,598/s served (99% CPU).
+- Baseline r2: missed the SLO at 2,000/s already (a stall); at most 4,819/s served.
+- Fix 1+2 r1: within the SLO to 5,000/s, except for a transient at 4,500/s; at most 5,821/s served at 6,000/s (99% CPU).
+- Fix 1+2 r2: within the SLO at every hold up to 6,000/s (p99 9.06 ms, 0 dropped, 0.86 of the core).
+
+The most throughput served rose from about 4,600-4,800/s to at least 5,800-6,000/s (about +25%). The fixed build's
+ceiling was not found ([TBD]). At 0.57 ms of k6 CPU per request, k6 passes 60% of its 5 cores at about 5,300/s, so
+the 6,000/s hold ran past the generator's own limit within that hold (the run's average stayed under it, so the run
+is VALID). Capacity within the SLO is noisy because of stalls: two baseline runs differed by a factor of 2.
+
+**Tail stalls at 3,000/s, 2026-11-27** (31 runs, [data](data/phase-8-stalls-2026-11-27.csv),
+[timelines](data/phase-8-stall-timelines-2026-11-27.txt)):
+- **Fix 1+2 build, no freeze injected, 12 runs** (diag-stall-1, tthreads ×8, acpow-B ×3): no seconds-long freeze; 3
+  runs dropped 12-87 iterations, with a max ≤ 137 ms.
+- **Baseline build, no freeze injected, 7 runs** (acpow-A ×3, spd ×4): 1 freeze (max 2,000 ms, 5,966 dropped) and 1
+  short stall (367 ms, 341 dropped).
+- **Freeze runs** (F2): the fixed build also had spontaneous stalls (C-r2, D-r2).
+
+So the fixed build stalls less often in these runs. But 1 freeze in 7 against 0 in 12 is too few events to call a
+difference, and the freeze runs show the fixed build is not immune.
+
+**Thread cap A/B** (`OPTS_B=-Dserver.tomcat.threads.max=32 ... ab.sh tthreads 4 <fix> <fix>`, 2026-11-27, AC): 7 of 8
+VALID. Client p99 3.45 [3.38-4.24] vs 3.57 [3.51-4.11] ms, CPU per request 0.143 vs 0.140 ms: within noise. Only the
+thread count changed (53-123 vs 32).
+
+**Core speed** (StallProbe's fixed work in thread CPU):
+- **Idle:** 3,130-7,665 µs from second to second.
+- **Under load (spd-r3):** steady at 3,223-3,351 µs.
+- **During spd-r3's stall:** 3,339 µs in the first stall scrape and 3,660 µs in the second, about 10% higher on both
+  cores at once. So a slower core did not start that stall; whether it added to it is open.
+
+**Tests at the end of the phase:** 173 unit + 89 integration tests, 0 failures (`mvn -B clean verify`, commit d57c26a,
+1:11 min, 2026-11-27 23:05-23:07 IST). JaCoCo: lines 1,348 / 1,427 = 94.46%, branches 517 / 634 = 81.55%. A
+second `mvn -B verify` without clean gave the same numbers. Python: 18 tests OK. Harness checked by an end-to-end
+run (`smoke-review-1`, 2026-11-27 23:04 IST, with probes and a 500 ms freeze): the result recorded
+`harness_sha=d57c26a7118c, harness_dirty=0`, and the probe files carried their span.
+
+### Where it differs from production
+- **One laptop, one instance, one core.** Production runs many instances behind a load balancer, with autoscaling,
+  and more than one core each (so GC and JIT threads do not compete with requests). The 1-core layout is a
+  measurement choice, not a deployment recommendation.
+- **The Docker VM's CPU is a host thread** that macOS moves between performance and efficiency cores and clock
+  speeds. Production VMs have more stable (though not perfectly stable) CPUs.
+- **Synthetic users and synthetic traffic shape.** Zipf s = 1.0 and the per-user mix are my choices, and there is no
+  daily cycle, no burst from a sale, no bots, no real pages. Real traffic would be replayed or modelled from logs.
+- **Loopback network inside one VM.** No real network latency, packet loss or TLS. k6 shares the machine with the
+  service, so its own cost (0.55-0.57 ms of CPU per request) limits the reachable rate to about 5,300-5,500/s.
+- **Seconds-long stalls are not explained.** In production they would be found with continuous profiling, GC and JIT
+  logs, and per-instance CPU metrics across many instances. The mitigations would be headroom (scale out before
+  about 50-60% CPU), load shedding (a concurrency limit that rejects fast), and more cores per instance. None is
+  built here.
+- **CI has never run** (no remote): [UNVERIFIED].
+- **No soak test** (hours at a steady rate, for leaks and slow drifts), no multi-instance test, no test against a
+  real Redis cluster or a database at production size.
+- **What the numbers show is the mechanism**, not production capacity.
+
+### Defend it
+1. **How did you find the bottleneck?** Metrics first, which ruled out the pool (0.014 busy connections) and Redis
+   (0.05 ms GETs). Then a CPU profile under load. It showed validation at 42% of the CPU, which nobody had guessed.
+   Fixing the profile's top item cut CPU per request 24%; the next one, 18% more.
+2. **How do you know a fix is real and not noise?** Interleaved runs, 3 per build, compared by min-max ranges. The
+   A/A-like spread of the same build is the noise floor. CPU per request fell from 0.211 [0.202-0.214] to 0.132
+   [0.131-0.139] ms, with no overlap. The p50 change was within noise, and is reported as such.
+3. **Why an open model?** A closed-model generator waits for slow responses and so sends less when the server is
+   struggling. It hides exactly the stalls you want to see (coordinated omission). An open model keeps the
+   schedule, and k6 counts what it could not send.
+4. **Why does the app get one core and k6 five?** So the service saturates first. On 2 cores the generator would have
+   been the limit. Any run where k6 averages over 60% of its cores is thrown out.
+5. **What are the p50, p95, p99, throughput and error rate?** At 2,000/s after both fixes: p50 0.204, p95 0.938, p99
+   3.208 ms, 2,000/s served, 0 errors. Capacity on one core: at least 5,800-6,000/s served, up from about 4,600-4,800.
+   Hardware: Apple M4, Docker Desktop, one pinned core.
+6. **What breaks first, and what would you do in production?** Stalls: seconds-long freezes when a small trigger
+   meets too little headroom and the backlog feeds itself. Keep headroom (autoscale before 50-60% CPU), shed load
+   with a concurrency limit, give each instance more than one core, and profile continuously to find the trigger.
+7. **Why not just cap Tomcat's threads?** It was measured twice (steady, and after an injected freeze) and made no
+   difference beyond noise. It would also break the bulkhead's assumption from Phase 7.
+
+Easy to get wrong:
+1. Letting the generator be the bottleneck.
+2. A closed-model test that hides stalls.
+3. One run per build.
+4. Reading `_max` as the per-scrape maximum.
+5. Server-side latency that starts after the queue.
+6. Assuming the plan's suspects are the bottleneck.
+7. Counters created on first use.
+8. A pre-warm that depends on the rate.
+
+### Initiative 1 retrospective
+**What we built.** A discount service that answers "what discount does this user get on these 40 products?":
+- from a precomputed entitlement, cached in Redis (Phases 1-3);
+- kept up to date from Kafka, with exactly-once effects (Phase 4);
+- with campaign budgets that cannot be overspent (Phase 5);
+- with hash-bucketed experiments and an SRM check (Phase 6);
+- shipped through shadow, canary and a kill switch (Phase 7);
+- measured and tuned under load (Phase 8).
+
+**The plan's six questions, short answers.**
+1. *Why precompute and cache instead of calling the order service?* Reads vastly outnumber writes, and the order
+   service was built for checkout. A slow order service took every thread until a bulkhead was added (Phase 7, F1).
+   The precomputed path costs about 0.13 ms of CPU per request (Phase 8).
+2. *Cache stampede?* Single-flight loading (Caffeine) per JVM, plus negative caching and TTL jitter. A cross-instance
+   version needs a lease in Redis (Phase 3).
+3. *Two requests and the last unit of budget?* One conditional `UPDATE ... WHERE budget_remaining >= :amt` and its
+   row count. The naive read-then-write gave away 4× the budget in our test (Phase 5).
+4. *Why hash-based bucketing?* Same user, same variant, everywhere, with no stored assignment and no lookup.
+   Raising traffic only adds users (Phase 6).
+5. *An event processed twice, or before the user exists?* Twice: a dedupe table plus a version guard in one
+   transaction make it a no-op. Before the user exists: parked on a retry topic, then the DLT (Phase 4).
+6. *Why commit the offset after the database commit, and what does it cost?* A crash between the two replays the
+   event instead of losing it. That is at-least-once delivery, made harmless by the idempotent consumer. The cost is
+   duplicates to dedupe, and a dedupe table that grows (Phase 4).
+
+**What went well.**
+- Writing down every wrong assumption as it happened.
+- Differential tests for every rewrite: they caught real mistakes, twice in Phase 8 alone.
+- Adversarial reviews, which found real defects in every phase they ran.
+- Measuring before believing: the Phase 8 bottleneck was nowhere near the obvious suspects.
+
+**What went badly.**
+- Measurement hygiene was learned the hard way. The laptop slept mid-run, Low Power Mode was on, a stale image was
+  measured, the generator was the limit, and probe data was overwritten.
+- The harness needed two reviews before its numbers could be trusted.
+- The tail stalls took a full day and are still not explained.
+
+**What I would do differently.**
+- Build the run procedure (commit-tagged image, validity verdict, interleaving, raw data kept per session) before the
+  first measurement.
+- Give every instrument a coverage check ("was this measured at all?") so missing data cannot read as zero.
+
+**What production would add.** Covered per phase under "Where it differs from production". In short: many instances
+and real traffic, an admin API with an audit trail for flags, experiments and campaigns, automated canary analysis, a
+circuit breaker, reconciliation jobs, and CI that has actually run.
 
 ---
 
@@ -1565,6 +1662,7 @@ Notes so far:
 
 | Term | Meaning |
 |---|---|
+| `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
 | A/A test | An experiment whose arms are identical; about α of them should look "significant" by chance, which checks the analysis |
 | Advertised listener (Kafka) | The address a broker tells clients to connect to; it must be reachable, never `0.0.0.0` |
 | At-least-once delivery | Every message arrives one or more times; duplicates are normal |
@@ -1576,13 +1674,19 @@ Notes so far:
 | Caffeine | An in-process Java cache library; here used for single-flight loading and the rule cache |
 | Canary | Serving a new code path to a small share of real users first (1%, then 5%, ...) and watching errors, latency and mismatches before going further |
 | Circuit breaker | Stops calling a dependency for a while after it fails repeatedly, then tries again; not built here (only a bulkhead and timeouts) |
-| Connect timeout | How long to wait for a TCP connection to open (200 ms for the order service) |
+| Closed model (load test) | A fixed number of virtual users, each waiting for its reply before the next request; it sends less when the server slows down |
 | Compensation | Undoing a step that already happened (here: `release` a Redis reservation) |
 | Conditional update | An `UPDATE ... WHERE <condition>` whose affected-row count tells you if the condition held |
 | Confidence interval (95%) | A range built so that 95% of such ranges contain the true difference |
+| Connect timeout | How long to wait for a TCP connection to open (200 ms for the order service) |
+| Coordinated omission | A load generator that waits for slow replies stops measuring exactly the slow moments; an open model avoids it |
 | Correlation ID | An ID attached to one request and printed in every log line it produces |
+| Coverage floor | The minimum share of lines and branches the tests must execute, or the build fails (JaCoCo here: 93% / 78%) |
+| cpuset | Pinning a container to specific CPU cores, instead of a CPU-time limit (`cpus:`) that throttles in 100 ms periods |
 | Dead-letter topic (DLT) | Where messages go after they fail permanently, with the error in the headers |
 | Deadlock | Two transactions each waiting for a lock the other holds; avoided by a consistent lock order |
+| Differential test | Runs the new code and the old code it replaces on the same inputs and requires identical answers |
+| Dropped iteration (k6) | A request an open-model test should have started on schedule but could not (no free virtual user); the run is then INVALID here |
 | Epoch / fencing token | A number that identifies a version of some state; an action carrying an old one is refused |
 | Exactly-once effects | The result is as if each message was applied once, even if it was delivered several times |
 | Exposure | The record that a user was assigned to a variant (here: one row per user per experiment) |
@@ -1597,17 +1701,24 @@ Notes so far:
 | Idempotent | Doing it twice has the same effect as doing it once |
 | Intent to treat | Count everyone who was assigned, whatever happened afterwards, so failures cannot change who is in an arm |
 | JdbcClient | Spring's fluent API for plain SQL |
+| JFR (Java Flight Recorder) | The JVM's built-in low-overhead profiler; it samples stacks to show where CPU time goes |
 | Jitter | Random spread added to a value (here ±20% on TTLs) |
 | Kill switch | A flag change that moves all traffic back to the old path at once; here `rollout_pct = 0`, seen by each instance within about the 5 s flag refresh |
+| Knee | The load at which latency stops being flat and starts climbing steeply; capacity is usually quoted just below it |
+| Little's law | Items in a system = arrival rate × time each spends; e.g. 3,000/s × 0.25 ms = 0.75 requests in flight on average |
 | Liveness / readiness probe | Health endpoints: "restart me if this fails" / "don't send me traffic yet" |
 | Lost update | Two writers read the same value and the second write overwrites the first |
 | Lua script (Redis) | Code that Redis runs atomically, with no other command in between |
 | MDC | Per-thread logging context (holds the correlation ID) |
+| Metastable failure | An overload that keeps itself going after its trigger is gone (a backlog makes each request cost more, so the backlog never drains) |
 | Micrometer / Prometheus | Metrics library / metrics server that scrapes `/actuator/prometheus` |
 | Murmur3 | A fast, non-cryptographic hash with good avalanche; the same in every language that implements it |
 | N+1 | Doing one query per item instead of one query for all items |
+| Native histogram (Prometheus) | A histogram with automatically chosen, fine buckets in one series; k6 exports its latency this way |
 | Negative caching | Caching "this does not exist" so repeated misses skip the database |
+| Noise floor | How much the same build varies from run to run; a difference smaller than that is not evidence |
 | Offset (Kafka) | A consumer's position in a partition; committing it means "done up to here" |
+| Open model (load test) | Requests start at a fixed rate whatever the server does, like independent real users |
 | p-value | How likely a difference at least this large would be if there were really no difference |
 | p50 / p95 / p99 | Latency that 50% / 95% / 99% of requests are faster than |
 | Partition (Kafka) | An ordered slice of a topic; messages with the same key go to the same partition |
@@ -1617,8 +1728,8 @@ Notes so far:
 | Ramp | Raising an experiment's traffic in steps (10% → 50% → 100%) |
 | Read committed | PostgreSQL's default isolation: each statement sees data committed before it began |
 | Read timeout | How long to wait for a response once connected (500 ms for the order service); after it, the call is given up |
-| `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
 | Row lock | A lock PostgreSQL holds on a row being updated, until the transaction ends |
+| Safepoint (JVM) | A moment when all Java threads are stopped, e.g. for a GC pause; its length is time no request makes progress |
 | Sample-ratio mismatch (SRM) | The observed split between arms differs from the configured one more than chance allows; the result is then not trustworthy |
 | SCAN vs KEYS (Redis) | SCAN iterates in small batches; KEYS walks everything at once and blocks Redis |
 | Sentinel | A special value meaning "known absent" (here `__absent__`) |
@@ -1635,6 +1746,7 @@ Notes so far:
 | Upsert / `ON CONFLICT` | Insert, or update if the key exists, in one statement |
 | Variant / arm | One version of the experience in an experiment (control is the unchanged one) |
 | Version guard | Apply a change only if its version is newer than the stored one |
+| Zipf distribution | A skewed distribution where the k-th most popular item gets a share proportional to 1/k^s; a few users are very hot |
 
 ---
 
@@ -1644,7 +1756,7 @@ Notes so far:
 |---|---|---|
 | Redis budget (Option B) can overspend if a reload happens while reservations are in flight | Real, bounded by the in-flight amount; Option B is not the default for this reason | Phase 5 |
 | After any Redis restart every campaign must be invalidated (a stale AOF/RDB restore brings back spent budget) | Runbook item, not automated | Phase 5 / Initiative 4 |
-| Redis must run with `noeviction` for budget keys | Required but not configured or enforced | Phase 5 / Initiative 4 |
+| Redis must run with `noeviction` for budget keys | Set only in the Compose `load` profile (512 MB); not enforced by the app | Phase 5 / Initiative 4 |
 | No reconciliation job (`budget_total − SUM(redemptions)` vs ledger) | Drift would go unnoticed | Phase 5 |
 | No campaign admin API, so nothing calls `invalidate()` on pause/edit | Redis mode keeps spending after a pause | Phase 5 |
 | Pool size vs row lock not separated in the SQL throughput numbers | The causal claim is unproven ([TBD]) | Phase 5 |
@@ -1653,7 +1765,13 @@ Notes so far:
 | Kafka image pinned to 3.8.1 (3.9.0 fails with Testcontainers 1.21.4, cause [UNVERIFIED]) | Revisit when upgrading Testcontainers | Phase 4 |
 | Bad rule params fail at evaluation time (a 500 for the users that rule matches; a cold start fails); same-type, same-priority rules tie unpredictably | Should be validated when rules are written | Phases 2-3 |
 | Single-flight is per JVM | N instances → N loads for a cold key | Phase 3 |
-| No CI, Dockerfile, coverage floor, Prometheus/Grafana in compose; k6 not installed (`brew install k6`); the Python analysis tests are not run by `mvn verify` | Needed by Phase 8 / Initiative 4 | — |
+| CI (`.github/workflows/ci.yml`) has never run: the repo has no remote | [UNVERIFIED] that it passes on GitHub's runners | Phase 8 |
+| Seconds-long tail stalls on one core at 3,000/s (metastable overload); trigger [UNVERIFIED] (JIT/GC bursts are candidates); the fixed build has them too, less often in the runs we have | Capacity within the p99 SLO is noisy (2× between two runs of one build); production needs headroom, load shedding and more cores | Phase 8 |
+| No load shedding or concurrency limit: under overload requests queue in Tomcat (up to 200 threads) instead of being rejected fast | A small trigger can turn into a long stall | Phase 8 / Initiative 4 |
+| The load generator's own limit is about 5,300-5,500/s (k6 at 60% of 5 cores); the fixed build's ceiling is above what was reached ([TBD]) | Capacity above 6,000/s cannot be measured on this laptop | Phase 8 |
+| One Micrometer counter lookup per item remains on the evaluate path | Small (not profiled separately, [TBD]); register the counters once | Phase 8 |
+| run.sh migrating a fresh database volume was not run (it would delete the local volume) | [UNVERIFIED] | Phase 8 |
+| A partial build (`-DskipITs`, `-DskipTests`) merges an older JaCoCo data file | Only a full `verify` is a coverage measurement (CI always runs it) | Phase 8 |
 | 16 GB RAM may be tight for the Initiative 2 stack (PostgreSQL, Redis, Kafka, ScyllaDB, Dragonfly, Prometheus, Grafana) | Start only what each phase needs | Initiative 2 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |
 | Large campaigns: `load.lua` loads every user key in one call | Needs batching; the size where it becomes a problem is not measured ([TBD]) | Phase 5 |
