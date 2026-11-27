@@ -1,4 +1,7 @@
 -- SYNTHETIC load-test population (Phase 8). Not real users, not a migration: test data only.
+-- The tables come from the app's Flyway migrations, so on a fresh database volume run `infra/load/run.sh` once first
+-- (it builds the image and starts the app to migrate when the schema is missing), or this fails with
+-- `relation "entitlements" does not exist`. Then:
 --   docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -v n=1000000 -f - < infra/load/seed.sql
 -- Users are 'lt-1' .. 'lt-<n>'; k6 draws rank k with Zipf probability and asks for 'lt-<k>'.
 -- The mix (my choice, synthetic) is decided by a hash of the ID, so it is unrelated to the Zipf rank:

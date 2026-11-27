@@ -13,7 +13,10 @@
 // - Every request carries an X-Correlation-Id, as a request from an upstream service would.
 //
 // MODE=prewarm: PREWARM_REQS requests as fast as PREWARM_VUS loops allow (closed model, NOT measured). A fixed COUNT
-//               puts the cache in the same state whatever RATE the measured run uses (run.sh runs it first).
+//               puts the cache in the same state at the END of the pre-warm whatever RATE follows (run.sh runs it
+//               first). The steady warm-up that follows runs at RATE for WARMUP, so at the START of the measured
+//               window the cache has seen 120,000 + WARMUP x RATE requests: the same state only for runs at the same
+//               RATE (the Phase 8 A/Bs), not across rates (Phase 8 review).
 // MODE=steady:  a warm-up scenario at RATE for WARMUP (JIT, connection pools, the 30 s negative cache), then the
 //               measured scenario at RATE for DURATION. Only {scenario:measure} numbers count.
 // MODE=ramp:    ramping-arrival-rate through STAGES ("rate:duration,..."), to find where latency or errors break.
@@ -33,7 +36,8 @@ const ZIPF_S = positive('ZIPF_S', 1.0);
 const RATE = int('RATE', 500, 1);
 const WARMUP = duration('WARMUP', '60s');
 const DURATION = duration('DURATION', '120s');
-const STAGES = parseStages(__ENV.STAGES || '500:20s,500:40s,1000:20s,1000:40s');
+const STAGES_SPEC = __ENV.STAGES || '500:20s,500:40s,1000:20s,1000:40s';
+const STAGES = parseStages(STAGES_SPEC);
 const PREWARM_REQS = int('PREWARM_REQS', 120000, 1);
 const PREWARM_VUS = int('PREWARM_VUS', 32, 1);
 const VUS = int('VUS', 200, 1);   // pre-allocated: adding VUs mid-run makes k6 drop iterations (ramp-base-1)
@@ -186,7 +190,7 @@ export function handleSummary(data) {
   for (const [k, v] of Object.entries(__ENV)) if (k.startsWith('META_')) provenance[k.slice(5).toLowerCase()] = v;
   const meta = { run: RUN, mode: MODE, rate: RATE, warmup: WARMUP, duration: DURATION, window_s: window,
     expected_ms: expectedMs, ran_ms: ranMs, complete, valid, reasons, throughput_per_s: throughput,
-    stages: MODE === 'ramp' ? __ENV.STAGES || null : null, prewarm_reqs: MODE === 'prewarm' ? PREWARM_REQS : null,
+    stages: MODE === 'ramp' ? STAGES_SPEC : null,   // the stages used, default included (ramp_steps.py reads them) prewarm_reqs: MODE === 'prewarm' ? PREWARM_REQS : null,
     users: USERS, zipf_s: ZIPF_S, items: ITEMS, slo_p99_ms: SLO_P99_MS, vus: VUS, max_vus: MAX_VUS,
     base_url: BASE_URL, ...provenance };
   const ms = (v) => (v === undefined || v === null ? 'n/a' : v.toFixed(2));

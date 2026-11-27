@@ -556,7 +556,7 @@
   {
    "id": 10,
    "type": "timeseries",
-   "title": "CPU (share of the app's 4 cores) and GC",
+   "title": "CPU (process_cpu_usage, as the JVM reports it) and GC",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"

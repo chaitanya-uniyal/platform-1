@@ -60,6 +60,12 @@ fi
   || refuse "FREEZE_MS and FREEZE_AT must be whole numbers (milliseconds, seconds)"
 
 # 2. The code being measured: HEAD, built now, in an image tagged with the commit.
+# The harness (k6 scripts, SQL, analysis) is read live from infra/, so it must be committed whatever BUILD is; the
+# first version checked only when building, and ab.sh always passes BUILD=0 (found in the Phase 8 review).
+harness_sha=$(git -C "$REPO" rev-parse --short=12 HEAD)
+harness_dirty=$(git -C "$REPO" status --porcelain -- infra | wc -l | tr -d ' ')
+[[ "$harness_dirty" == 0 || "${ALLOW_DIRTY:-0}" == 1 ]] \
+  || refuse "uncommitted changes under infra/ (the load model and analysis a result used must be committed). ALLOW_DIRTY=1 to override."
 if [[ "${BUILD:-1}" == 1 ]]; then
   dirty=$(git -C "$REPO" status --porcelain -- discount-service infra | wc -l | tr -d ' ')
   [[ "$dirty" == 0 || "${ALLOW_DIRTY:-0}" == 1 ]] \
@@ -76,6 +82,14 @@ image_id=$(docker image inspect -f '{{.Id}}' "$APP_IMAGE")
 image_sha=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$APP_IMAGE")
 
 # 3. A known state: switches back to their seed, empty Redis, a fresh JVM from that image.
+# On a fresh database volume the tables do not exist until the app's Flyway runs: start it once to migrate (the
+# fresh JVM for the measurement is still created below). Without this, reset.sql failed with `relation
+# "feature_flags" does not exist` before the app was ever started (found in the Phase 8 review).
+schema=$("${dc[@]}" exec -T postgres psql -U discount -d discount -tAc "SELECT to_regclass('public.feature_flags') IS NOT NULL")
+if [[ "$schema" != t ]]; then
+  echo "run.sh: no schema yet; starting the app once so Flyway creates it"
+  "${dc[@]}" up -d --no-deps --wait app
+fi
 "${dc[@]}" exec -T postgres psql -U discount -d discount -q -f - < load/reset.sql > /dev/null
 "${dc[@]}" exec -T redis redis-cli FLUSHALL > /dev/null
 if [[ "${RESTART:-1}" == 1 ]]; then
@@ -97,6 +111,7 @@ sampler=$!
 trap 'kill "$sampler" 2> /dev/null || true' EXIT
 
 meta=(-e "META_GIT_SHA=$image_sha" -e "META_IMAGE_ID=$image_id" -e "META_APP_IMAGE=$APP_IMAGE"
+      -e "META_HARNESS_SHA=$harness_sha" -e "META_HARNESS_DIRTY=$harness_dirty"
       -e "META_JAVA_TOOL_OPTIONS=$jvm" -e "META_RESTART=${RESTART:-1}" -e "META_POWER=$power"
       -e "META_BATTERY=$battery" -e "META_LOW_POWER_MODE=$lpm"
       -e "META_HOST=$(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores, $(( $(sysctl -n hw.memsize) / 1073741824 )) GB"
