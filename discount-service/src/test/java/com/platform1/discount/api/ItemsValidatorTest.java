@@ -2,6 +2,7 @@ package com.platform1.discount.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import jakarta.validation.MessageInterpolator;
 import jakarta.validation.Valid;
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
@@ -15,7 +16,10 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -38,16 +42,43 @@ class ItemsValidatorTest {
                 @NotNull @DecimalMin("0.00") @Digits(integer = 7, fraction = 2) BigDecimal listPrice) {}
     }
 
-    private static final ValidatorFactory FACTORY = Validation.buildDefaultValidatorFactory();
-    private static final Validator VALIDATOR = FACTORY.getValidator();
+    /**
+     * One validator per locale, each with an interpolator fixed to it, as Spring's LocaleContextMessageInterpolator is
+     * per request (Accept-Language); independent of the JVM's default locale. German is there because the first
+     * version of fix 1 hard-coded the English text and so lost the localisation (found in the Phase 8 review).
+     */
+    private static final List<ValidatorFactory> FACTORIES = new ArrayList<>();
+    private static final Map<Locale, Validator> VALIDATORS = new LinkedHashMap<>();
+
+    static {
+        for (Locale locale : List.of(Locale.ENGLISH, Locale.GERMAN)) {
+            var config = Validation.byDefaultProvider().configure();
+            MessageInterpolator base = config.getDefaultMessageInterpolator();
+            ValidatorFactory factory = config.messageInterpolator(new MessageInterpolator() {
+                @Override
+                public String interpolate(String template, Context context) {
+                    return base.interpolate(template, context, locale);
+                }
+
+                @Override
+                public String interpolate(String template, Context context, Locale ignored) {
+                    return base.interpolate(template, context, locale);
+                }
+            }).buildValidatorFactory();
+            FACTORIES.add(factory);
+            VALIDATORS.put(locale, factory.getValidator());
+        }
+    }
 
     @AfterAll
     static void close() {
-        FACTORY.close();
+        FACTORIES.forEach(ValidatorFactory::close);
     }
 
+    // "\u0000", "\u001F": blank for @NotBlank's trim(), not for String.isBlank(); " ", "　": the reverse
     private static final String[] IDS = {"p1", "sku-123", "promo-sku-1", "a.b:c_d-e", "x".repeat(64), "x".repeat(65),
-        "", " ", "  ", "a b", "p\u0000", "é", "tab\t", "semi;colon", null};
+        "", " ", "  ", "a b", "p\u0000", "\u0000", "\u001F", " ", "　", " 　", "é", "tab\t", "semi;colon",
+        null};
     private static final BigDecimal[] PRICES = {bd("0"), bd("0.00"), bd("19.99"), bd("1.5"), bd("1.500"), bd("100.0000"),
         bd("-0.01"), bd("-1"), bd("1.005"), bd("9999999.99"), bd("1234567.891"), bd("12345678"), bd("1E+6"),
         bd("1E+7"), bd("0.001"), bd("-0.00"), null};
@@ -56,8 +87,8 @@ class ItemsValidatorTest {
         return new BigDecimal(s);
     }
 
-    private static Set<String> violations(Object request) {
-        return VALIDATOR.validate(request).stream()
+    private static Set<String> violations(Validator validator, Object request) {
+        return validator.validate(request).stream()
                 .map(v -> v.getPropertyPath() + " | " + v.getMessage())
                 .collect(Collectors.toSet());
     }
@@ -75,9 +106,22 @@ class ItemsValidatorTest {
                 before.add(new Annotated.Item(s[0], price));
             }
         }
-        Set<String> expected = violations(new Annotated("u1", before));
-        assertThat(violations(new EvaluateRequest("u1", now))).as("items %s", spec.stream()
-                .map(s -> s == null ? "null" : "[" + s[0] + ", " + s[1] + "]").toList()).isEqualTo(expected);
+        VALIDATORS.forEach((locale, validator) -> {
+            Set<String> expected = violations(validator, new Annotated("u1", before));
+            assertThat(violations(validator, new EvaluateRequest("u1", now))).as("%s items %s", locale, spec.stream()
+                    .map(s -> s == null ? "null" : "[" + s[0] + ", " + s[1] + "]").toList()).isEqualTo(expected);
+        });
+    }
+
+    @Test
+    void itemMessagesFollowTheLocale() {
+        List<EvaluateRequest.Item> items = new ArrayList<>();
+        items.add(new EvaluateRequest.Item("p1", null));
+        items.add(new EvaluateRequest.Item("p2", new BigDecimal("-1.000")));
+        assertThat(violations(VALIDATORS.get(Locale.GERMAN), new EvaluateRequest("u1", items))).containsExactlyInAnyOrder(
+                "items[0].listPrice | darf nicht null sein",
+                "items[1].listPrice | muss größer oder gleich 0.00 sein",
+                "items[1].listPrice | numerischer Wert außerhalb des gültigen Bereichs (<7 digits>.<2 digits> erwartet)");
     }
 
     @Test

@@ -4,6 +4,8 @@ import jakarta.validation.ConstraintValidator;
 import jakarta.validation.ConstraintValidatorContext;
 import java.math.BigDecimal;
 import java.util.List;
+import org.hibernate.validator.constraintvalidation.HibernateConstraintValidatorContext;
+import org.hibernate.validator.messageinterpolation.ExpressionLanguageFeatureLevel;
 
 /**
  * Checks every item of an evaluate request in one pass.
@@ -17,15 +19,19 @@ import java.util.List;
  * <p><b>Same contract.</b> The rules, messages and paths equal those of the annotations they replace
  * ({@code @NotNull} item; {@code productId}: {@code @NotBlank} + {@code @Pattern(Ids.PATTERN)}; {@code listPrice}:
  * {@code @NotNull} + {@code @DecimalMin("0.00")} + {@code @Digits(integer = 7, fraction = 2)}), including
- * {@code @Digits}' counting of trailing zeros. {@code ItemsValidatorTest} checks that against the annotations
- * themselves on generated inputs.
+ * {@code @Digits}' counting of trailing zeros, {@code @NotBlank}'s {@code trim()}, and messages in the request's locale.
+ * {@code ItemsValidatorTest} checks that against the annotations themselves on generated inputs, in two locales.
  */
 public class ItemsValidator implements ConstraintValidator<ValidItems, List<EvaluateRequest.Item>> {
 
-    static final String NOT_NULL = "must not be null";
-    static final String NOT_BLANK = "must not be blank";
-    static final String MIN_PRICE = "must be greater than or equal to 0.00";
-    static final String DIGITS = "numeric value out of bounds (<7 digits>.<2 digits> expected)";
+    // The annotations' own message keys, not their English text: the interpolator resolves them in the request's
+    // locale (Accept-Language), as it did for the annotations. The first version used the English literals, so a
+    // German client got German userId errors but English item errors (found in the Phase 8 review).
+    static final String NOT_NULL = "{jakarta.validation.constraints.NotNull.message}";
+    static final String NOT_BLANK = "{jakarta.validation.constraints.NotBlank.message}";
+    static final String MIN_PRICE = "{jakarta.validation.constraints.DecimalMin.message}";
+    static final String DIGITS = "{jakarta.validation.constraints.Digits.message}";
+    private static final String MIN_PRICE_VALUE = "0.00";
     private static final int MAX_INTEGER_DIGITS = 7;
     private static final int MAX_FRACTION_DIGITS = 2;
 
@@ -34,6 +40,12 @@ public class ItemsValidator implements ConstraintValidator<ValidItems, List<Eval
         if (items == null) {
             return true;   // @NotEmpty on the list reports it
         }
+        // what the DecimalMin and Digits messages refer to: {value}, ${inclusive}, {integer}, {fraction}
+        ctx.unwrap(HibernateConstraintValidatorContext.class)
+                .addMessageParameter("value", MIN_PRICE_VALUE)
+                .addExpressionVariable("inclusive", true)
+                .addMessageParameter("integer", MAX_INTEGER_DIGITS)
+                .addMessageParameter("fraction", MAX_FRACTION_DIGITS);
         boolean valid = true;
         for (int i = 0; i < items.size(); i++) {
             EvaluateRequest.Item item = items.get(i);
@@ -42,11 +54,13 @@ public class ItemsValidator implements ConstraintValidator<ValidItems, List<Eval
                 continue;
             }
             String id = item.productId();
-            if (id == null || id.isBlank()) {   // @NotBlank
+            // @NotBlank exactly: Hibernate Validator tests trim(), which strips chars <= U+0020 (NUL included) and
+            // no Unicode spaces; String.isBlank() differs on both (found in the Phase 8 review)
+            if (id == null || id.trim().isEmpty()) {
                 valid = fail(ctx, valid, NOT_BLANK, i, "productId");
             }
             if (id != null && !Ids.isValid(id)) {   // @Pattern (which, like here, accepts null)
-                valid = fail(ctx, valid, Ids.MESSAGE, i, "productId");
+                valid = fail(ctx, valid, Ids.MESSAGE, i, "productId");   // a template, as in @Pattern(message = ...)
             }
             BigDecimal price = item.listPrice();
             if (price == null) {
@@ -74,12 +88,16 @@ public class ItemsValidator implements ConstraintValidator<ValidItems, List<Eval
         return integerDigits <= MAX_INTEGER_DIGITS && fractionDigits <= MAX_FRACTION_DIGITS;
     }
 
-    private static boolean fail(ConstraintValidatorContext ctx, boolean validSoFar, String message, int index,
+    private static boolean fail(ConstraintValidatorContext ctx, boolean validSoFar, String template, int index,
                                 String property) {
         if (validSoFar) {
             ctx.disableDefaultConstraintViolation();
         }
-        var builder = ctx.buildConstraintViolationWithTemplate(escape(message));
+        // Expression Language is off for custom violations by default; the DecimalMin message needs it for its
+        // ${inclusive ? ...}. VARIABLES is the narrowest level: only the variables set above, nothing from the request.
+        var builder = ctx.unwrap(HibernateConstraintValidatorContext.class)
+                .buildConstraintViolationWithTemplate(template)
+                .enableExpressionLanguage(ExpressionLanguageFeatureLevel.VARIABLES);
         if (property == null) {
             // the null element itself: the same "items[3].<list element>" path that List<@NotNull Item> produced
             builder.addContainerElementNode("<list element>", List.class, 0).inIterable().atIndex(index)
@@ -88,10 +106,5 @@ public class ItemsValidator implements ConstraintValidator<ValidItems, List<Eval
             builder.addPropertyNode(property).inIterable().atIndex(index).addConstraintViolation();
         }
         return false;
-    }
-
-    /** The messages are literal text, not templates: escape the characters the interpolator would act on. */
-    private static String escape(String message) {
-        return message.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("$", "\\$");
     }
 }
