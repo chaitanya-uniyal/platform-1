@@ -126,6 +126,12 @@ def main():
     first = by_label(f"sum by (result) (increase(entitlement_cache_total[{half}]))", end - length / 2, "result")
     second = by_label(f"sum by (result) (increase(entitlement_cache_total[{half}]))", end, "result")
 
+    # one of these four per load; write_error / evict_error are extra events, not loads (Phase 8 review)
+    load_results = ("hit", "negative_hit", "miss", "error")
+    loads = {r: n for r, n in loads.items() if r in load_results}
+    first = {r: n for r, n in first.items() if r in load_results}
+    second = {r: n for r, n in second.items() if r in load_results}
+
     def miss_ratio(d):
         total = sum(d.values())
         return None if not total else (d.get("miss", 0) + d.get("error", 0)) / total

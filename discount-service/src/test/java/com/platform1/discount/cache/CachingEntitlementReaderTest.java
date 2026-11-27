@@ -42,11 +42,15 @@ class CachingEntitlementReaderTest {
         org.mockito.Mockito.doThrow(new RedisConnectionFailureException("down")).when(cache).put(any());
 
         assertThat(reader.find("u1")).contains(e);
+        // one load (a miss) plus a failed write-back: not two loads
+        assertThat(metrics.counter("entitlement.cache", "result", "miss").count()).isEqualTo(1.0);
+        assertThat(metrics.counter("entitlement.cache", "result", "write_error").count()).isEqualTo(1.0);
+        assertThat(metrics.counter("entitlement.cache", "result", "error").count()).isEqualTo(0.0);
     }
 
     @Test
     void everyResultSeriesExistsAtZeroBeforeTheFirstLoad() {
-        for (String result : new String[] {"hit", "negative_hit", "miss", "error"}) {
+        for (String result : new String[] {"hit", "negative_hit", "miss", "error", "write_error", "evict_error"}) {
             assertThat(metrics.find("entitlement.cache").tag("result", result).counter()).isNotNull()
                     .extracting(c -> c.count()).isEqualTo(0.0);
         }
@@ -71,6 +75,7 @@ class CachingEntitlementReaderTest {
     void evictionFailureDoesNotPropagate() {
         org.mockito.Mockito.doThrow(new RedisConnectionFailureException("down")).when(cache).evict("u1");
         reader.invalidate("u1"); // must not throw: the TTL bounds staleness
-        assertThat(metrics.counter("entitlement.cache", "result", "error").count()).isEqualTo(1.0);
+        assertThat(metrics.counter("entitlement.cache", "result", "evict_error").count()).isEqualTo(1.0);
+        assertThat(metrics.counter("entitlement.cache", "result", "error").count()).isEqualTo(0.0);
     }
 }

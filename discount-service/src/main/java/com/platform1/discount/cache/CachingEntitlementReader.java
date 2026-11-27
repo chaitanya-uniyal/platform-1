@@ -50,6 +50,9 @@ public class CachingEntitlementReader implements EntitlementReader {
     /**
      * entitlement.cache{result}, registered at startup: a series created at its first increment is invisible to
      * Prometheus increase() for that increment (Phase 8 lost a burst of 52 errors that way, as Phase 7 did mismatches).
+     * One of hit / negative_hit / miss / error (a failed READ) per load, so their sum is the number of loads;
+     * write_error (the write-back after a miss) and evict_error (invalidate) are extra events, not loads. Until the
+     * Phase 8 review both were counted as "error", so a miss whose write-back failed counted as two loads.
      */
     private final Map<String, Counter> results;
 
@@ -59,7 +62,7 @@ public class CachingEntitlementReader implements EntitlementReader {
         this.singleFlight = Caffeine.newBuilder().expireAfterWrite(Duration.ZERO).build(this::load);
         this.lookups = metrics.counter("entitlement.lookups");
         this.dbLoad = Timer.builder("entitlement.db.load").publishPercentileHistogram().register(metrics);
-        this.results = Stream.of("hit", "negative_hit", "miss", "error")
+        this.results = Stream.of("hit", "negative_hit", "miss", "error", "write_error", "evict_error")
                 .collect(Collectors.toUnmodifiableMap(r -> r, r -> metrics.counter("entitlement.cache", "result", r)));
     }
 
@@ -75,7 +78,7 @@ public class CachingEntitlementReader implements EntitlementReader {
             cache.evict(userId);
         } catch (RuntimeException e) {
             // The entry will expire via TTL; staleness is bounded by it. Count it so it is visible.
-            count("error");
+            count("evict_error");
             log.warn("Cache eviction failed for user {}", userId, e);
         }
     }
@@ -106,7 +109,7 @@ public class CachingEntitlementReader implements EntitlementReader {
             try {
                 fromDb.ifPresentOrElse(cache::put, () -> cache.putAbsent(userId));
             } catch (RuntimeException e) {
-                count("error");
+                count("write_error");
                 log.warn("Cache write failed for user {}", userId, e);
             }
         }
