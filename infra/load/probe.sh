@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Phase 8 diagnostic: StallProbe on the given cores, one container per core, so runs can be lined up against the
+# moments the CPU itself was missing (infra/load/stall_timeline.py).
+#
+#   infra/load/probe.sh start <seconds> <core> [<core> ...]
+#   infra/load/probe.sh collect          writes infra/k6/results/probe-<core>.txt and removes the probe containers
+#
+# The probe containers are not part of the stack, so a run.sh started meanwhile needs ALLOW_FOREIGN=1. The probe on the
+# app's core takes a little of its CPU (a wake-up every millisecond); a run with it is a diagnostic, and an A/B with it
+# must run it for every arm.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+results="$here/../k6/results"
+case "${1:-}" in
+  start)
+    secs=${2:?usage: probe.sh start <seconds> <core> [<core> ...]}
+    shift 2
+    (( $# >= 1 )) || { echo "probe.sh: name at least one core" >&2; exit 2; }
+    build="$results/probe-classes"
+    mkdir -p "$build"
+    "$(/usr/libexec/java_home -v 21)/bin/javac" --release 21 -d "$build" "$here/StallProbe.java"
+    for core in "$@"; do
+      docker rm -f "stall-probe-$core" > /dev/null 2>&1 || true
+      rm -f "$results/probe-$core.txt"
+      docker run -d --name "stall-probe-$core" --label platform1.probe=1 --cpuset-cpus "$core" -v "$build:/probe:ro" \
+        eclipse-temurin:21.0.8_9-jre-noble java -XX:+UseSerialGC -Xmx32m -cp /probe StallProbe 20 "$secs" > /dev/null
+    done
+    echo "probes on cores $* for ${secs}s; collect with: infra/load/probe.sh collect"
+    ;;
+  collect)
+    for id in $(docker ps -aq --filter label=platform1.probe=1); do
+      name=$(docker inspect -f '{{.Name}}' "$id")
+      core=${name#/stall-probe-}
+      docker logs "$id" > "$results/probe-$core.txt" 2>&1
+      docker rm -f "$id" > /dev/null
+      echo "probe-$core.txt: $(grep -c '^GAP ' "$results/probe-$core.txt" || true) gaps over 20 ms"
+    done
+    ;;
+  *) echo "usage: probe.sh start <seconds> <core> [<core> ...] | probe.sh collect" >&2; exit 2 ;;
+esac

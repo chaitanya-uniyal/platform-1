@@ -17,7 +17,8 @@
 # Redis, start a fresh JVM; pre-warm the cache with a fixed number of requests (same cache state at every RATE);
 # run k6; read the server side for the measured window (infra/load/server_stats.py), including the CPU of every
 # container from `docker stats`, and decide VALID or INVALID.
-# Output in infra/k6/results/ (git-ignored): <run>.json, <run>-prewarm.json, <run>-server.json, <run>-docker-stats.txt.
+# Output in infra/k6/results/ (git-ignored): <run>.json, <run>-prewarm.json, <run>-server.json, <run>-docker-stats.txt,
+# and <run>-jvm.log if APP_JAVA_OPTS sent a JVM log to /tmp/jvm.log.
 set -euo pipefail
 RUN=${1:?usage: run.sh <run-name>}
 # A laptop that sleeps mid-run produces garbage numbers (it happened twice: Phase 7 on battery, Phase 8 on AC).
@@ -31,7 +32,8 @@ cd "$INFRA"
 dc=(docker compose -f docker-compose.yml --profile load)
 RESULTS=k6/results
 mkdir -p "$RESULTS"
-rm -f "$RESULTS/$RUN.json" "$RESULTS/$RUN-prewarm.json" "$RESULTS/$RUN-server.json" "$RESULTS/$RUN-docker-stats.txt"
+rm -f "$RESULTS/$RUN.json" "$RESULTS/$RUN-prewarm.json" "$RESULTS/$RUN-server.json" "$RESULTS/$RUN-docker-stats.txt" \
+  "$RESULTS/$RUN-jvm.log"
 
 refuse() { echo "run.sh: refusing: $*" >&2; exit 2; }
 trap 'exit 130' INT
@@ -123,6 +125,8 @@ fi
 sleep 8   # one more scrape and one more docker stats sample after the last request
 kill "$sampler" 2> /dev/null || true
 wait "$sampler" 2> /dev/null || true   # reap it, so bash prints no "Terminated" job notice
+# A JVM log asked for with APP_JAVA_OPTS='-Xlog:...:file=/tmp/jvm.log...' is kept; the next run recreates the container.
+"${dc[@]}" cp app:/tmp/jvm.log "$RESULTS/$RUN-jvm.log" > /dev/null 2>&1 || true
 
 python3 load/server_stats.py "$RESULTS/$RUN.json" "$k6_end" "$RESULTS/$RUN-docker-stats.txt" > "$RESULTS/$RUN-server.json"
 python3 -c 'import json,sys; [print(l) for l in json.load(open(sys.argv[1]))["lines"]]' "$RESULTS/$RUN-server.json"
