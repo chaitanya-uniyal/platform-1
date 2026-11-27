@@ -137,27 +137,62 @@
       </plugin>
       <!-- Coverage floor (Phase 8, with CI). JaCoCo is the standard Java coverage agent; build-time only, nothing
            ships with the service. Not managed by the Spring Boot BOM, so the version is pinned here.
-           One data file for unit AND integration tests (prepare-agent sets argLine, which Surefire and Failsafe both
-           use), so the floor counts what the Testcontainers tests exercise too. -->
+           Unit tests (Surefire) and integration tests (Failsafe, Testcontainers) each write a FRESH data file
+           (append=false), merged in `verify`, so the floor counts both and only this build: with JaCoCo's default
+           (one file, append=true) a local `mvn verify` without `clean` added up every earlier run, and a deleted test
+           still counted (found in the Phase 8 review). -->
       <plugin>
         <groupId>org.jacoco</groupId>
         <artifactId>jacoco-maven-plugin</artifactId>
         <version>0.8.13</version>
         <executions>
           <execution>
-            <id>agent</id>
+            <id>agent-unit</id>
             <goals><goal>prepare-agent</goal></goals>
+            <configuration>
+              <destFile>${project.build.directory}/jacoco-ut.exec</destFile>
+              <append>false</append>
+            </configuration>
+          </execution>
+          <execution>
+            <id>agent-integration</id>
+            <goals><goal>prepare-agent-integration</goal></goals>
+            <configuration>
+              <destFile>${project.build.directory}/jacoco-it.exec</destFile>
+              <append>false</append>
+            </configuration>
+          </execution>
+          <execution>
+            <id>merge</id>
+            <phase>verify</phase>
+            <goals><goal>merge</goal></goals>
+            <configuration>
+              <fileSets>
+                <fileSet>
+                  <directory>${project.build.directory}</directory>
+                  <includes>
+                    <include>jacoco-ut.exec</include>
+                    <include>jacoco-it.exec</include>
+                  </includes>
+                </fileSet>
+              </fileSets>
+              <destFile>${project.build.directory}/jacoco.exec</destFile>
+            </configuration>
           </execution>
           <execution>
             <id>report</id>
             <phase>verify</phase>
             <goals><goal>report</goal></goals>
+            <configuration>
+              <dataFile>${project.build.directory}/jacoco.exec</dataFile>
+            </configuration>
           </execution>
           <execution>
             <id>floor</id>
             <phase>verify</phase>
             <goals><goal>check</goal></goals>
             <configuration>
+              <dataFile>${project.build.directory}/jacoco.exec</dataFile>
               <rules>
                 <rule>
                   <element>BUNDLE</element>
