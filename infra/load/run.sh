@@ -11,6 +11,10 @@
 #   APP_GC, APP_JAVA_OPTS    replace the collector / add JVM flags for this run (needs the default RESTART=1)
 #   RESTART=0                keep the running app container (and its JIT state)
 #   PREWARM=0                skip the fixed-count pre-warm
+#   FREEZE_MS=<ms> [FREEZE_AT=<s>]  failure injection: `docker pause` the app for FREEZE_MS, FREEZE_AT seconds after
+#                            the measured k6 run starts (default 90: 30 s into the window after a 60 s warm-up), and
+#                            write <run>-freeze.txt (epoch s: before pause, after pause, after unpause). The run is
+#                            then INVALID by design (dropped iterations); infra/load/freeze_recovery.py reads it.
 #   FORCE=1 / ALLOW_DIRTY=1 / ALLOW_FOREIGN=1   override the Low Power Mode / uncommitted-code / foreign-container checks
 #
 # Steps: refuse unsafe conditions; build the jar and an image tagged with the commit; reset the switches, flush
@@ -33,7 +37,7 @@ dc=(docker compose -f docker-compose.yml --profile load)
 RESULTS=k6/results
 mkdir -p "$RESULTS"
 rm -f "$RESULTS/$RUN.json" "$RESULTS/$RUN-prewarm.json" "$RESULTS/$RUN-server.json" "$RESULTS/$RUN-docker-stats.txt" \
-  "$RESULTS/$RUN-jvm.log"
+  "$RESULTS/$RUN-jvm.log" "$RESULTS/$RUN-freeze.txt"
 
 refuse() { echo "run.sh: refusing: $*" >&2; exit 2; }
 trap 'exit 130' INT
@@ -52,6 +56,8 @@ if [[ -n "${others// /}" && "${ALLOW_FOREIGN:-0}" != 1 ]]; then
 fi
 [[ "${RESTART:-1}" == 1 || -z "${APP_JAVA_OPTS:-}${APP_GC:-}" ]] \
   || refuse "APP_JAVA_OPTS / APP_GC only apply to a new container; drop RESTART=0"
+[[ -z "${FREEZE_MS:-}" || ( "$FREEZE_MS" =~ ^[0-9]+$ && "${FREEZE_AT:-90}" =~ ^[0-9]+$ ) ]] \
+  || refuse "FREEZE_MS and FREEZE_AT must be whole numbers (milliseconds, seconds)"
 
 # 2. The code being measured: HEAD, built now, in an image tagged with the commit.
 if [[ "${BUILD:-1}" == 1 ]]; then
@@ -116,8 +122,24 @@ args=()
 for v in MODE RATE WARMUP DURATION STAGES USERS ZIPF_S VUS MAX_VUS SLO_P99_MS; do
   if [[ -n "${!v:-}" ]]; then args+=(-e "$v=${!v}"); fi
 done
+if [[ -n "${FREEZE_MS:-}" ]]; then
+  app_id=$("${dc[@]}" ps -q app)
+  now() { python3 -c 'import time; print(f"{time.time():.3f}")'; }
+  (sleep "${FREEZE_AT:-90}"
+   t0=$(now); docker pause "$app_id" > /dev/null; t1=$(now)
+   sleep "$(python3 -c "print($FREEZE_MS / 1000)")"
+   docker unpause "$app_id" > /dev/null; t2=$(now)
+   echo "$t0 $t1 $t2" > "$RESULTS/$RUN-freeze.txt") &
+  freezer=$!
+  # never leave the app paused, whatever ends this script (a later run would find a frozen container)
+  trap 'kill "$sampler" "$freezer" 2> /dev/null || true; docker unpause "$app_id" > /dev/null 2>&1 || true' EXIT
+fi
 set +e; k6run "$RUN" ${args[@]+"${args[@]}"}; k6_exit=$?; set -e
 k6_end=$(date +%s)
+if [[ -n "${freezer:-}" ]]; then
+  wait "$freezer" 2> /dev/null || true
+  [[ -s "$RESULTS/$RUN-freeze.txt" ]] && echo "RESULT freeze injected: $(awk '{printf "pause issued %.3f, returned %.3f, unpaused %.3f (%.0f-%.0f ms)", $1, $2, $3, ($3-$2)*1000, ($3-$1)*1000}' "$RESULTS/$RUN-freeze.txt")"
+fi
 if [[ $k6_exit != 0 && $k6_exit != 99 ]] || [[ ! -s "$RESULTS/$RUN.json" ]]; then
   echo "RESULT run validity=INVALID (k6 exit=$k6_exit, or no summary written: aborted, crashed or bad parameters)"
   exit 3
