@@ -33,8 +33,16 @@ public class RulesEngine {
     }
 
     /**
-     * The rules active at {@code now}, grouped by strategy in precedence order and sorted by priority (highest
-     * first; the sort is stable, so equal priorities keep their catalog order, as before). A request prices its 40
+     * Within one rule type: the highest priority wins, and a tie goes to the smallest {@code rule_id}. Until the
+     * Initiative 1 audit a tie kept the catalog's order, which is whatever order PostgreSQL returned the rows in (the
+     * query has no ORDER BY), so two equal rules could swap winners between restarts: not the plan's "fixed precedence".
+     */
+    static final Comparator<DiscountRuleDefinition> WITHIN_TYPE =
+            Comparator.comparingInt(DiscountRuleDefinition::priority).reversed()
+                    .thenComparing(DiscountRuleDefinition::ruleId);
+
+    /**
+     * The rules active at {@code now}, grouped by strategy in precedence order and sorted {@link #WITHIN_TYPE}. A request prices its 40
      * items against the same rules at the same instant, so this filtering and sorting is done once per request, not
      * once per item and type (Phase 8: it was 13% of the CPU of a 40-item request).
      */
@@ -47,7 +55,7 @@ public class RulesEngine {
                     active.add(r);
                 }
             }
-            active.sort(Comparator.comparingInt(DiscountRuleDefinition::priority).reversed());
+            active.sort(WITHIN_TYPE);
             byStrategy.add(List.copyOf(active));
         }
         return new Plan(byStrategy);

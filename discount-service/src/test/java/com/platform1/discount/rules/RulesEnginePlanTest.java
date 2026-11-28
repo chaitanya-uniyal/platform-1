@@ -35,7 +35,7 @@ class RulesEnginePlanTest {
         for (DiscountRule strategy : sorted) {
             Optional<String> hit = rules.stream()
                     .filter(r -> r.type() == strategy.type() && r.isActiveAt(NOW))
-                    .sorted(Comparator.comparingInt(DiscountRuleDefinition::priority).reversed())
+                    .sorted(RulesEngine.WITHIN_TYPE)   // the old code plus the audit's tie-break by rule_id
                     .map(r -> strategy.match(context, productId, r).map(m -> {
                         BigDecimal percent = m.percent().min(MAX).setScale(2, RoundingMode.HALF_UP);
                         String reason = percent.compareTo(m.percent()) < 0 ? m.reason() + " (capped)" : m.reason();

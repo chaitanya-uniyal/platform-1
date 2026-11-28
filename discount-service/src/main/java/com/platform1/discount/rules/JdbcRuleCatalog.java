@@ -27,7 +27,7 @@ public class JdbcRuleCatalog implements RuleCatalog {
 
     @Override
     public List<DiscountRuleDefinition> allRules() {
-        return jdbc.sql("SELECT rule_id, type, params, priority, active_from, active_to, enabled FROM discount_rules")
+        return jdbc.sql("SELECT rule_id, type, params, priority, active_from, active_to, enabled FROM discount_rules ORDER BY rule_id")
                 .query(this::map)
                 .list();
     }

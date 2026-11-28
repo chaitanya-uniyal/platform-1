@@ -84,6 +84,18 @@ class RulesEngineTest {
     }
 
     @Test
+    void aTieOnTypeAndPriorityGoesToTheSmallestRuleIdWhateverTheLoadOrder() {
+        var b = rule("b-rule", RuleType.FIRST_ORDER, Map.of("percent", 25), 5);
+        var a = rule("a-rule", RuleType.FIRST_ORDER, Map.of("percent", 10), 5);
+        var c = rule("c-rule", RuleType.FIRST_ORDER, Map.of("percent", 30), 5);
+        for (List<DiscountRuleDefinition> order : List.of(List.of(a, b, c), List.of(c, b, a), List.of(b, c, a))) {
+            AppliedDiscount d = engine.evaluate(ctx(true, RepeatTier.NONE), "x", order, NOW);
+            assertThat(d.ruleId()).as("load order %s", order.stream().map(DiscountRuleDefinition::ruleId).toList())
+                    .isEqualTo("a-rule");
+        }
+    }
+
+    @Test
     void disabledAndExpiredRulesAreIgnored() {
         var disabled = new DiscountRuleDefinition("d", RuleType.FIRST_ORDER, Map.of("percent", 20), 1, null, null, false);
         var expired = new DiscountRuleDefinition("e", RuleType.FIRST_ORDER, Map.of("percent", 20), 1,
