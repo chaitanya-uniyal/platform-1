@@ -169,6 +169,8 @@ farming, and guest/account mismatches. The plan requires the definition to be wr
 | Cancelled | no | the user never got the goods |
 | Refunded | yes | otherwise buy → refund → rebuy farms the discount |
 | Guest order, not linked to an account | no, until linked | no user ID to key on |
+| First ever, or first on the app? | **first ever, on any channel** (web, app, ...) | the order service counts a user's orders across every channel, and `OrderStateChange` carries no channel; a per-channel rule would need a channel field in the event (decision written down in the Initiative 1 audit, 2026-11-28; the code already behaved this way) |
+| First after a cancelled order? | yes, if every earlier order was cancelled | a cancelled order does not count, so cancelling your only order makes you eligible again (`EntitlementTest#cancellingTheOnlyOrderRestoresEligibility`) |
 
 The order service sends an `OrderStateChange` with the user's current `countableOrderCount` and a per-user `version` that
 always increases. `Entitlement.apply` ignores any event whose version is not newer (it returns empty). Otherwise it
@@ -201,6 +203,7 @@ None planned by the plan for this phase.
 None (no performance work). Tests: 23 passing (`mvn -B verify`, re-run 2026-11-23 at commit `8fee0e0`).
 
 ### Where it differs from production
+**First, the honest frame (the plan's words):** one machine, synthetic data, no real traffic shape, no stakeholders and no on-call. The production version of this phase:
 We made the product decisions ourselves; no stakeholders negotiated them. The order service that would produce the
 count and version does not exist (it is simulated later). The tier thresholds are invented.
 
@@ -280,6 +283,7 @@ The two prices were checked again on 2026-11-24 against the Compose stack.
 Tests at the end of the phase: 53 (re-run at `f5b107f`).
 
 ### Where it differs from production
+**First, the honest frame (the plan's words):** one machine, synthetic data, no real traffic shape, no stakeholders and no on-call. The production version of this phase:
 No real catalog traffic, no authentication (it is an internal service). Rules and entitlements were in-memory
 placeholders until Phase 3 (`DefaultRuleCatalog`, `InMemoryEntitlementStore`), behind the ports `RuleCatalog` and `EntitlementReader`.
 
@@ -371,6 +375,7 @@ Only the counts above. The TTL tests assert that values fall within 470-725 s an
 Tests at the end of the phase: 62 unit + 15 integration (re-run at `6602a44`).
 
 ### Where it differs from production
+**First, the honest frame (the plan's words):** one machine, synthetic data, no real traffic shape, no stakeholders and no on-call. The production version of this phase:
 A single Redis and a single PostgreSQL, with no replication lag, network partitions or real key skew. Single-flight is
 per JVM: with N instances, a cold key can still cause N database reads. The cross-instance options (a lease in Redis,
 `SET lock NX PX`, or probabilistic early refresh, "XFetch") were not built because they add failure modes of their own.
@@ -459,6 +464,7 @@ None (consumer lag and throughput: [TBD]). Tests at the end of the phase: 64 uni
 Local check 2026-11-24: one event sent with `kafka-console-producer.sh` changed user u1 from first-order (20%) to BRONZE (5%).
 
 ### Where it differs from production
+**First, the honest frame (the plan's words):** one machine, synthetic data, no real traffic shape, no stakeholders and no on-call. The production version of this phase:
 A single broker with replication factor 1, no schema registry (JSON instead of Avro/Protobuf), no real user-service
 stream (tests register users), synthetic events. Failure modes not handled yet: a long database outage sends every
 event to the DLT once the attempts run out (4 by default); a failed eviction after commit leaves Redis stale until the TTL expires (counted as `entitlement.cache{result=error}`; since the Phase 8 review `result=evict_error`, so `error` means a failed read only).
@@ -601,6 +607,7 @@ The adversarial review (5 reviewers, each finding checked by 2 skeptics) found 1
 - **End-to-end Redis at 8 threads got slower** after the fix: an extra `EXISTS` per request, and a longer transaction.
 
 ### Where it differs from production
+**First, the honest frame (the plan's words):** one machine, synthetic data, no real traffic shape, no stakeholders and no on-call. The production version of this phase:
 A laptop and synthetic campaigns. A single PostgreSQL and Redis (no replicas, cluster or failover), Docker VM
 networking, a pool of 10. No reconciliation job, and no campaign admin API, so only tests call `invalidate()`.
 
@@ -874,6 +881,7 @@ Apple M4 (10 cores, 16 GB), Docker Desktop 8 GB, Python 3.9.6, 2026-11-24. All S
 - **Tests at the end of the phase:** 129 unit + 75 integration (`mvn -B verify`, 1:01 min), plus 18 Python tests.
 
 ### Where it differs from production
+**First, the honest frame (the plan's words):** one machine, synthetic data, no real traffic shape, no stakeholders and no on-call. The production version of this phase:
 A laptop, synthetic users and orders, one PostgreSQL, and no real traffic. The gaps are:
 - **One experiment at a time, by index.** Production runs many experiments in mutually exclusive layers (or
   namespaces), each with its own salt.
@@ -1210,6 +1218,7 @@ took 10 ms (`curl` `time_total`, one request each, not a benchmark).
 IST), plus 18 Python tests. The experiments (`*Experiment`) are not part of this count.
 
 ### Where it differs from production
+**First, the honest frame (the plan's words):** one machine, synthetic data, no real traffic shape, no stakeholders and no on-call. The production version of this phase:
 A laptop, a SIMULATED order service, SYNTHETIC users and orders, one instance. The gaps are:
 - **No flag admin API or audit.** Flags change by SQL; `updated_at` is the only record. Nothing says who changed a
   flag or why, and nothing prevents a jump from 5% to 50%.
@@ -1561,6 +1570,7 @@ run (`smoke-review-1`, 2026-11-27 23:04 IST, with probes and a 500 ms freeze): t
 `harness_sha=d57c26a7118c, harness_dirty=0`, and the probe files carried their span.
 
 ### Where it differs from production
+**First, the honest frame (the plan's words):** one machine, synthetic data, no real traffic shape, no stakeholders and no on-call. The production version of this phase:
 - **One laptop, one instance, one core.** Production runs many instances behind a load balancer, with autoscaling,
   and more than one core each (so GC and JIT threads do not compete with requests). The 1-core layout is a
   measurement choice, not a deployment recommendation.
