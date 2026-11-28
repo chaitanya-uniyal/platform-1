@@ -38,7 +38,7 @@ echo "== $project: tables before run.sh: $("${fresh[@]}" exec -T postgres psql -
 echo "== $project: run.sh (BUILD=0, a short run)"
 set +e
 COMPOSE_PROJECT_NAME=$project COMPOSE_OVERRIDE="$here/disposable.override.yml" PROMETHEUS_URL=http://localhost:19090 \
-  ALLOW_FOREIGN=1 BUILD=0 APP_IMAGE="$image" MODE=steady RATE=100 WARMUP=5s DURATION=15s PREWARM_REQS=2000 \
+  ALLOW_FOREIGN=1 BUILD=0 APP_IMAGE="$image" MODE=steady RATE=100 WARMUP=10s DURATION=40s PREWARM_REQS=2000 \
   "$here/run.sh" fresh-volume-1
 code=$?
 set -e

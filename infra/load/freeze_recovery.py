@@ -26,6 +26,8 @@ import urllib.parse
 import urllib.request
 
 PROMETHEUS = os.environ.get("PROMETHEUS_URL", "http://localhost:9090")   # another stack: fresh_volume_check.sh
+PROJECT = os.environ.get("COMPOSE_PROJECT_NAME", "infra")   # container names are <project>-<service>-1
+APP_CONTAINER = f"{PROJECT}-app-1"
 THRESHOLD_S = 0.05
 STABLE_PUSHES = 3
 STABLE_SLOW = 10   # slow requests per push that still count as recovered
@@ -53,7 +55,7 @@ def app_cpu(stats_file, start, end):
     xs = []
     for line in open(stats_file):
         f = line.split()
-        if len(f) > 2 and f[1] == "infra-app-1" and start <= int(f[0]) <= end and f[2].endswith("%"):
+        if len(f) > 2 and f[1] == APP_CONTAINER and start <= int(f[0]) <= end and f[2].endswith("%"):
             xs.append(float(f[2][:-1]) / 100)
     return statistics.mean(xs) if xs else None
 

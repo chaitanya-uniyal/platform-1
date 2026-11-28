@@ -25,6 +25,8 @@ import urllib.request
 from datetime import datetime
 
 PROMETHEUS = os.environ.get("PROMETHEUS_URL", "http://localhost:9090")   # another stack: fresh_volume_check.sh
+PROJECT = os.environ.get("COMPOSE_PROJECT_NAME", "infra")   # container names are <project>-<service>-1
+APP_CONTAINER = f"{PROJECT}-app-1"
 STEP = 5
 URI = 'uri="/v1/discounts/evaluate"'
 
@@ -95,7 +97,7 @@ def app_cpu_samples(results, run):
     if os.path.exists(path):
         for line in open(path):
             f = line.split()
-            if len(f) > 2 and f[1] == "infra-app-1" and f[2].endswith("%"):
+            if len(f) > 2 and f[1] == APP_CONTAINER and f[2].endswith("%"):
                 out.append((int(f[0]), float(f[2][:-1])))
     return out
 

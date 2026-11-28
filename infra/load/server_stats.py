@@ -29,6 +29,8 @@ import urllib.parse
 import urllib.request
 
 PROMETHEUS = os.environ.get("PROMETHEUS_URL", "http://localhost:9090")   # another stack: fresh_volume_check.sh
+PROJECT = os.environ.get("COMPOSE_PROJECT_NAME", "infra")   # container names are <project>-<service>-1
+APP_CONTAINER = f"{PROJECT}-app-1"
 EVAL = 'uri="/v1/discounts/evaluate"'
 APP_CORES = 1          # infra/docker-compose.yml: app cpuset 0
 K6_CORES = 5           # k6 cpuset 5-9
@@ -87,7 +89,7 @@ def container_cpu(stats_file, start, end):
         last_ts = ts if last_ts is None else max(last_ts, ts)
         stamps.append(ts)
         if start <= ts <= end:
-            name = re.sub(r"^infra-k6-run-.*", "k6", parts[1])
+            name = re.sub(rf"^{re.escape(PROJECT)}-k6-run-.*", "k6", parts[1])
             samples.setdefault(name, []).append(float(parts[2].rstrip("%")) / 100)
     mean = {n: sum(v) / len(v) for n, v in samples.items()}
     count = max((len(v) for v in samples.values()), default=0)
@@ -175,7 +177,7 @@ def main():
     v["container_cpu_cores_mean"] = cpu
     v["docker_stats_samples_in_window"] = samples
     rps = v["requests_per_s"]
-    v["app_cpu_ms_per_request"] = scaled(ratio(cpu.get("infra-app-1"), rps), 1000)
+    v["app_cpu_ms_per_request"] = scaled(ratio(cpu.get(APP_CONTAINER), rps), 1000)
     v["k6_cpu_ms_per_request"] = scaled(ratio(cpu.get("k6"), rps), 1000)
 
     reasons = []
