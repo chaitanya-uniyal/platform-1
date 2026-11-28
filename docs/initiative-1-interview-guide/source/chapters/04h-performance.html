@@ -1,0 +1,71 @@
+<h1 id="c11">3h. Performance</h1>
+<p class="part">1. Problem statement</p>
+<p>The budget is tens of milliseconds per page view. How fast is the service really? What breaks first? Where does
+the time go?</p>
+<p class="part">2. How the problem shows up</p>
+<ul>
+<li>Guesses: "it must be the database pool" or "it must be Redis".</li>
+<li>Load tests that lie: the generator waits for slow replies, so slowness hides.</li>
+<li>Noise: the same build gives different numbers on different runs.</li>
+</ul>
+<p class="part">3. How the team understands it</p>
+<ul>
+<li>Measure first. Profile before tuning.</li>
+<li>The test must load the service, not the load generator.</li>
+<li>Compare builds over repeated runs, not single runs.</li>
+</ul>
+<p class="part">4. How they reach the solution</p>
+<table>
+<thead><tr><th style="width:30%">Choice</th><th>Why (and what was rejected)</th></tr></thead>
+<tbody>
+<tr><td><b>Open model</b> (k6 sends at a fixed rate)</td><td>A closed model waits for replies, so it sends less when the server stalls. That hides the stall: coordinated omission.</td></tr>
+<tr><td><b>Skewed users</b> (Zipf, 1,000,000 synthetic users)</td><td>Real traffic has hot users. Uniform users would make the cache look worse than it is.</td></tr>
+<tr><td><b>40 products per request</b></td><td>The real request shape</td></tr>
+<tr><td>App on <b>1 core</b>, k6 on <b>5</b></td><td>With 2 app cores, k6 would have run out of CPU first</td></tr>
+<tr><td>VALID / INVALID verdict per run</td><td>A run that dropped requests or slept is not a measurement</td></tr>
+<tr><td><b>3 interleaved runs</b> per build</td><td>A difference counts only if the ranges do not overlap</td></tr>
+</tbody></table>
+<div class="analogy"><b>Analogy (coordinated omission).</b> You time a checkout queue, but only start the clock when a cashier
+is free. The worst waits are never recorded.</div>
+<p class="part">5. How it works</p>
+{{diagram:h_load}}
+<p>Then a CPU profile showed where the time went. Java Flight Recorder, the JVM's built-in profiler, samples what
+each thread is doing.</p>
+<p class="part">6. What I built and what I measured or tested</p>
+<ul>
+<li><b>Not the suspects:</b> the database pool was busy 0.014 connections on average. Redis was 2.1% of the CPU.</li>
+<li><b>The real bottleneck:</b> request validation was 42.2% of the CPU (40 items, about five checks each). Sorting
+the rules per item was 13.2%.</li>
+<li><b>Fix 1:</b> validate all items in one pass. <b>Fix 2:</b> sort the rules once per request, not per item.</li>
+</ul>
+<table>
+<thead><tr><th style="width:40%">At 2,000 requests/s (median of 3)</th><th>Before</th><th>After both fixes</th></tr></thead>
+<tbody>
+<tr><td>CPU per request</td><td>0.211 ms</td><td>0.132 ms</td></tr>
+<tr><td>Memory allocated</td><td>570.3 MB/s</td><td>144.0 MB/s</td></tr>
+<tr><td>p95 latency (client)</td><td>1.560 ms</td><td>0.938 ms</td></tr>
+<tr><td>Most requests/s served at full load</td><td>about 4,600-4,800</td><td>at least 5,800-6,000</td></tr>
+</tbody></table>
+<p class="small muted">Apple M4, one app core, Docker Desktop, synthetic users and traffic. Each fix has a test that compares it with the old code.</p>
+<p class="part">7. What I can defend</p>
+<div class="say"><b class="q">How did you find the bottleneck?</b>
+Metrics first. They ruled out the pool and Redis. Then a CPU profile under load. It showed validation at 42.2% of
+the CPU, which nobody had guessed. Fixing that, then rule sorting, cut CPU per request by 37%.</div>
+<div class="say"><b class="q">How do you know the gain is real, not noise?</b>
+I interleave runs: A, B, A, B, three of each. A change counts only if the ranges do not overlap. CPU per request went
+from 0.211 to 0.132 ms, with no overlap. The median latency change was within noise, and I say so.</div>
+<div class="say"><b class="q">What is an open model?</b>
+The generator starts requests on a schedule, whether or not earlier ones finished. Real users do not wait for each
+other. So stalls show up as slow requests, not as fewer requests.</div>
+<div class="say"><b class="q">What breaks first?</b>
+Rare freezes of seconds on one core near 3,000/s. A small hiccup builds a queue, and the queue makes each request
+cost more. I proved the extra CPU is in the request threads, not in garbage collection or the compiler. What starts a
+freeze is still [UNVERIFIED].</div>
+<div class="trap"><b class="q">Trap: "So your service handles 6,000 requests a second?"</b>
+Wrong answer: "Yes." Right answer: on one laptop core, with synthetic traffic, it served at least 5,800-6,000/s. Above
+about 5,300/s the load generator itself became the limit. It shows the mechanism, not production capacity.</div>
+<p class="part">8. Where it differs from production</p>
+<ul>
+<li>One laptop, one instance, one core. Loopback network. No real traffic shape.</li>
+<li>Production keeps headroom, autoscales, and sheds load before a queue can build.</li>
+</ul>

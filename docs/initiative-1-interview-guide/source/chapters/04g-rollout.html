@@ -1,0 +1,62 @@
+<h1 id="c10">3g. Safe rollout</h1>
+<p class="part">1. Problem statement</p>
+<p>The new precomputed path replaces an old path that called the order service. The switch must be gradual. It must
+be watched. It must be reversible in seconds, without a deploy.</p>
+<p class="part">2. How the problem shows up</p>
+<ul>
+<li>A big-bang switch exposes every user to any bug at once.</li>
+<li>The new path may give different answers. Some are intended, some are bugs.</li>
+<li>The old path depends on a slow service. When it is slow, it can take every thread.</li>
+</ul>
+<p class="part">3. How the team understands it</p>
+<ul>
+<li>Compare first, on real requests, without affecting users: <b>shadow traffic</b>.</li>
+<li>Then move a small, fixed set of users: a <b>sticky canary</b>.</li>
+<li>Keep one switch that sends everyone back: a <b>kill switch</b>.</li>
+</ul>
+<p class="part">4. How they reach the solution</p>
+<ul>
+<li><b>Feature flag in a table</b>, cached 5 s per instance. A rollout step is one database update.</li>
+<li><b>Percentage ramp</b> with the same hash as experiments, salted with the flag's name. 1% → 5% → 25% → 50% → 100%.</li>
+<li><b>Shadow mode:</b> serve the old answer, compute the new one in the background, count disagreements by cause.</li>
+<li><b>Bulkhead</b> on the old path: at most 50 calls in flight. Over that, fail fast. Timeouts: 200 ms to connect, 500 ms to read. No retries.</li>
+</ul>
+<table>
+<thead><tr><th style="width:36%">Rejected</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Flag in a config file</td><td>Needs a deploy, which defeats a kill switch</td></tr>
+<tr><td>Random choice per request</td><td>A user would see two prices on two page views</td></tr>
+<tr><td>Timeouts only, no bulkhead</td><td>Measured: unrelated users waited behind the slow calls</td></tr>
+</tbody></table>
+<div class="analogy"><b>Analogy (bulkhead).</b> Watertight walls in a ship. One flooded room cannot sink the whole ship.
+<br><b>Technically:</b> a limit on calls in flight to one dependency, so it cannot use up every thread.</div>
+<p class="part">5. How it works</p>
+{{diagram:g_rollout}}
+<p class="part">6. What I built and what I measured or tested</p>
+<table>
+<thead><tr><th style="width:46%">Experiment (synthetic, Apple M4)</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>Slow order service, no bulkhead, then with one</td><td>An unrelated new-path request waited 1,429 ms before, 5 ms after</td></tr>
+<tr><td>Order service failing 30% during a canary</td><td>1,124 of 3,742 old-path requests failed; 0 of 1,258 new-path requests</td></tr>
+<tr><td>Kill switch</td><td>Traffic back on the old path after 0.95 to 5.17 s per instance</td></tr>
+</tbody></table>
+<p class="part">7. What I can defend</p>
+<div class="say"><b class="q">Why a flag table with a 5-second cache?</b>
+A config file needs a deploy. Reading the table per request puts the database on the hot path. A 5-second cache is
+one query per instance per 5 seconds. A flag service with push would be faster, and is the production version.</div>
+<div class="say"><b class="q">What does shadow traffic tell you that tests do not?</b>
+How the new path answers on real users' real data. Many differences are intended, because the definition changed.
+So I count two causes: "explained by the new definition" and "unexpected". Only unexpected ones need a look.</div>
+<div class="say"><b class="q">Why hash users into the canary?</b>
+The same user must get the same path every time. Otherwise they see two prices. With a hash, raising the percentage
+only adds users. No one flips back and forth.</div>
+<div class="say"><b class="q">Why no retry on the old path?</b>
+The page cannot wait. A retry doubles the wait, and doubles the load on a service that is already struggling.</div>
+<div class="trap"><b class="q">Trap: "Is the kill switch instant?"</b>
+Wrong answer: "Yes." Right answer: about 5 seconds per instance, because each instance caches the flag. I measured
+0.95 to 5.17 s. Push-based flags would be near-instant.</div>
+<p class="part">8. Where it differs from production</p>
+<ul>
+<li>Flags change by SQL. No audit trail, no automated canary analysis, no alerts.</li>
+<li>No circuit breaker. A dead order service still costs each old-path request up to the read timeout.</li>
+</ul>

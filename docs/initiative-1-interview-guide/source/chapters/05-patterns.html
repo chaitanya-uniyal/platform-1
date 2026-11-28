@@ -1,0 +1,51 @@
+<h1 id="c13">4. Design patterns and concepts</h1>
+<p>Only what the project really uses. "Where" is in plain words. The last column matters in interviews: knowing when
+<i>not</i> to use something shows judgement.</p>
+<table class="compact">
+<thead><tr><th style="width:14%">Pattern</th><th style="width:22%">Problem it solves</th><th style="width:22%">Where in the project</th><th style="width:20%">Rejected instead</th><th>Do NOT use when</th></tr></thead>
+<tbody>
+<tr><td>Strategy</td><td>Different logic per rule type</td><td>One class per discount rule type</td><td>One big if/else</td><td>There is only one variant</td></tr>
+<tr><td>Cache-aside</td><td>Slow reads of hot data</td><td>Entitlement cache in front of PostgreSQL</td><td>Read-through cache</td><td>Data must be perfectly fresh</td></tr>
+<tr><td>Single-flight</td><td>Stampede on a missing key</td><td>Entitlement loading</td><td>Distributed lock</td><td>Keys are never hot</td></tr>
+<tr><td>Negative caching</td><td>Misses for things that do not exist</td><td>"Absent" marker for new users, 30 s</td><td>Caching only hits</td><td>Absent things appear often and must show at once</td></tr>
+<tr><td>TTL jitter</td><td>Keys expiring together</td><td>± 20% on every cache TTL</td><td>Fixed TTL</td><td>Few keys, low load</td></tr>
+<tr><td>Refresh-ahead</td><td>Requests waiting for a reload</td><td>Rules, flags and experiments in memory</td><td>Expire, then reload</td><td>A change must apply instantly</td></tr>
+<tr><td>Decorator</td><td>Add caching without changing the reader</td><td>The rule cache wraps the rule reader</td><td>Caching inside the reader</td><td>One layer is enough</td></tr>
+<tr><td>Repository</td><td>Keep SQL in one place per table</td><td>Every table has one data-access class</td><td>A full ORM</td><td>Simple scripts</td></tr>
+<tr><td>Snapshot events + version check</td><td>Duplicates and reordering</td><td>Order events carry a full count and a version</td><td>"+1" delta events</td><td>You need every intermediate change</td></tr>
+<tr><td>Idempotent consumer</td><td>At-least-once delivery</td><td>Event ID saved in the same transaction</td><td>Trusting exactly-once</td><td>Effects are naturally safe to repeat</td></tr>
+<tr><td>Retry + dead-letter topics</td><td>Early or broken events</td><td>Order-event consumer</td><td>Blocking retries; dropping</td><td>Strict order across all events is required</td></tr>
+<tr><td>Idempotency key</td><td>Client retries spending twice</td><td>Redemption API</td><td>Deduplicate by body</td><td>Reads (already safe)</td></tr>
+<tr><td>Atomic conditional update</td><td>Lost updates on a counter</td><td>Budget and per-user cap</td><td>Read, then write</td><td>The check spans many rows (use a transaction)</td></tr>
+<tr><td>Atomic script</td><td>Check-and-take in Redis</td><td>Redis budget option</td><td>Optimistic watch/retry</td><td>Durability is required</td></tr>
+<tr><td>Compensation</td><td>Undo a step when a later one fails</td><td>Give back a Redis reservation</td><td>Two-phase commit</td><td>One transaction can do it all</td></tr>
+<tr><td>Fencing (generation number)</td><td>A stale loader overwriting fresh state</td><td>Redis budget reload</td><td>No guard</td><td>Single writer</td></tr>
+<tr><td>Deterministic hashing</td><td>Sticky groups without storage</td><td>Experiments and rollout</td><td>Stored random assignment</td><td>Groups must be hand-picked</td></tr>
+<tr><td>Feature flag</td><td>Change behaviour without a deploy</td><td>Old vs new read path</td><td>Config file</td><td>The flag would live forever</td></tr>
+<tr><td>Percentage ramp</td><td>Gradual, sticky exposure</td><td>Canary of the new path</td><td>Random per request</td><td>All-or-nothing changes, such as a schema</td></tr>
+<tr><td>Shadow traffic</td><td>Compare a new path safely</td><td>Old path served, new compared</td><td>Testing only</td><td>The new path has side effects</td></tr>
+<tr><td>Kill switch</td><td>Fast rollback</td><td>Rollout % to 0</td><td>Redeploy</td><td>Nothing to roll back to</td></tr>
+<tr><td>Bulkhead</td><td>One slow dependency taking all threads</td><td>Calls to the old order service</td><td>Timeouts alone</td><td>The dependency is never slow</td></tr>
+<tr><td>Bounded queue that drops</td><td>Background work slowing requests</td><td>Exposure log, shadow comparison</td><td>Unbounded queue</td><td>Every item must be kept</td></tr>
+<tr><td>Correlation ID</td><td>Following one request in the logs</td><td>Every request and log line</td><td>No tracing</td><td>(always useful)</td></tr>
+<tr><td>Problem-details errors</td><td>Inconsistent error bodies</td><td>Every 4xx and 5xx answer</td><td>Ad-hoc error JSON</td><td>(always useful for APIs)</td></tr>
+</tbody></table>
+<h2>Patterns people may ask about that are NOT used</h2>
+<table class="compact">
+<thead><tr><th style="width:15%">Pattern</th><th style="width:30%">What it is</th><th style="width:27%">Why not here</th><th>If asked "did you use it?"</th></tr></thead>
+<tbody>
+<tr><td>Saga</td><td>A business process across services, with an undo step for each part.</td><td>No process spans several services. A redemption is one local transaction.</td><td>"No. A redemption is one transaction. I would use a saga if spending also called a payment service."</td></tr>
+<tr><td>Transactional outbox</td><td>Write the event into a table in the same transaction, then publish it.</td><td>This service consumes events but publishes none.</td><td>"No, we only consume. The order system would need an outbox to publish safely."</td></tr>
+<tr><td>Full CQRS / event sourcing</td><td>Separate write and read models; state rebuilt from a log of events.</td><td>Reads and writes are separated, but there is one database and no event store.</td><td>"It is CQRS-style: a precomputed read model updated by events. Not event-sourced."</td></tr>
+<tr><td>Circuit breaker</td><td>Stop calling a failing dependency for a while, then try again.</td><td>Not in the plan. A bulkhead and timeouts limit the damage.</td><td>"No. I used a bulkhead and timeouts. A breaker is the next step, so a dead service fails fast."</td></tr>
+<tr><td>Distributed lock</td><td>A lock shared by many instances, for example in Redis.</td><td>Single-flight is per instance. A lock adds expiry and failure cases.</td><td>"No. Loading is single-flight per instance. Across instances I would use a short lease, with its risks."</td></tr>
+</tbody></table>
+<h2>How to explain a pattern in an interview</h2>
+<div class="box">
+<ol>
+<li><b>Problem</b> (one sentence): "When a hot key expired, hundreds of requests hit the database at once."</li>
+<li><b>Pattern</b> (one sentence): "I used single-flight: one request loads, the others wait for its answer."</li>
+<li><b>Trade-off</b> (one sentence): "It works per instance only. Ten instances can still cause ten loads."</li>
+<li><b>Example or proof</b> (one sentence): "In a test, 32 concurrent misses made one database read instead of 32."</li>
+</ol>
+</div>

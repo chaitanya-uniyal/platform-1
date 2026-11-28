@@ -1,0 +1,58 @@
+<h1 id="c4">3a. Precompute and cache</h1>
+<p class="muted">Instead of calling the order service on every page view.</p>
+<p class="part">1. Problem statement</p>
+<p>Every product card shows a price. The price depends on the user: first-time buyer or repeat buyer. So every page view
+needs "who is this user?" for up to 40 products at once. It sits on the critical path of the page.</p>
+<p class="part">2. How the problem shows up</p>
+<ul>
+<li>The first version calls the order service on every page view.</li>
+<li>Traffic grows. A sale arrives. Traces show the discount lookup is the slowest hop on the page.</li>
+<li>The orders database, built for checkout, now carries browse traffic.</li>
+</ul>
+<p class="part">3. How the team understands it</p>
+<ul>
+<li><b>Traces first:</b> read the time breakdown hop by hop.</li>
+<li><b>Access pattern:</b> reads happen on every page view; writes only when an order changes.</li>
+<li><b>Call chain:</b> one dependency was never designed for this load.</li>
+<li><b>Definitions:</b> what is a "first order"? Refunds count. Cancellations do not. Guest orders count once linked.</li>
+</ul>
+<p class="part">4. How they reach the solution</p>
+<p>Precompute the answer per user. Keep it in a fast store. Update it when orders change.</p>
+<table>
+<thead><tr><th style="width:34%">Rejected</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Cache the order service's answer</td><td>No change events from it, so the cache could never be cleared at the right time.</td></tr>
+<tr><td>Read replica of the orders database</td><td>Moves the load, keeps the coupling.</td></tr>
+<tr><td>Discount only at checkout</td><td>The card must show the price before checkout.</td></tr>
+</tbody></table>
+<div class="analogy"><b>Analogy.</b> Like a gym's member card. The desk checks the card. It does not call the bank each time.
+<br><b>Technically:</b> a precomputed "read model": a small record per user, updated by events, read by key.</div>
+<p class="part">5. How it works</p>
+{{diagram:a_readpath}}
+<p class="part">6. What I built and what I measured or tested</p>
+<ul>
+<li>One entitlement lookup per request, not one per product. An integration test proves it: 40 items cost one lookup
+and no rule queries once warm.</li>
+<li>A Redis read took about 0.05 ms in the load test (Apple M4, one app core, synthetic users).</li>
+<li>A slow order service hurt users who never needed it (chapter 3g): 1,429 ms before a bulkhead, 5 ms after.</li>
+</ul>
+<p class="part">7. What I can defend</p>
+<div class="say"><b class="q">Why precompute instead of calling the order service?</b>
+Reads happen on every page view. Writes happen only when an order changes. So I do the work on the write side, once.
+A page view then does one key lookup. And the order service stays a checkout system.</div>
+<div class="say"><b class="q">What do you lose?</b>
+Freshness. A new order shows up after the consumer applies the event. That is usually milliseconds to seconds. For a
+discount on a product card, that delay is fine.</div>
+<div class="say"><b class="q">Why one lookup per request, not per product?</b>
+The entitlement belongs to the user, not to the product. So one lookup serves all 40 items. Doing it per item would be
+the classic N+1 problem.</div>
+<div class="say"><b class="q">What is the source of truth?</b>
+PostgreSQL. Redis is only a copy. If Redis is lost, nothing is lost. We just read the database.</div>
+<div class="trap"><b class="q">Trap: "What if the user places an order and refreshes the page at once?"</b>
+Wrong answer: "The cache is always correct." Right answer: there is a short window. The event must be applied first.
+After the commit, the consumer deletes the cached copy, so the next read is fresh. The window is the event's travel time.</div>
+<p class="part">8. Where it differs from production</p>
+<ul>
+<li>The order service is simulated. Real events would come from a real order system.</li>
+<li>One instance, one laptop. Production runs many instances behind a load balancer.</li>
+</ul>

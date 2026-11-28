@@ -1,0 +1,43 @@
+<h1 id="c2">1. The pitch</h1>
+<h2>The 60-second version</h2>
+<div class="say">
+"I built a discount service for a marketplace. It is a simulation that mirrors a production design, on one laptop
+with synthetic data. Every product card needs a price, so every page view asks: what discount does this user get on
+these 40 products? Calling the order service each time would not scale. So I precompute each user's entitlement from
+order events in Kafka, and cache it in Redis in front of PostgreSQL. Budgets are spent atomically with idempotency
+keys. A/B tests and the rollout use hash bucketing. Then I load-tested it, found the real bottleneck with a profiler,
+and cut CPU per request by 37%."
+</div>
+<h2>The 3-minute version</h2>
+<div class="say">
+<p>"The problem is a hot read path. Reads happen on every page view. Writes happen only when an order changes. So I
+separated them.</p>
+<p>On the read side, one request looks up the user once. The cache uses cache-aside, negative caching for new users,
+TTL jitter, and single-flight loading, so a hot key cannot cause a stampede. If Redis fails, it falls back to the
+database.</p>
+<p>On the write side, a Kafka consumer applies order events. Events carry a full snapshot and a version. A dedupe
+record and a version check run in one transaction. So duplicates and late events are harmless. The offset is
+committed after the database commit. Early events wait on a retry topic. Broken ones go to a dead-letter topic.</p>
+<p>Money: budgets and per-user caps are checked and taken in one atomic step. In a race test, a naive version gave
+away 4 times the budget. The atomic versions gave exactly the budget.</p>
+<p>For change, I built hash-based experiments with a sample-ratio check, and a rollout with a feature flag, shadow
+comparison, a percentage ramp and a kill switch.</p>
+<p>Finally I load-tested with k6. The bottleneck was not the cache or the pool. It was request validation, at 42.2%
+of the CPU. Two fixes cut CPU per request from 0.211 to 0.132 ms. All numbers are from one laptop core with synthetic
+data."</p>
+</div>
+<h2>Four resume bullets (each one was run, tested or measured)</h2>
+<ul>
+<li>Built a discount service (Java 21, Spring Boot) that prices 40 products per page view from a precomputed,
+Redis-cached entitlement: one lookup per request, proven by an integration test.</li>
+<li>Built an idempotent Kafka consumer: a dedupe record and a version check in one transaction, offset committed after
+the database commit, retry and dead-letter topics. Tested against real Kafka, PostgreSQL and Redis.</li>
+<li>Enforced campaign budgets atomically (a conditional SQL update, or a Redis Lua script) with idempotency keys. In a
+400-request race on a budget for 100, the naive version accepted 400; the atomic ones accepted exactly 100
+(synthetic, laptop).</li>
+<li>Load-tested with k6 (open model, skewed users). Found the bottleneck with a CPU profile and cut CPU per request
+by 37%, from 0.211 to 0.132 ms (one laptop core, synthetic traffic).</li>
+</ul>
+<div class="trap"><b class="q">Trap: "So this ran in production?"</b>
+No. Say it first: "It is a simulation of a production design. One laptop, synthetic data, no real users." Then
+explain what you would add for production (chapter 7). Never blur this.</div>

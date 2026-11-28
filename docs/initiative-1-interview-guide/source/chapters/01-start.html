@@ -1,0 +1,44 @@
+<h1 id="c1">0. Start here</h1>
+<h2>How to use this guide</h2>
+<ul>
+<li>Read one chapter at a time. Each problem chapter has the same eight parts.</li>
+<li>Green boxes are answers. Say them aloud, in your own words.</li>
+<li>Red boxes are traps. Learn the wrong answer so you never give it.</li>
+<li>Every number comes from a real run on one laptop with synthetic data. Say that when you quote one.</li>
+<li>Draw the diagrams from memory. If you can draw it, you can explain it.</li>
+</ul>
+<h2>The 15-day plan (about 1.5-2.5 hours a day)</h2>
+<table class="compact plan">
+<thead><tr><th style="width:8%">Day</th><th style="width:30%">Read</th><th style="width:31%">10 minutes aloud, from memory</th><th>Self-test</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>0, 1 (pitch), 2 (big picture)</td><td>The 60-second pitch</td><td>Draw the architecture. Can you name every box?</td></tr>
+<tr><td>2</td><td>3a precompute, 3b caching</td><td>Why precompute? What is a stampede?</td><td>Answer the 3a and 3b traps</td></tr>
+<tr><td>3</td><td>3c events and Kafka</td><td>Duplicates, late events, early events</td><td>Draw the event flow</td></tr>
+<tr><td>4</td><td>3d money and concurrency</td><td>The last unit of budget</td><td>Explain idempotency keys in 4 sentences</td></tr>
+<tr><td>5</td><td>3e rules as data</td><td>How one discount is chosen</td><td>Why not double for money?</td></tr>
+<tr><td>6</td><td>3f A/B testing</td><td>Hashing, exposure, SRM</td><td>Explain the z-test to a friend</td></tr>
+<tr><td><b>7</b></td><td>3g safe rollout</td><td>Shadow, canary, kill switch</td><td><b>Review day: self-test 1 (10 questions, answers at the back)</b></td></tr>
+<tr><td>8</td><td>3h performance</td><td>Open vs closed model</td><td>How did you find the bottleneck?</td></tr>
+<tr><td>9</td><td>3i testing, 4 patterns</td><td>Three patterns, using the template</td><td>The "not used" table: saga, outbox, CQRS</td></tr>
+<tr><td>10</td><td>5 LLD and data</td><td>Draw all main diagrams from memory</td><td>Compare with the guide</td></tr>
+<tr><td>11</td><td>6 question bank, first half</td><td>Cover the answers. Speak yours first.</td><td>Mark the ones you missed</td></tr>
+<tr><td>12</td><td>6 question bank, second half</td><td>Same method</td><td>Redo the ones you missed on day 11</td></tr>
+<tr><td>13</td><td>Stories, honesty questions, 7 production</td><td>Tell 3 stories</td><td>"Was this production?"</td></tr>
+<tr><td><b>14</b></td><td>Mock interview (section 11)</td><td>15 questions + 5 traps, aloud, timed</td><td><b>Review day: self-test 2 (10 questions)</b></td></tr>
+<tr><td>15</td><td>9 last-minute sheet only</td><td>The pitch, once</td><td>Rest</td></tr>
+</tbody></table>
+<h2>The project in 10 lines</h2>
+<ol>
+<li>A marketplace shows a price on every product card.</li>
+<li>First-time buyers get one discount. Repeat buyers get a tier discount.</li>
+<li>So every page view asks: what discount does this user get on these 40 products?</li>
+<li>Calling the order service on every page view does not scale.</li>
+<li>So the user's entitlement is <b>precomputed</b> and <b>cached</b>.</li>
+<li>Order events from <b>Kafka</b> keep it up to date.</li>
+<li>Budgets are spent <b>atomically</b>, with <b>idempotency keys</b>.</li>
+<li><b>A/B tests</b> use a hash, not a stored assignment.</li>
+<li>The new path ships behind a <b>flag</b>, with <b>shadow traffic</b> and a <b>kill switch</b>.</li>
+<li>A load test found the real bottleneck. Two fixes cut CPU per request by 37%.</li>
+</ol>
+<h2>The whole system on one page</h2>
+{{diagram:system}}

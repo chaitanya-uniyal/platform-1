@@ -1,0 +1,21 @@
+<h1 id="c16">7. What changes in real production</h1>
+<table>
+<thead><tr><th style="width:22%">Area</th><th style="width:36%">Here</th><th>Real production</th></tr></thead>
+<tbody>
+<tr><td>Scale</td><td>One instance, one laptop core</td><td>Many instances, autoscaled, more cores each</td></tr>
+<tr><td>Data</td><td>Synthetic users and orders</td><td>Real users, real traffic shape: daily cycles, sale bursts, bots</td></tr>
+<tr><td>Order system</td><td>Simulated; tests produce the events</td><td>A real producer with an outbox and a schema registry</td></tr>
+<tr><td>Stores</td><td>One PostgreSQL, one Redis, one Kafka broker</td><td>Replicas, failover, a cache cluster, 3 or more brokers, backups</td></tr>
+<tr><td>Cache</td><td>Single-flight per instance</td><td>Plus a lease or early refresh for very hot keys</td></tr>
+<tr><td>Rules, flags, campaigns</td><td>Changed by SQL</td><td>Admin APIs with validation and an audit trail</td></tr>
+<tr><td>Rollout</td><td>A human reads the metrics</td><td>Automated canary analysis and rollback</td></tr>
+<tr><td>Reliability</td><td>Bulkhead and timeouts</td><td>Plus a circuit breaker and load shedding</td></tr>
+<tr><td>Operations</td><td>No alerts, no on-call</td><td>Alerts, dashboards, runbooks, on-call</td></tr>
+<tr><td>Messaging upkeep</td><td>No dead-letter replay, no dedupe cleanup</td><td>A replay tool and a retention job</td></tr>
+<tr><td>Experiments</td><td>One at a time, fixed horizon</td><td>Many in layers, sequential tests, guardrail metrics</td></tr>
+<tr><td>CI</td><td>Checked locally; never run on GitHub</td><td>Runs on every change</td></tr>
+</tbody></table>
+<div class="say"><b class="q">How to say it</b>
+"First the honest frame: one machine, synthetic data, no real traffic, no stakeholders and no on-call. In production
+I would add replicas, admin APIs with an audit trail, alerts, automated canary analysis and load shedding. The design
+choices stay the same. The operations around them grow."</div>

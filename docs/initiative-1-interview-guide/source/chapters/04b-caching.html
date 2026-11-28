@@ -1,0 +1,59 @@
+<h1 id="c5">3b. Caching done right</h1>
+<p class="part">1. Problem statement</p>
+<p>The entitlement lives in PostgreSQL. Reading the database on every page view is too slow and too costly. A cache
+helps. But a cache brings its own failures.</p>
+<p class="part">2. How the problem shows up</p>
+<ul>
+<li><b>Stampede:</b> a hot key expires. Hundreds of requests miss at once. All of them hit the database.</li>
+<li><b>Synchronized expiry:</b> keys written together expire together. Load spikes.</li>
+<li><b>Misses for new users:</b> a user with no orders has no row. Every page view misses.</li>
+<li><b>Cache outage:</b> Redis is slow or down. Requests fail or hang.</li>
+</ul>
+<p class="part">3. How the team understands it</p>
+<p>Each failure has a cause and a specific defence. Think of the cache as an optimisation. The database is the truth.</p>
+<p class="part">4. How they reach the solution</p>
+<table>
+<thead><tr><th style="width:24%">Problem</th><th style="width:36%">Defence</th><th>Rejected</th></tr></thead>
+<tbody>
+<tr><td>Stampede</td><td>Single-flight: one loader per key, the others wait</td><td>A distributed lock in Redis (more failure modes)</td></tr>
+<tr><td>Synchronized expiry</td><td>TTL jitter: ± 20% random spread</td><td>A fixed TTL</td></tr>
+<tr><td>New users</td><td>Negative caching: store "absent" for 30 s</td><td>Caching only found values</td></tr>
+<tr><td>Redis down</td><td>Fall back to the database, with a 100 ms timeout</td><td>Failing the request</td></tr>
+</tbody></table>
+<div class="analogy"><b>Analogy (single-flight).</b> Ten people ask a librarian for the same missing book. She fetches it once and
+tells everyone to wait. She does not make ten trips.
+<br><b>Technically:</b> concurrent misses for one key share one load.</div>
+<p class="part">5. How it works</p>
+{{diagram:b_cache}}
+<p>The pattern is <b>cache-aside</b>: the service reads the cache, loads from the database on a miss, and fills the cache.</p>
+<p class="part">6. What I built and what I measured or tested</p>
+<ul>
+<li>Stampede test: 32 threads miss one cold key at the same moment. With single-flight switched off on purpose: 32
+database reads. With it on: 1. (Apple M4, Testcontainers.)</li>
+<li>Tests show the "absent" marker has a short TTL. They also show keys written together get different TTLs.</li>
+<li>A Redis failure falls back to the database and is counted in a metric.</li>
+</ul>
+<p class="part">7. What I can defend</p>
+<div class="say"><b class="q">What is cache-aside?</b>
+The application owns the logic. It reads the cache first. On a miss it reads the database and writes the cache. The
+cache never talks to the database itself.</div>
+<div class="say"><b class="q">How do you stop a stampede?</b>
+Single-flight. When a key is missing, only one caller loads it. The others wait for that result. I proved it with 32
+concurrent misses: one database read.</div>
+<div class="say"><b class="q">Why cache "absent"?</b>
+New users have no row. Without it, every one of their page views would reach the database. The marker lives only 30
+seconds, so a first order shows up fast.</div>
+<div class="say"><b class="q">What happens if Redis is down?</b>
+The service gets slower, not broken. Redis calls time out after 100 ms. Then we read PostgreSQL directly and skip the
+write-back.</div>
+<div class="say"><b class="q">Why jitter?</b>
+Keys written in the same second would expire in the same second. A ± 20% spread smears the expiries out.</div>
+<div class="trap"><b class="q">Trap: "Does single-flight work across 10 instances?"</b>
+Wrong answer: "Yes." Right answer: no, it works inside one JVM. With N instances a cold key can cause N loads. A
+cross-instance version needs a short lease in Redis: a lock that expires on its own. That adds failure modes, such as
+the lease expiring mid-load.</div>
+<p class="part">8. Where it differs from production</p>
+<ul>
+<li>One Redis and one PostgreSQL. No replicas, no network partitions, no real hot-key skew.</li>
+<li>Single-flight is per JVM. Production would add a lease or early refresh for very hot keys.</li>
+</ul>

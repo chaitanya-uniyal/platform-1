@@ -1,0 +1,71 @@
+<h1 id="c9">3f. A/B testing</h1>
+<p class="part">1. Problem statement</p>
+<p>Product wants to test discount levels, for example 20% against 25% for first orders. Users must keep their group.
+The result must be trustworthy.</p>
+<p class="part">2. How the problem shows up</p>
+<ul>
+<li>Storing a random group per user means a lookup on every page view.</li>
+<li>A weak hash puts the same users in the same group in every experiment.</li>
+<li>A broken variant can silently lose users. Then the groups are no longer comparable.</li>
+</ul>
+<p class="part">3. How the team understands it</p>
+<ul>
+<li>The group should be <b>computed</b>, not stored.</li>
+<li>Log who was exposed <b>at the moment of assignment</b>.</li>
+<li>Check the split (SRM) <b>before</b> comparing results.</li>
+</ul>
+<p class="part">4. How they reach the solution</p>
+<ul>
+<li><b>Deterministic hashing:</b> hash(user ID + experiment ID), unsigned, mod 100. That number is the bucket.</li>
+<li><b>Murmur3</b>, a fast, well-spread hash that gives the same answer in any language.</li>
+<li><b>Exposure log:</b> one record per user and experiment, written in the background, duplicates ignored.</li>
+<li><b>Analysis:</b> an SRM check, then a two-proportion z-test.</li>
+</ul>
+<table>
+<thead><tr><th style="width:35%">Rejected</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Store a random assignment</td><td>A lookup per request, plus storage</td></tr>
+<tr><td>Java's built-in string hash</td><td>Similar IDs give similar hashes, so experiments overlap (measured below)</td></tr>
+<tr><td>Log exposure at conversion</td><td>Users who fail before converting disappear from one arm</td></tr>
+</tbody></table>
+<div class="analogy"><b>Analogy (hashing).</b> A coat-check number made from your name. Same name, same number, at every desk.
+No list to look up.<br><b>Analogy (SRM).</b> You send guests half and half into two rooms. Later one room is clearly emptier. Something
+went wrong at the door, so do not compare the rooms.</div>
+<p class="part">5. How it works</p>
+{{diagram:f_ab}}
+<p><b>The z-test in simple words:</b> are the two conversion rates further apart than chance would usually make them?
+The p-value is how likely a gap this big would be if there were really no difference.</p>
+<p class="part">6. What I built and what I measured or tested</p>
+<table>
+<thead><tr><th style="width:42%">Measure (all SYNTHETIC)</th><th style="width:29%">Built-in string hash</th><th>Murmur3</th></tr></thead>
+<tbody>
+<tr><td>Same group in two experiments (should be 0.5)</td><td>0.97992</td><td>0.49952</td></tr>
+<tr><td>Users who switched group when traffic went 50% → 100%</td><td colspan="2">0 of 49,840 with the stable bucket ranges</td></tr>
+</tbody></table>
+<ul>
+<li>A broken treatment that lost users after assignment: SRM p = 7.46e-14. The z-test alone would have called it a win.
+With exposure logged at assignment: p = 0.821.</li>
+<li>A simulated test, 20,000 synthetic users: 10.66% against 12.04% conversion. SRM p = 0.396 (fine). Difference
++0.0139, p = 0.002.</li>
+</ul>
+<p class="part">7. What I can defend</p>
+<div class="say"><b class="q">Why hash instead of storing an assignment?</b>
+The hash gives the same group on every instance, with no lookup and no storage. Raising traffic only adds new
+buckets. So no one already enrolled changes group.</div>
+<div class="say"><b class="q">What is SRM, and why check it first?</b>
+Sample-ratio mismatch: the observed split differs from the planned split more than chance allows. It means users went
+missing from one group. Then any comparison is biased, so I check it before the z-test.</div>
+<div class="say"><b class="q">When do you log an exposure?</b>
+At assignment, before pricing. If I logged later, users who hit an error would vanish from one arm. That creates the
+very bias SRM catches.</div>
+<div class="say"><b class="q">Why does the hash quality matter?</b>
+With a weak hash, the same users land in the same arm of every experiment. I measured 0.97992 where 0.5 is
+expected. Effects of different experiments then mix.</div>
+<div class="trap"><b class="q">Trap: "p = 0.002, so the new discount is better. Ship it?"</b>
+Wrong answer: "Yes." Right answer: only if SRM passed, the test ran its planned length without peeking, and the data
+is real. Here the data is synthetic. It shows the mechanism, not a business result.</div>
+<p class="part">8. Where it differs from production</p>
+<ul>
+<li>One experiment at a time. Production runs many, in layers.</li>
+<li>No sequential testing, no multiple-comparison correction, no revenue metric.</li>
+</ul>

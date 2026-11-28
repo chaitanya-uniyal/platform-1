@@ -1,0 +1,52 @@
+<h1 id="c18">9. Last-minute sheet</h1>
+<div class="sheet">
+<div class="two">
+<div>
+<h2>Say first</h2>
+<ul><li>A simulation of a production design. One laptop. Synthetic data.</li></ul>
+<h2>The idea</h2>
+<ul><li>Reads many, writes few: precompute the entitlement, cache it.</li>
+<li>One lookup per request, rules in memory.</li></ul>
+<h2>Cache</h2>
+<ul><li>Cache-aside. Database is the truth.</li>
+<li>Stampede → single-flight (32 misses → 1 read).</li>
+<li>New users → "absent" marker, 30 s.</li>
+<li>Expiry waves → ± 20% jitter.</li>
+<li>Redis down → read the database (100 ms timeout).</li></ul>
+<h2>Kafka</h2>
+<ul><li>At least once → idempotent consumer.</li>
+<li>Event ID + version check in one transaction.</li>
+<li>Offset after the database commit.</li>
+<li>Early → retry topic. Broken → dead-letter topic.</li>
+<li>Key = user ID → per-user order.</li></ul>
+<h2>Money</h2>
+<ul><li>Check and take in one conditional update.</li>
+<li>Naive race: 400 accepted for a budget of 100.</li>
+<li>Idempotency key saved first; unique in the database.</li>
+<li>SQL default; Redis faster but riskier.</li></ul>
+</div>
+<div>
+<h2>Rules</h2>
+<ul><li>Strategy pattern. Campaign → first order → tier.</li>
+<li>One winner, capped at 50%. BigDecimal, half-up.</li></ul>
+<h2>A/B</h2>
+<ul><li>Hash, not stored. Murmur3, unsigned, mod 100.</li>
+<li>Log exposure at assignment. SRM before the z-test.</li></ul>
+<h2>Rollout</h2>
+<ul><li>Flag in a table, 5 s cache. Sticky hash ramp.</li>
+<li>Shadow: serve old, compare new, count by cause.</li>
+<li>Kill switch ≈ 5 s, not instant. Bulkhead: 1,429 ms → 5 ms.</li></ul>
+<h2>Performance</h2>
+<ul><li>Open model, skewed users, 1 app core, interleaved runs.</li>
+<li>Bottleneck: validation 42.2% of CPU.</li>
+<li>CPU per request 0.211 → 0.132 ms (−37%).</li>
+<li>Freezes: request threads, trigger [UNVERIFIED].</li></ul>
+<h2>Testing</h2>
+<ul><li>Real databases in Docker. Races on purpose.</li>
+<li>175 unit + 90 integration, 0 failures.</li>
+<li>Coverage is a floor, not proof.</li></ul>
+<h2>Not used (and why)</h2>
+<ul><li>Saga, outbox, event sourcing, circuit breaker, distributed lock.</li></ul>
+</div>
+</div>
+</div>

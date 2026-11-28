@@ -1,0 +1,63 @@
+<h1 id="c7">3d. Money and concurrency</h1>
+<p class="part">1. Problem statement</p>
+<p>A campaign has a budget, for example 100.00. Each user also has a cap. Many checkouts spend at the same time. The
+budget must never go below zero. A client retry must never spend twice.</p>
+<p class="part">2. How the problem shows up</p>
+<ul>
+<li><b>Lost update:</b> two requests read "100 left", both spend, both write back. Money is given away.</li>
+<li><b>Retries:</b> the network drops the reply. The client sends the same redemption again.</li>
+<li><b>Races on the key:</b> two copies of one retry arrive at the same moment.</li>
+</ul>
+<p class="part">3. How the team understands it</p>
+<ul>
+<li>The check and the spend must be <b>one atomic step</b>. Read-then-write is never safe under concurrency.</li>
+<li>A retry needs an identity: the <b>idempotency key</b>, chosen by the client.</li>
+</ul>
+<p class="part">4. How they reach the solution</p>
+<table>
+<thead><tr><th style="width:24%">Option</th><th style="width:44%">How</th><th>Trade-off</th></tr></thead>
+<tbody>
+<tr><td><b>A: SQL (default)</b></td><td>One conditional update: "take 2.50 only if at least 2.50 is left". Check the rows changed.</td><td>Simple. Budget and record share one transaction.</td></tr>
+<tr><td>B: Redis</td><td>A Lua script checks and takes in one step. Redis runs it with nothing in between.</td><td>Faster, but failure windows: a restart or a reload can bring back spent money.</td></tr>
+<tr><td>Rejected: lock then update</td><td>Read with a lock, then update</td><td>More round trips. The conditional update does it in one.</td></tr>
+</tbody></table>
+<div class="analogy"><b>Analogy.</b> A ticket machine with one ticket left. It must check and print in one move. If two people press
+at once, only one ticket comes out.
+<br><b>Technically:</b> a conditional update. The database's row lock makes the second request see the first one's result.</div>
+<p class="part">5. How it works</p>
+{{diagram:d_redeem}}
+<p>The <b>key is saved first</b>, before the budget is touched. A second copy of the same request then waits for the
+first, and replays its answer.</p>
+<p class="part">6. What I built and what I measured or tested</p>
+<table>
+<thead><tr><th style="width:44%">Failure introduced on purpose</th><th>Before</th><th>After the fix</th></tr></thead>
+<tbody>
+<tr><td>Naive read-then-write: budget 100.00, 400 × 1.00, 32 threads, 5 runs</td><td>400 accepted, 300.00 overspent</td><td>exactly 100 accepted, 0.00 overspent (SQL and Redis)</td></tr>
+<tr><td>16 concurrent copies of one key, budget for one spend</td><td>9-15 wrongly rejected</td><td>1 created + 15 replayed</td></tr>
+<tr><td>Redis loader without its "load once" guard, budget 50.00</td><td>112 / 83 / 77 accepted</td><td>50</td></tr>
+</tbody></table>
+<p class="small muted">Synthetic campaigns. Apple M4, Testcontainers PostgreSQL and Redis. Tests pass for both ledgers: 40 same-user tries on a 3.00 cap give exactly 3.</p>
+<p class="part">7. What I can defend</p>
+<div class="say"><b class="q">How do two requests avoid spending the last unit twice?</b>
+The check and the spend are one statement: update the budget only if enough is left. Then I check how many rows
+changed. The row lock makes the second request see the first one's result. In a race, the naive version gave away 4
+times the budget. The atomic one gave exactly the budget.</div>
+<div class="say"><b class="q">What is an idempotency key?</b>
+A unique ID the client sends with the request. The server stores it with the result. If the same key comes again, it
+returns the first result and spends nothing. A unique constraint in the database is the last safety net.</div>
+<div class="say"><b class="q">Why save the key before taking the budget?</b>
+Otherwise two copies of one retry can both reach the budget. The second may be rejected for a lack of budget that it
+used itself. Saving the key first makes the second copy wait, then replay.</div>
+<div class="say"><b class="q">Why is SQL the default if Redis is faster?</b>
+Redis is a cache. A restart from an old snapshot brings back spent money. A reload during in-flight spends can
+overspend a little. SQL keeps the budget and the record in one transaction.</div>
+<div class="say"><b class="q">Same key, different body?</b>
+That is a client bug. We answer 409 Conflict and spend nothing.</div>
+<div class="trap"><b class="q">Trap: "Can't you just check the balance first, then subtract?"</b>
+Wrong answer: "Yes, inside a transaction." A transaction alone does not stop it. With PostgreSQL's default setting
+(read committed), two transactions can both read 100 and both subtract. The check must be part of the update itself.</div>
+<p class="part">8. Where it differs from production</p>
+<ul>
+<li>One PostgreSQL, one Redis. No failover. Campaigns are inserted by SQL; there is no admin API.</li>
+<li>No reconciliation job that compares the budget with the sum of redemptions.</li>
+</ul>

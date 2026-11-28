@@ -1,0 +1,71 @@
+<h1 id="c15">6. Question bank</h1>
+<p>Cover the answers. Say yours first. Then compare.</p>
+<h2>Architecture</h2>
+<div class="say"><b class="q">1. What is the core idea of the design?</b> Separate reads from writes. Reads are many and must be fast, so they hit a precomputed record. Writes are few, so they do the work.</div>
+<div class="say"><b class="q">2. Why not call the order service with a short timeout?</b> A timeout limits waiting, not load. Every page view would still hit a checkout database. And a slow order service would slow every page.</div>
+<div class="say"><b class="q">3. What does the service store per user?</b> Two facts: first-order eligible or not, and the repeat tier. Plus a version, so late events cannot move it backwards.</div>
+<div class="say"><b class="q">4. How do the read and write sides meet?</b> Only in the database, plus one cache delete after each committed update.</div>
+<div class="say"><b class="q">5. Is this eventually consistent?</b> Yes. A new order shows up after the event is applied. For a product card price that is acceptable. Money spending is strongly consistent.</div>
+<h2>Caching</h2>
+<div class="say"><b class="q">6. What TTLs did you use?</b> 10 minutes for real values, 30 seconds for the "absent" marker, both with ± 20% jitter. The absent marker is short so a first order shows up fast.</div>
+<div class="say"><b class="q">7. Why delete the cache entry rather than update it?</b> A delete can never install an older value. An update from a slow writer could overwrite a newer one.</div>
+<div class="say"><b class="q">8. What if Redis is slow, not down?</b> Calls time out after 100 ms, then we read the database. Under heavy load these timeouts made freezes worse, which I saw in profiles.</div>
+<div class="say"><b class="q">9. Why keep rules in JVM memory and not in Redis?</b> They are few and read on every request. Memory is faster than any network call. They refresh in the background.</div>
+<div class="say"><b class="q">10. What is a hot key, and does skew help or hurt here?</b> A key read far more than others. It helps the hit rate, because hot users stay cached. It hurts if the key expires: hence single-flight.</div>
+<h2>Messaging</h2>
+<div class="say"><b class="q">11. Why key events by user ID?</b> Kafka keeps order only inside a partition. The same key goes to the same partition, so one user's events stay in order.</div>
+<div class="say"><b class="q">12. What is a poison pill?</b> A message that can never be processed. If you retry it forever, it blocks its partition. We send it straight to the dead-letter topic.</div>
+<div class="say"><b class="q">13. Why a retry topic instead of retrying in place?</b> Retrying in place blocks every event behind it. A retry topic lets other users' events flow while one waits.</div>
+<div class="say"><b class="q">14. What grows forever, and what would you do?</b> The processed-event records. Keep them at least as long as Kafka keeps messages, then delete them on a schedule.</div>
+<div class="say"><b class="q">15. What happens after the dead-letter topic?</b> Today it is logged and counted. Production needs alerts and a replay tool.</div>
+<h2>Concurrency and consistency</h2>
+<div class="say"><b class="q">16. What is a lost update?</b> Two writers read the same value. Each writes back its own change. The second overwrites the first.</div>
+<div class="say"><b class="q">17. Which isolation level do you rely on?</b> PostgreSQL's default, read committed. The conditional update is safe there, because the row lock makes the second update re-check the condition.</div>
+<div class="say"><b class="q">18. How is the per-user cap enforced?</b> A spend record per user and campaign is updated only if the new total stays under the cap. Same idea as the budget.</div>
+<div class="say"><b class="q">19. What is compensation?</b> Undoing a step that already happened. In the Redis option, if the database commit fails, the reservation is given back.</div>
+<div class="say"><b class="q">20. What is fencing?</b> A number that changes when state is reset. A loader with an old number is refused, so it cannot install stale state.</div>
+<h2>Data</h2>
+<div class="say"><b class="q">21. How do schema changes happen?</b> Only through versioned migration scripts, run in order, once each. Never automatic schema generation.</div>
+<div class="say"><b class="q">22. Which database rules protect you?</b> A unique idempotency key, a budget that cannot go negative, amounts above zero, one event ID per processed event.</div>
+<div class="say"><b class="q">23. Why plain SQL and no ORM?</b> The important statements are conditional updates and upserts. Plain SQL keeps them visible and exact.</div>
+<div class="say"><b class="q">24. What does "first order" mean here?</b> Placed and refunded orders count. Cancelled orders do not. Guest orders count once linked. First ever, on any channel.</div>
+<h2>Experimentation</h2>
+<div class="say"><b class="q">25. What is a variant's weight?</b> Its share of buckets. 50/50 means buckets 0-49 and 50-99.</div>
+<div class="say"><b class="q">26. What is an A/A test?</b> Both arms are the same. About 5% should look "significant" by chance at alpha 0.05. It checks the analysis.</div>
+<div class="say"><b class="q">27. What is a p-value?</b> How likely a gap this big is if there is really no difference.</div>
+<div class="say"><b class="q">28. Why must an invalid experiment never error?</b> A broken variant would fail pages for half the users. It is refused when loaded, and users get normal prices.</div>
+<div class="say"><b class="q">29. What is intent to treat?</b> Count everyone who was assigned, whatever happened next. So failures cannot change who is in a group.</div>
+<h2>Rollout and reliability</h2>
+<div class="say"><b class="q">30. What do you watch at each canary step?</b> Error rate, latency, and the unexpected-mismatch count.</div>
+<div class="say"><b class="q">31. What is a timeout, and why two?</b> Connect timeout: how long to open a connection (200 ms). Read timeout: how long to wait for an answer (500 ms).</div>
+<div class="say"><b class="q">32. How does graceful shutdown work?</b> On a stop signal, the service stops taking new requests and finishes the ones in flight.</div>
+<div class="say"><b class="q">33. What are liveness and readiness?</b> Liveness: restart me if this fails. Readiness: do not send me traffic yet.</div>
+<div class="say"><b class="q">34. What is a correlation ID?</b> One ID per request, in every log line and passed on to calls it makes. You can follow one request end to end.</div>
+<h2>Performance</h2>
+<div class="say"><b class="q">35. What is p99?</b> The latency 99 of 100 requests are faster than. It shows the slow tail that a mean hides.</div>
+<div class="say"><b class="q">36. Why give the app one core?</b> So the service saturates before the load generator. With two cores, the generator would have run out first.</div>
+<div class="say"><b class="q">37. What is a metastable failure?</b> An overload that keeps itself going after the trigger is gone. A queue makes each request costlier, so the queue never drains.</div>
+<div class="say"><b class="q">38. How would you fix those freezes in production?</b> Keep headroom, autoscale early, shed load with a concurrency limit, and give each instance more cores.</div>
+<div class="say"><b class="q">39. What did the profile show?</b> Validation 42.2% of the CPU, rule sorting 13.2%, Redis only 2.1%. The guesses were wrong.</div>
+<h2>Testing</h2>
+<div class="say"><b class="q">40. What is a differential test?</b> Run the old code and the new code on the same inputs and require identical answers. I used it for both performance fixes.</div>
+<div class="say"><b class="q">41. How do you test the dead-letter path?</b> Send an event for a user who never appears, and a malformed one. Then read the dead-letter topic and check the error header.</div>
+<div class="say"><b class="q">42. What is a coverage floor?</b> A minimum share of lines and branches the tests must run. Below it, the build fails.</div>
+<h2>Questions about limits and honesty</h2>
+<div class="say"><b class="q">43. Was this production?</b> No. It is a simulation that mirrors a production design: one laptop, synthetic data, no real users, no on-call.</div>
+<div class="say"><b class="q">44. What breaks at 100x?</b> One database and one Redis. Single-flight per instance. One Kafka broker. Rules and flags changed by SQL. I would add replicas, partitioning, a cache cluster and admin APIs.</div>
+<div class="say"><b class="q">45. What would you change?</b> Build the measurement method before the first number. Add alerts and a replay tool. Validate rules when they are written.</div>
+<div class="say"><b class="q">46. What did you get wrong first?</b> I expected the cache or the pool to be the bottleneck. It was request validation. Measuring first saved me from tuning the wrong thing.</div>
+<h2>8 stories from this project</h2>
+<table class="compact">
+<thead><tr><th style="width:24%">Story</th><th>What happened, and the lesson</th></tr></thead>
+<tbody>
+<tr><td>The wrong suspect</td><td>I expected the pool or Redis to be slow. A profile showed validation at 42.2% of the CPU. Lesson: profile before tuning.</td></tr>
+<tr><td>The naive budget</td><td>Read-then-write gave away 4 times the budget in a race. Lesson: check and change in one atomic step.</td></tr>
+<tr><td>The weak hash</td><td>The built-in string hash put users in the same group of two experiments 0.97992 of the time. Lesson: test a hash's spread.</td></tr>
+<tr><td>The silent counter</td><td>A metric created on first use showed 0 errors while it held 52. Lesson: register metrics at startup.</td></tr>
+<tr><td>The sleeping laptop</td><td>A load test ran on mains power. The laptop still went to sleep mid-run. Lesson: a run must prove it is valid.</td></tr>
+<tr><td>The generator limit</td><td>I gave the app two cores and expected it to saturate. The load generator would have run out first. Lesson: measure the tool too.</td></tr>
+<tr><td>Trailing zeros</td><td>A differential test showed 1.500 has three decimals for the number check. My rewrite assumed two. Lesson: compare rewrites against the original.</td></tr>
+<tr><td>The thread wall</td><td>A slow dependency took every thread, and users who never needed it waited 1,429 ms. A bulkhead brought it to 5 ms. Lesson: timeouts limit waiting, not concurrency.</td></tr>
+</tbody></table>

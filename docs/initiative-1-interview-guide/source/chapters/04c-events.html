@@ -1,0 +1,69 @@
+<h1 id="c6">3c. Event-driven updates with Kafka</h1>
+<p class="part">1. Problem statement</p>
+<p>When an order is placed, cancelled or refunded, the user's entitlement must change. The order system publishes
+events to Kafka. Our consumer applies them. Kafka gives at-least-once delivery.</p>
+<p class="part">2. How the problem shows up</p>
+<ul>
+<li><b>Duplicates:</b> the same event arrives twice. A naive "+1 order" counts it twice.</li>
+<li><b>Out of order:</b> an old event arrives after a newer one, and overwrites it.</li>
+<li><b>Too early:</b> an event arrives before the user exists in our system.</li>
+<li><b>Poison:</b> a broken message fails forever and blocks its partition.</li>
+<li><b>Crash:</b> the service dies between "saved" and "marked done".</li>
+</ul>
+<p class="part">3. How the team understands it</p>
+<ul>
+<li>At-least-once is normal. So every apply must be safe to repeat (idempotent).</li>
+<li>Order matters only per user. So the event key is the user ID. Then one user's events stay in one partition, an
+ordered slice of the topic.</li>
+</ul>
+<p class="part">4. How they reach the solution</p>
+<table>
+<thead><tr><th style="width:24%">Problem</th><th style="width:40%">Defence</th><th>Rejected</th></tr></thead>
+<tbody>
+<tr><td>Duplicates</td><td>Save the event ID in the same transaction. Seen before? Skip.</td><td>Trusting exactly-once delivery</td></tr>
+<tr><td>Out of order</td><td>Events carry a full snapshot and a version. Apply only if newer.</td><td>"+1" delta events; timestamps</td></tr>
+<tr><td>Too early</td><td>Park it on a retry topic, try again after a delay</td><td>Dropping it; blocking the partition</td></tr>
+<tr><td>Poison</td><td>Dead-letter topic, with the error attached</td><td>Retrying forever</td></tr>
+<tr><td>Crash</td><td>Commit the offset after the database commit</td><td>Auto-commit</td></tr>
+</tbody></table>
+<div class="analogy"><b>Analogy.</b> A bank statement that says "balance: 120, statement no. 7" is safe to receive twice. A
+note that says "add 20" is not.
+<br><b>Technically:</b> snapshot events plus a version make the update idempotent and order-safe.</div>
+<p class="part">5. How it works</p>
+{{diagram:c_event}}
+<p class="part">6. What I built and what I measured or tested</p>
+<p>Seven end-to-end tests run against real Kafka, PostgreSQL and Redis in Docker:</p>
+<ul>
+<li>The same event sent twice is applied once.</li>
+<li>Version 2 then version 1: the final state stays version 2.</li>
+<li>An event for an unknown user waits on the retry topic. It is applied once the user appears.</li>
+<li>A user who never appears ends in the dead-letter topic, with the error message in a header.</li>
+<li>Malformed JSON goes straight to the dead-letter topic.</li>
+<li>Added in the audit: while the database transaction is blocked, the committed offset does not move. It moves only
+after the commit.</li>
+</ul>
+<p class="part">7. What I can defend</p>
+<div class="say"><b class="q">What happens if an event is processed twice?</b>
+Nothing. The event ID is saved in the same transaction as the update. The second time, the insert conflicts, so we
+skip. The version check is a second safety net.</div>
+<div class="say"><b class="q">What if events arrive out of order?</b>
+Each event carries the user's full order count and a version that only goes up. We update only if the new version is
+higher. A late, older event changes nothing.</div>
+<div class="say"><b class="q">What if the event arrives before the user exists?</b>
+We do not drop it. It goes to a retry topic and is tried again after a delay. Other users' events keep flowing.
+After the last attempt it goes to the dead-letter topic.</div>
+<div class="say"><b class="q">Why commit the offset after the database commit? What does it cost?</b>
+If we crash in between, the event is read again, not lost. The cost is duplicates. That is why the consumer must be
+idempotent. And the dedupe table grows, so it needs a retention job.</div>
+<div class="say"><b class="q">Why delete the cache entry after the commit, not before?</b>
+If we delete first, another request can read the old row and cache it again before we commit. Deleting after the
+commit closes that window.</div>
+<div class="trap"><b class="q">Trap: "So you have exactly-once delivery?"</b>
+Wrong answer: "Yes, Kafka gives exactly-once." Right answer: delivery is at least once. I get exactly-once
+<i>effects</i>, from a dedupe record and a version check in one database transaction.</div>
+<p class="part">8. Where it differs from production</p>
+<ul>
+<li>One broker, replication factor 1. JSON, not a schema registry.</li>
+<li>No real order service. Tests produce the events.</li>
+<li>No tool yet to replay the dead-letter topic. No retention job for the dedupe table.</li>
+</ul>

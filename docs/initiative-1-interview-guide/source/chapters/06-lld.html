@@ -1,0 +1,32 @@
+<h1 id="c14">5. Basic LLD, conceptual only</h1>
+<h2>The stored things</h2>
+{{diagram:lld_data}}
+<table class="compact">
+<thead><tr><th style="width:22%">Thing</th><th style="width:38%">Purpose</th><th>Key rule, in words</th></tr></thead>
+<tbody>
+<tr><td>User entitlement</td><td>The precomputed answer: first-order eligible? which tier?</td><td>One per user. Changed only by a newer version.</td></tr>
+<tr><td>Discount rule</td><td>A rule as data: type, percent, priority, active dates</td><td>Only enabled, active rules are used.</td></tr>
+<tr><td>Campaign budget</td><td>Total, remaining, per-user cap</td><td>Remaining can never go below zero.</td></tr>
+<tr><td>User spend</td><td>How much each user spent per campaign</td><td>Can never pass the cap.</td></tr>
+<tr><td>Redemption record</td><td>Every discount spent</td><td>One redemption per idempotency key. Amount above zero.</td></tr>
+<tr><td>Processed-event record</td><td>Which events were already applied</td><td>One per event ID.</td></tr>
+<tr><td>Experiment</td><td>Variants, weights, traffic share, status</td><td>Only one running at a time.</td></tr>
+<tr><td>Exposure record</td><td>Who saw which variant, and when</td><td>One per user and experiment.</td></tr>
+<tr><td>Feature flag</td><td>Rollout percent, shadow on or off</td><td>Percent from 0 to 100.</td></tr>
+</tbody></table>
+<h2>The two APIs</h2>
+<table class="compact">
+<thead><tr><th style="width:15%"></th><th style="width:42%">Evaluate discounts</th><th>Spend a discount (redemption)</th></tr></thead>
+<tbody>
+<tr><td>In</td><td>A user ID and up to 50 items (product ID, list price)</td><td>User, campaign, amount, plus an idempotency key in a header</td></tr>
+<tr><td>Out</td><td>Per item: list price, discount percent, final price, the rule and a reason; the experiment and variant if any</td><td>The redemption record</td></tr>
+<tr><td>Answers</td><td>400 with the field name: empty list, more than 50 items, negative price, more than two decimals</td><td>201 created; 200 replay; 409 key reused with another body; 404 unknown campaign; 422 cap or budget</td></tr>
+<tr><td>Example</td><td>New user, price 19.99 → 20% off → 15.99</td><td>Spend 2.50 twice with one key → one 201, then a 200 replay; budget 10.00 → 7.50</td></tr>
+</tbody></table>
+<p>All errors use one standard JSON shape (problem details): a type, a title, a status and a detail.</p>
+<h2>How a discount is decided</h2>
+{{diagram:lld_discount}}
+<h2>How a redemption spends the budget</h2>
+{{diagram:lld_redeem}}
+<h2>How an order event is processed</h2>
+{{diagram:lld_event}}

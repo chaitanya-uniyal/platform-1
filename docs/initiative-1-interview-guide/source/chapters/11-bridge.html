@@ -1,0 +1,17 @@
+<h1 id="c19">10. Bridge to Initiative 2</h1>
+<p>"What did you do next?" Initiative 2 moves the entitlement data to a new store and swaps the cache, with zero
+downtime. It reuses what Initiative 1 taught.</p>
+<table>
+<thead><tr><th style="width:36%">Initiative 2 step</th><th>What it reuses from Initiative 1</th></tr></thead>
+<tbody>
+<tr><td>Model the new store from the query: "get or update by user ID"</td><td>The entitlement is one small record per user, read by key</td></tr>
+<tr><td>Backfill with checkpoints and a rate limit</td><td>Writes keyed by user and version are safe to repeat</td></tr>
+<tr><td>Dual writes, old store still the truth</td><td>The version check: an older write can never overwrite a newer one</td></tr>
+<tr><td>Parity checks that emit mismatch metrics</td><td>Shadow comparison, counted by cause</td></tr>
+<tr><td>Shadow reads, then staged cutover 1% → 10% → 50% → 100%</td><td>Feature flag, sticky hash ramp, kill switch</td></tr>
+<tr><td>Cache swap, warmed as a replica</td><td>Cache-aside: the cache is a copy; losing it loses no data</td></tr>
+</tbody></table>
+<div class="say"><b class="q">How to say it</b>
+"Next I planned a zero-downtime migration of the entitlement data to a new store, plus a cache swap. It reuses the
+same tools: versioned writes that are safe to repeat, shadow comparison, a percentage ramp behind a flag, and a kill
+switch. The new part is the backfill and the parity checks."</div>

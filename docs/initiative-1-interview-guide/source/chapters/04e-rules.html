@@ -1,0 +1,67 @@
+<h1 id="c8">3e. Rules as data, and money done right</h1>
+<p class="part">1. Problem statement</p>
+<p>Product managers want to change discounts without a release. Several rules can match one product. Prices must be
+exact to the cent.</p>
+<p class="part">2. How the problem shows up</p>
+<ul>
+<li>Hard-coded rules need a deploy for every change.</li>
+<li>Two rules apply. Which one wins? Do they add up?</li>
+<li>Floating-point money: 0.1 cannot be stored exactly, so totals drift by a cent.</li>
+</ul>
+<p class="part">3. How the team understands it</p>
+<ul>
+<li>Rules are data: a type, a percent, a priority, active dates.</li>
+<li>The logic per rule type is code, behind one interface.</li>
+<li>Precedence is a business decision. Write it down and test it.</li>
+</ul>
+<p class="part">4. How they reach the solution</p>
+<ul>
+<li><b>Strategy pattern:</b> one class per rule type, one shared interface. Adding a type adds a class.</li>
+<li><b>Fixed precedence:</b> campaign, then first order, then repeat tier, then none.</li>
+<li><b>One winner, capped:</b> discounts never stack. The cap is 50%.</li>
+<li><b>Exact money:</b> decimal numbers (BigDecimal), rounded half-up to two places.</li>
+<li><b>Rules cached in memory:</b> refreshed in the background every 30 s.</li>
+</ul>
+<table>
+<thead><tr><th style="width:35%">Rejected</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>One big if/else over rule types</td><td>Grows with every type, hard to test alone</td></tr>
+<tr><td>Stacking discounts</td><td>Hard to reason about. Easy to give away too much.</td></tr>
+<tr><td>Floating point (double)</td><td>Cannot hold most decimal values exactly</td></tr>
+</tbody></table>
+<div class="analogy"><b>Analogy (strategy).</b> A toolbox: one tool per job, all with the same handle. You pick the tool. The
+hand does not change.<br><b>Technically:</b> one interface, one class per variant, chosen at run time.</div>
+<p class="part">5. How it works</p>
+{{diagram:e_rules}}
+<p class="part">6. What I built and what I measured or tested</p>
+<ul>
+<li>Real answers from the running service: 19.99 with 20% first-order gives 15.99. A BRONZE buyer gets 5%: 18.99.
+A campaign product at 100.00 with 30% gives 70.00.</li>
+<li>Tests cover precedence, priority, active dates, the cap and half-up rounding.</li>
+<li>Added in the audit: a tie on type and priority goes to a fixed rule order. Before, the winner depended on the
+order rows came back from the database.</li>
+<li>Added in the audit: a rule with broken settings is not served. It is counted in a metric. Before, it caused an
+error for every user it matched.</li>
+<li>Input with three decimals is rejected, not rounded. So 1.500 is rejected too, because trailing zeros count.</li>
+</ul>
+<p class="part">7. What I can defend</p>
+<div class="say"><b class="q">How is the discount chosen when several rules apply?</b>
+By a fixed order of types: campaign, then first order, then repeat tier. Inside one type, the highest priority wins.
+The winner takes all, and the percent is capped at 50%. So discounts never stack.</div>
+<div class="say"><b class="q">Why BigDecimal and half-up rounding?</b>
+Binary floating point cannot store 0.1 exactly. Money would drift by a cent. Decimal numbers are exact. Half-up is
+what customers expect: 0.025 becomes 0.03.</div>
+<div class="say"><b class="q">How do rules change without a deploy?</b>
+They are rows in a table. The service keeps them in memory and refreshes them every 30 seconds in the background. A
+failed refresh keeps the last good rules.</div>
+<div class="say"><b class="q">Why the strategy pattern?</b>
+Each rule type has its own matching logic. One interface keeps the engine simple. A new type is a new class, tested
+on its own.</div>
+<div class="trap"><b class="q">Trap: "What if a product manager saves a rule with a typo?"</b>
+Wrong answer: "The service crashes." Right answer: rules are checked when loaded. A broken rule is left out and
+counted, and that metric should alert. Its users get the next rule in line until it is fixed.</div>
+<p class="part">8. Where it differs from production</p>
+<ul>
+<li>No admin screen for rules. They change by SQL, with no audit trail.</li>
+<li>A change takes up to the refresh interval to reach each instance.</li>
+</ul>

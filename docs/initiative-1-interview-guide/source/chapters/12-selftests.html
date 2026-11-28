@@ -1,0 +1,69 @@
+<h1 id="c20">11. Self-tests, mock interview and answers</h1>
+<h2>Self-test 1 (Day 7)</h2>
+<ol>
+<li>Why precompute instead of calling the order service?</li>
+<li>Name the four cache failures and their defences.</li>
+<li>What makes the Kafka consumer safe against duplicates?</li>
+<li>Why is the offset committed after the database commit?</li>
+<li>How do two requests avoid spending the last unit twice?</li>
+<li>Why save the idempotency key before the budget?</li>
+<li>How is one discount chosen when several rules match?</li>
+<li>Why not use double for money?</li>
+<li>Why hash users into groups?</li>
+<li>What does SRM catch?</li>
+</ol>
+<h2>Self-test 2 (Day 14)</h2>
+<ol>
+<li>What is shadow traffic, and what does it tell you?</li>
+<li>Why is the kill switch not instant?</li>
+<li>What does a bulkhead add to timeouts?</li>
+<li>Open vs closed load model: which hides stalls?</li>
+<li>How did you find the bottleneck?</li>
+<li>How do you know a speed-up is real?</li>
+<li>Why test with real databases?</li>
+<li>What does coverage not prove?</li>
+<li>Did you use a saga? An outbox?</li>
+<li>Was this production?</li>
+</ol>
+<h2>Day 14 mock interview: 15 questions, aloud, 2 minutes each</h2>
+<ol>
+<li>Tell me about this project.</li><li>Draw the architecture.</li><li>Why is the read path fast?</li>
+<li>What happens on a cache miss?</li><li>What if Redis goes down?</li><li>Walk me through an order event.</li>
+<li>What if events arrive out of order?</li><li>How do you protect a budget?</li><li>What is an idempotency key?</li>
+<li>How does your A/B assignment work?</li><li>How would you roll out a risky change?</li>
+<li>How did you load-test it?</li><li>What was the bottleneck?</li><li>What would change in production?</li>
+<li>What did you get wrong first?</li>
+</ol>
+<h3>5 follow-up traps</h3>
+<ol>
+<li>"So you have exactly-once delivery?"</li><li>"Does single-flight work across 10 instances?"</li>
+<li>"Is the kill switch instant?"</li><li>"So it handles 6,000 requests a second?"</li>
+<li>"94.62% coverage, so it is well tested?"</li>
+</ol>
+<p>Answers to the mock interview are in the chapters and the question bank. The traps are answered in the red boxes.</p>
+<h2>Answers: self-test 1</h2>
+<ol class="small">
+<li>Reads are many, writes few. Do the work once per change. A page view becomes one key lookup.</li>
+<li>Stampede → single-flight. Expiry waves → jitter. New users → negative caching. Redis down → fall back to the database.</li>
+<li>The event ID is saved in the same transaction as the update. Seen before means skip. Plus a version check.</li>
+<li>A crash in between re-reads the event instead of losing it. Cost: duplicates, so the consumer must be idempotent.</li>
+<li>One conditional update: take the money only if enough is left. The row lock serialises the two.</li>
+<li>So a second copy of a retry waits and replays. It is never rejected for budget it used itself.</li>
+<li>By type order: campaign, first order, tier. Then priority. One winner, capped at 50%.</li>
+<li>Binary floating point cannot store most decimals exactly. Money would drift.</li>
+<li>Same group everywhere, no lookup, no storage. Raising traffic only adds users.</li>
+<li>Users missing from one group, which makes the comparison biased.</li>
+</ol>
+<h2>Answers: self-test 2</h2>
+<ol class="small">
+<li>Serve the old answer, compute the new one in the background, count disagreements. It shows real differences on real data.</li>
+<li>Each instance caches the flag for 5 s. Measured 0.95 to 5.17 s.</li>
+<li>Timeouts limit waiting. A bulkhead limits how many calls are in flight, so other users keep their threads.</li>
+<li>The closed model hides stalls: it waits, so it sends less when the server is slow.</li>
+<li>Metrics ruled out the pool and Redis. A CPU profile showed validation at 42.2%.</li>
+<li>Interleaved runs, three per build. Real only if the ranges do not overlap.</li>
+<li>Locks, constraints, ordering and retries only exist in the real systems.</li>
+<li>That the asserts are right. Code can run without being checked.</li>
+<li>No. One local transaction. And we only consume events, so no outbox is needed here.</li>
+<li>No. A simulation of a production design, on one laptop, with synthetic data.</li>
+</ol>

@@ -1,0 +1,45 @@
+<h1 id="c17">8. Glossary: 40 terms to say out loud</h1>
+<table class="compact">
+<thead><tr><th style="width:24%">Term</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>Precompute</td><td>Work out an answer ahead of time, when the inputs change, so reads are cheap.</td></tr>
+<tr><td>Read model</td><td>A record shaped for fast reading, kept up to date from changes.</td></tr>
+<tr><td>Entitlement</td><td>What a user is allowed: first-order discount or not, and which tier.</td></tr>
+<tr><td>Cache-aside</td><td>The app reads the cache, loads the database on a miss, then fills the cache.</td></tr>
+<tr><td>TTL</td><td>Time to live: how long a cache entry is kept.</td></tr>
+<tr><td>TTL jitter</td><td>A random spread on the TTL, so entries do not expire together.</td></tr>
+<tr><td>Negative caching</td><td>Caching "this does not exist", so repeated misses skip the database.</td></tr>
+<tr><td>Stampede</td><td>Many requests miss one key at once and all hit the database.</td></tr>
+<tr><td>Single-flight</td><td>Only one caller loads a missing key; the others wait for its answer.</td></tr>
+<tr><td>Refresh-ahead</td><td>Serve the current value, reload it in the background.</td></tr>
+<tr><td>At-least-once</td><td>Every message arrives one or more times. Duplicates are normal.</td></tr>
+<tr><td>Idempotent</td><td>Doing it twice has the same effect as doing it once.</td></tr>
+<tr><td>Idempotent consumer</td><td>A consumer that records what it applied, so a redelivery changes nothing.</td></tr>
+<tr><td>Snapshot event</td><td>An event that carries the full current state, not a change.</td></tr>
+<tr><td>Version check</td><td>Apply a change only if its version is newer than the stored one.</td></tr>
+<tr><td>Partition (Kafka)</td><td>An ordered slice of a topic. Same key, same partition.</td></tr>
+<tr><td>Offset</td><td>A consumer's position in a partition. Committing it means "done up to here".</td></tr>
+<tr><td>Retry topic</td><td>Where a failed message waits before it is tried again.</td></tr>
+<tr><td>Dead-letter topic</td><td>Where a message goes after it fails for good, with the error attached.</td></tr>
+<tr><td>Poison pill</td><td>A message that can never be processed.</td></tr>
+<tr><td>Lost update</td><td>Two writers read the same value; the second write overwrites the first.</td></tr>
+<tr><td>Atomic</td><td>All or nothing, with nothing in between.</td></tr>
+<tr><td>Conditional update</td><td>An update with a condition; the rows changed tell you if it held.</td></tr>
+<tr><td>Idempotency key</td><td>A client-chosen ID for a request, so a retry is recognised.</td></tr>
+<tr><td>Compensation</td><td>Undoing a step that already happened.</td></tr>
+<tr><td>Fencing token</td><td>A number that marks a version of state; actions with an old one are refused.</td></tr>
+<tr><td>Strategy pattern</td><td>One interface, one class per variant, chosen at run time.</td></tr>
+<tr><td>BigDecimal</td><td>Java's exact decimal number type. Used for all money.</td></tr>
+<tr><td>Half-up rounding</td><td>0.5 rounds up: 0.025 becomes 0.03.</td></tr>
+<tr><td>Bucket</td><td>A number 0-99 from a hash of user and experiment.</td></tr>
+<tr><td>Exposure</td><td>The record that a user was assigned to a variant.</td></tr>
+<tr><td>SRM</td><td>Sample-ratio mismatch: the observed split is off by more than chance allows.</td></tr>
+<tr><td>Z-test (two proportions)</td><td>Checks if two conversion rates differ by more than chance.</td></tr>
+<tr><td>Feature flag</td><td>A setting read at run time that changes behaviour without a deploy.</td></tr>
+<tr><td>Canary</td><td>Sending a small share of users to the new path first.</td></tr>
+<tr><td>Shadow traffic</td><td>Running the new path in the background and comparing, while serving the old.</td></tr>
+<tr><td>Kill switch</td><td>A flag change that sends everyone back to the old path.</td></tr>
+<tr><td>Bulkhead</td><td>A limit on calls in flight to one dependency.</td></tr>
+<tr><td>Open model / coordinated omission</td><td>A load test that sends on schedule; a waiting test hides slowness.</td></tr>
+<tr><td>p50 / p95 / p99</td><td>The latency that 50 / 95 / 99 out of 100 requests beat.</td></tr>
+</tbody></table>

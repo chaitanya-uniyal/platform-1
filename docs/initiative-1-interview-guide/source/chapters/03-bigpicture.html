@@ -1,0 +1,23 @@
+<h1 id="c3">2. The big picture</h1>
+{{diagram:architecture}}
+<h2>Reads and writes are kept apart</h2>
+{{diagram:read_write}}
+<h2>Why this shape?</h2>
+<ol>
+<li>Reads are many. Writes are few. So do the work once, on the write side.</li>
+<li>A page view must be fast. So it does one lookup, and the rest happens in memory.</li>
+<li>The order service was built for checkout, not for browsing. So the read path never calls it.</li>
+<li>Kafka delivers events at least once. So every write is safe to repeat.</li>
+<li>Money must never be overspent. So the check and the spend are one atomic step.</li>
+<li>Change is risky. So new code ships behind a flag, with shadow traffic first.</li>
+</ol>
+<h2>What we rejected</h2>
+<table>
+<thead><tr><th style="width:32%">Option</th><th>Why not</th></tr></thead>
+<tbody>
+<tr><td>Cache the order service's answer</td><td>The order service does not announce changes. So we would not know when to clear the cache.</td></tr>
+<tr><td>A read replica of the orders database</td><td>It moves the load. It does not remove the coupling to a checkout system.</td></tr>
+<tr><td>Compute the discount only at checkout</td><td>The product card must show the discounted price before checkout.</td></tr>
+</tbody></table>
+<div class="analogy"><b>Analogy.</b> A shop does not phone head office every time a customer asks about a loyalty discount.
+It keeps a printed list at the till, and head office sends updates when something changes.</div>
