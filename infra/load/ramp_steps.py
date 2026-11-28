@@ -11,13 +11,14 @@ receiving the offered rate, k6 starts dropping, or p99 leaves the SLO. A whole r
 drops; these per-step numbers are how it is read. Standard library only.
 """
 import json
+import os
 import math
 import re
 import sys
 import urllib.parse
 import urllib.request
 
-PROMETHEUS = "http://localhost:9090"
+PROMETHEUS = os.environ.get("PROMETHEUS_URL", "http://localhost:9090")   # another stack: fresh_volume_check.sh
 EVAL = 'uri="/v1/discounts/evaluate"'
 
 

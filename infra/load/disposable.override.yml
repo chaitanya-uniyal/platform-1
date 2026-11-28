@@ -1,0 +1,16 @@
+# A disposable copy of the load stack for infra/load/fresh_volume_check.sh: the same services under another Compose
+# project name (so its own containers, network and volumes, e.g. p1fresh_pgdata), every host port moved by +10000 so
+# it can run next to the normal stack. `!override` replaces the port list instead of appending to it.
+services:
+  postgres:
+    ports: !override ["127.0.0.1:15432:5432"]
+  redis:
+    ports: !override ["127.0.0.1:16379:6379"]
+  kafka:
+    ports: !override ["127.0.0.1:19092:9092"]
+  app:
+    ports: !override ["127.0.0.1:18080:8080"]
+  prometheus:
+    ports: !override ["127.0.0.1:19090:9090"]
+  grafana:
+    ports: !override ["127.0.0.1:13000:3000"]

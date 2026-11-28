@@ -33,7 +33,9 @@ fi
 INFRA="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$INFRA/.." && pwd)"
 cd "$INFRA"
-dc=(docker compose -f docker-compose.yml --profile load)
+# COMPOSE_PROJECT_NAME + COMPOSE_OVERRIDE (+ PROMETHEUS_URL for the analysis) run against a separate, disposable
+# stack: infra/load/fresh_volume_check.sh uses that to test a fresh database volume without touching this one.
+dc=(docker compose -f docker-compose.yml ${COMPOSE_OVERRIDE:+-f "$COMPOSE_OVERRIDE"} --profile load)
 RESULTS=k6/results
 mkdir -p "$RESULTS"
 rm -f "$RESULTS/$RUN.json" "$RESULTS/$RUN-prewarm.json" "$RESULTS/$RUN-server.json" "$RESULTS/$RUN-docker-stats.txt" \

@@ -21,13 +21,14 @@ received the intended rate (steady: within 1%), and k6 used at most 60% of its c
 Standard library only. Prints JSON: {window, values, valid, reasons, lines}.
 """
 import json
+import os
 import math
 import re
 import sys
 import urllib.parse
 import urllib.request
 
-PROMETHEUS = "http://localhost:9090"
+PROMETHEUS = os.environ.get("PROMETHEUS_URL", "http://localhost:9090")   # another stack: fresh_volume_check.sh
 EVAL = 'uri="/v1/discounts/evaluate"'
 APP_CORES = 1          # infra/docker-compose.yml: app cpuset 0
 K6_CORES = 5           # k6 cpuset 5-9

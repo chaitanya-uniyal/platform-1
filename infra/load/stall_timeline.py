@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-PROMETHEUS = "http://localhost:9090"
+PROMETHEUS = os.environ.get("PROMETHEUS_URL", "http://localhost:9090")   # another stack: fresh_volume_check.sh
 STEP = 5
 URI = 'uri="/v1/discounts/evaluate"'
 

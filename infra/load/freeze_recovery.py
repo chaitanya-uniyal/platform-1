@@ -25,7 +25,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-PROMETHEUS = "http://localhost:9090"
+PROMETHEUS = os.environ.get("PROMETHEUS_URL", "http://localhost:9090")   # another stack: fresh_volume_check.sh
 THRESHOLD_S = 0.05
 STABLE_PUSHES = 3
 STABLE_SLOW = 10   # slow requests per push that still count as recovered
