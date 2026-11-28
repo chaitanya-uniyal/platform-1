@@ -1,0 +1,11 @@
+# Validation: a negative price and a missing product ID
+# captured 2026-11-28 14:01:43 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/discounts/evaluate {"userId":"u1","items":[{"productId":"p1","listPrice":-1.00},{"listPrice":2.00}]}
+HTTP/1.1 400 
+X-Correlation-Id: 54d62ed3-8211-471a-a8b4-15d3ed4593c9
+Content-Type: application/problem+json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:43 GMT
+Connection: close
+
+{"type":"about:blank","title":"Invalid request","status":400,"detail":"Request validation failed","instance":"/v1/discounts/evaluate","errors":[{"field":"items[0].listPrice","message":"must be greater than or equal to 0.00"},{"field":"items[1].productId","message":"must not be blank"}]}

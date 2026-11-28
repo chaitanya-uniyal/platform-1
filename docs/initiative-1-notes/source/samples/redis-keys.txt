@@ -1,0 +1,7 @@
+# Redis keys after the samples (entitlement cache and the budget ledger is SQL by default)
+# captured 2026-11-28 14:01:47 IST, app image platform1/discount-service:1f931617ff1d
+$ docker compose -p p1fresh -f <repo>/infra/docker-compose.yml -f <repo>/infra/load/disposable.override.yml --profile load exec -T redis redis-cli --scan --pattern *
+ent:v1:lt-105
+ent:v1:lt-1
+ent:v1:kafka-user
+ent:v1:brand-new-user

@@ -1,0 +1,47 @@
+<h1 id="c7">7. Testing</h1>
+<h2>7.1 How to run each kind of test</h2>
+<table class="small">
+<thead><tr><th style="width:18%">Kind</th><th style="width:44%">Command</th><th>What it runs</th></tr></thead>
+<tbody>
+<tr><td>Everything (as CI does)</td><td><code>export JAVA_HOME=$(/usr/libexec/java_home -v 21); mvn -B clean verify</code></td><td>Unit tests (Surefire: every class not named <code>*IT</code>), integration tests (Failsafe: <code>*IT</code>, against real PostgreSQL, Redis and Kafka in Docker via Testcontainers), then the JaCoCo coverage floor</td></tr>
+<tr><td>One unit test class</td><td><code>mvn -B -pl discount-service test -Dtest=RulesEngineTest</code></td><td>Only that class</td></tr>
+<tr><td>One integration test</td><td><code>mvn -B verify -pl discount-service -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=OrderEventFlowIT</code></td><td>Only that IT (needs Docker)</td></tr>
+<tr><td>Experiments (measure, do not assert)</td><td>the same with <code>-Dit.test=BudgetRaceExperiment</code>, <code>BudgetThroughputExperiment</code>, <code>BucketingExperiment</code>, <code>ConversionSimulationExperiment -Dsim.scenario=ab</code>, <code>RolloutRehearsalExperiment</code></td><td>Write CSV data and print results; not part of <code>mvn verify</code></td></tr>
+<tr><td>Python analysis</td><td><code>python3 -m unittest discover -s discount-service/analysis -v</code></td><td>18 tests of <code>ab_analysis.py</code></td></tr>
+<tr><td>Load test</td><td><code>MODE=steady RATE=2000 WARMUP=60s DURATION=120s infra/load/run.sh base-1</code></td><td>Chapter 9</td></tr>
+</tbody></table>
+<h2>7.2 Totals and coverage (today's run)</h2>
+{{test_totals}}
+<p>Coverage: JaCoCo counts which lines and branches the tests executed (unit and integration tests merged, fresh
+data every build). The floor is 93% lines and 78% branches; below it the build fails. Python: 18 tests OK
+(<code>python3 -m unittest discover -s discount-service/analysis -v</code>, 2026-11-28).</p>
+<h2>7.3 Every test class</h2>
+<p>Method names are written as sentences (<i>input → expected</i>), so the list doubles as the specification.</p>
+{{tests}}
+<h2>7.4 Pivotal tests, walked through</h2>
+<h3>Idempotency: concurrent retries with one key spend once</h3>
+<p><b>Setup</b>: a campaign; <b>action</b>: many threads send the same redemption with one idempotency key at once;
+<b>assert</b>: exactly one Created, the rest Replayed, one spend. It runs once per ledger (SQL and Redis).</p>
+{{body:RedemptionServiceIT#concurrentRetriesWithOneKeySpendExactlyOnce}}
+{{result:RedemptionServiceIT#concurrentRetriesWithOneKeySpendExactlyOnce}}
+<h3>The budget race: many users, the last units</h3>
+<p>The same contract test runs against both ledgers (<code>SqlBudgetLedgerIT</code>, <code>RedisBudgetLedgerIT</code>
+extend <code>BudgetLedgerContract</code>). Many users race for a budget smaller than their total demand; the
+accepted amount must equal the budget exactly.</p>
+{{body:BudgetLedgerContract#manyUsersRacingForTheLastUnitsNeverOverspend}}
+{{result:SqlBudgetLedgerIT#manyUsersRacingForTheLastUnitsNeverOverspend}}
+{{result:RedisBudgetLedgerIT#manyUsersRacingForTheLastUnitsNeverOverspend}}
+<h3>Cache stampede: 32 concurrent misses, one database read</h3>
+{{body:EntitlementCacheIT#concurrentColdMissesForOneKeyLoadFromTheDatabaseOnce}}
+{{result:EntitlementCacheIT#concurrentColdMissesForOneKeyLoadFromTheDatabaseOnce}}
+<p class="small">Failure-driven check (Phase 3, 2026-11-23): with single-flight bypassed on purpose the same test said
+"Wanted 1 time: But was 32 times".</p>
+<h3>Out-of-order events: an older event arriving late</h3>
+{{body:OrderEventFlowIT#olderEventArrivingLateDoesNotOverwriteNewerState}}
+{{result:OrderEventFlowIT#olderEventArrivingLateDoesNotOverwriteNewerState}}
+<h3>Offset committed only after the database commit (added in the audit)</h3>
+{{body:OrderEventFlowIT#theOffsetIsCommittedOnlyAfterTheDatabaseCommit}}
+{{result:OrderEventFlowIT#theOffsetIsCommittedOnlyAfterTheDatabaseCommit}}
+<h3>Shadow mismatch: legacy served, disagreement counted</h3>
+{{body:ReadPathRolloutIT#shadowServesLegacyAndCountsTheDisagreement}}
+{{result:ReadPathRolloutIT#shadowServesLegacyAndCountsTheDisagreement}}

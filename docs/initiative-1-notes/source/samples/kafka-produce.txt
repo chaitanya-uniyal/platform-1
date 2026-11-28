@@ -1,0 +1,3 @@
+# Produce one orders.placed event keyed by user ID
+# captured 2026-11-28 14:01:44 IST, app image platform1/discount-service:1f931617ff1d
+$ sh -c echo 'kafka-user|{"eventId":"sample-e1","userId":"kafka-user","orderId":"o-1","status":"PLACED","countableOrderCount":1,"version":1,"occurredAt":"2026-11-28T08:00:00Z"}' | docker compose -p p1fresh -f '<repo>/infra/docker-compose.yml' --profile load exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:29092 --topic orders.placed --property parse.key=true --property key.separator='|'

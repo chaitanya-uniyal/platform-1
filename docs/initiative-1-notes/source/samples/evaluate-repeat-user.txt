@@ -1,0 +1,10 @@
+# Evaluate: a BRONZE repeat buyer from the synthetic seed
+# captured 2026-11-28 14:01:43 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/discounts/evaluate {"userId":"lt-1","items":[{"productId":"p1","listPrice":19.99},{"productId":"p2","listPrice":5.05}]}
+HTTP/1.1 200 
+X-Correlation-Id: c08a13a6-e3e3-4f94-9f72-4301644870c4
+Content-Type: application/json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:43 GMT
+
+{"userId":"lt-1","items":[{"productId":"p1","listPrice":19.99,"discountPercent":5.00,"finalPrice":18.99,"rule":"repeat-tier-default","reason":"repeat tier BRONZE"},{"productId":"p2","listPrice":5.05,"discountPercent":5.00,"finalPrice":4.80,"rule":"repeat-tier-default","reason":"repeat tier BRONZE"}]}

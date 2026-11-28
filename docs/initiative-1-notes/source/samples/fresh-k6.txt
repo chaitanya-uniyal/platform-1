@@ -1,0 +1,15 @@
+# k6 and server summary of the fresh-volume check (infra/load/fresh_volume_check.sh), 2026-11-28, Apple M4, disposable stack
+# captured 2026-11-28 from the command's output
+$ COMPOSE_PROJECT_NAME=p1fresh ... BUILD=0 APP_IMAGE=platform1/discount-service:d57c26a7118c MODE=steady RATE=100 WARMUP=10s DURATION=40s PREWARM_REQS=2000 infra/load/run.sh fresh-volume-1
+RESULT throughput=708.91/s (count / 3 s) requests=2000 failed_rate=0 dropped=0 checks_rate=1 vus_max=32
+RESULT k6 validity=VALID
+RESULT run=fresh-volume-1 mode=steady rate=100/s users=1000000 zipf_s=1
+RESULT client latency ms (measure, exact): p50=1.22 p90=3.03 p95=4.11 p99=7.34 p99.9=32.03 max=78.70
+RESULT throughput=100.03/s (count / 40 s) requests=4001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400
+RESULT k6 validity=VALID
+RESULT server window=40s rps=100.00 non_2xx=0.00 mean_ms=1.272 estimate_ms p50=0.92 p95=3.13 p99=6.17 p99.9=30.76 | service method mean_ms=0.802 p99_estimate=5.11 | in flight (mean)=0.13
+RESULT cache lookups=3998.86 loads={"error": 0, "hit": 0, "miss": 2341, "negative_hit": 1659} miss_ratio=0.585 (halves 0.567 / 0.591) redis GET mean_ms=0.208 p99_estimate=1.35 db loads=2340.57 mean_ms=0.387 p99_estimate=2.05
+RESULT pool busy_mean=0.003 of 10 acquire mean_ms=0.027 max_ms(decaying)=4.71 timeouts=0.00 pending_max(sampled)=0.00 | tomcat busy_max(sampled)=2.00 current_max(sampled)=34.00
+RESULT jvm process_cpu=0.20 of 1 cores gc_pause_s/s=0.000 gc_pauses=0.00 alloc_MB/s=0.00
+RESULT cpu cores (docker stats mean, 8 samples) app=0.01 grafana=0.00 kafka=0.01 postgres=0.01 prometheus=0.00 redis=0.01 k6=0.14 p1fresh-app=0.24 p1fresh-grafana=0.00 p1fresh-kafka=0.03 p1fresh-postgres=0.01 p1fresh-prometheus=0.00 p1fresh-redis=0.01 | app ms/request=2.36 k6 ms/request=1.38
+RESULT run validity=VALID

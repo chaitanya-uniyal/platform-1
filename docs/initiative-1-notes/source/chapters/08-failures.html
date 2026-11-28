@@ -1,0 +1,19 @@
+<h1 id="c8">8. Failure-driven experiments</h1>
+<p>The plan asks for problems to be introduced on purpose, shown with evidence, fixed, and measured before and
+after. Each row below is one such experiment; the full record (command, date, raw output) is in the "Failure
+experiments" subsection of each phase in <code>docs/HANDBOOK.md</code>, and the data in <code>docs/data</code>.</p>
+<table class="small">
+<thead><tr><th style="width:18%">Problem introduced</th><th style="width:28%">Evidence (before)</th><th style="width:26%">Fix</th><th>After</th></tr></thead>
+<tbody>
+<tr><td>Cache stampede (single-flight bypassed)</td><td>32 concurrent misses → 32 database reads</td><td>Caffeine single-flight</td><td>1 read</td></tr>
+<tr><td>Naive read-then-write budget</td><td>400 of 400 accepted on a budget for 100; 300.00 overspent</td><td>Conditional UPDATE / Lua script</td><td>100 accepted, 0.00 overspent</td></tr>
+<tr><td>Concurrent same-key retries</td><td>9-15 of 16 wrongly rejected</td><td>Claim the key first; replay on conflict</td><td>1 Created + 15 Replayed</td></tr>
+<tr><td><code>String.hashCode</code> bucketing</td><td>Same arm in two experiments 0.97992 (should be 0.5)</td><td>Murmur3</td><td>0.49952</td></tr>
+<tr><td>A broken variant + exposure logged late</td><td>SRM p = 7.46e-14; a broken treatment looked like a "significant" win</td><td>Log at assignment; validate overrides</td><td>SRM p = 0.821; invalid experiments not served</td></tr>
+<tr><td>Slow dependency without a bulkhead</td><td>An unrelated precomputed request waited 1,429 ms</td><td>Semaphore bulkhead</td><td>5 ms</td></tr>
+<tr><td>Order service failing 30% during the canary</td><td>1,124 of 3,742 legacy-served requests failed</td><td>Serve those users from the precomputed path (rollout)</td><td>0 of 1,258 precomputed-served failed</td></tr>
+<tr><td>Kill switch (rollout_pct = 0)</td><td>Traffic on the new path</td><td>Flag cache 5 s</td><td>Legacy again after 0.95-5.17 s per instance</td></tr>
+<tr><td>Bean Validation cascade on 40 items (found, not injected)</td><td>42.2% of the CPU</td><td>One-pass <code>ItemsValidator</code></td><td>CPU per request −24.1% at 2,000/s</td></tr>
+<tr><td>An injected 1 s freeze (<code>run.sh FREEZE_MS</code>)</td><td>About 300 slow requests (one per stuck connection)</td><td>Tomcat threads 200 vs 32 compared</td><td>No difference beyond noise; recovery in 9-40 s (one run never recovered)</td></tr>
+</tbody></table>
+

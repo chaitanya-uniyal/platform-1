@@ -1,0 +1,10 @@
+# Evaluate after the event (the cache key was evicted after the commit)
+# captured 2026-11-28 14:01:46 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/discounts/evaluate {"userId":"kafka-user","items":[{"productId":"p1","listPrice":100.00}]}
+HTTP/1.1 200 
+X-Correlation-Id: db58dd31-8890-4372-9458-a55a32c3f0c2
+Content-Type: application/json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:46 GMT
+
+{"userId":"kafka-user","items":[{"productId":"p1","listPrice":100.00,"discountPercent":5.00,"finalPrice":95.00,"rule":"repeat-tier-default","reason":"repeat tier BRONZE"}]}

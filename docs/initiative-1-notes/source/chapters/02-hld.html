@@ -1,0 +1,42 @@
+<h1 id="c2">2. High-level design (HLD)</h1>
+<p>An HLD answers: which parts exist, who talks to whom, and why. The service is one Spring Boot application
+(<code>DiscountServiceApplication</code>). It is split into feature packages: <code>api</code>, <code>rules</code>,
+<code>cache</code>, <code>entitlement</code>, <code>consumer</code>, <code>budget</code>, <code>experiment</code>,
+<code>rollout</code>, <code>legacy</code> and <code>web</code>.</p>
+{{diagram:components}}
+<h2>How reads and writes are separated</h2>
+{{diagram:read_write}}
+<ul>
+<li><b>Reads</b> (every page view) touch only the precomputed entitlement: one Redis GET, and on a miss one
+PostgreSQL query. Rules come from JVM memory. The order service is never called, except by the legacy path during a
+rollout.</li>
+<li><b>Writes</b> (order placed, cancelled, refunded) arrive as Kafka events carrying a full snapshot (the user's
+countable order count and a version), not a "something changed" delta. A replayed or reordered event is therefore
+harmless.</li>
+<li>The two sides meet only in the <code>entitlements</code> table, plus one cache eviction after each committed
+update. That is a <b>CQRS-style split</b> (Command Query Responsibility Segregation: different models for writing and
+reading). There is one database and no event store, though, so it is not full CQRS (see chapter 4).</li>
+</ul>
+<h2>Technology choices</h2>
+<table class="small">
+<thead><tr><th style="width:18%">Choice</th><th style="width:38%">Used for</th><th>Why (and the alternative rejected)</th></tr></thead>
+<tbody>
+<tr><td>Java 21, Spring Boot 3.5.16, Maven</td><td>The service</td><td>Records, pattern matching and the widest Spring library support; Maven was installed and is explicit (Gradle and Boot 4 rejected in Phase 1)</td></tr>
+<tr><td>PostgreSQL 16</td><td>Source of truth: entitlements, rules, budgets, redemptions, experiments, flags</td><td>Transactions, <code>ON CONFLICT</code> upserts, conditional updates and constraints give the atomicity the plan needs</td></tr>
+<tr><td>Redis 7 (Lettuce client)</td><td>Entitlement cache; optional Lua budget ledger</td><td>Sub-millisecond GETs; Lua scripts run atomically. A cache is an optimisation: any Redis error falls back to PostgreSQL</td></tr>
+<tr><td>Caffeine</td><td>Single-flight loading; JVM caches for rules, flags and experiments</td><td>An in-process loading cache that coalesces concurrent misses and refreshes in the background</td></tr>
+<tr><td>Kafka 3.8.1 (Spring Kafka)</td><td><code>orders.placed</code> plus retry and dead-letter topics</td><td>Ordered per key (user), replayable, at-least-once; <code>@RetryableTopic</code> gives non-blocking retries (Kafka 3.9.0 failed with Testcontainers 1.21.4)</td></tr>
+<tr><td>Flyway</td><td>Schema migrations V1-V7</td><td>Versioned SQL only, never auto-DDL (a CLAUDE.md rule)</td></tr>
+<tr><td>Spring <code>JdbcClient</code></td><td>All SQL</td><td>Plain SQL keeps the atomic statements visible; no JPA (there are no entity graphs to map)</td></tr>
+<tr><td>commons-codec <code>MurmurHash3</code></td><td>Experiment and rollout bucketing</td><td>Stable across languages and well spread (<code>String.hashCode</code> failed the test in Phase 6)</td></tr>
+<tr><td>Micrometer + Prometheus + Grafana</td><td>Metrics, the load dashboard</td><td>Standard for Spring; histograms give p95/p99</td></tr>
+<tr><td>Testcontainers 1.21.4</td><td>Integration tests against real PostgreSQL, Redis and Kafka</td><td>Mocks cannot show lock, isolation or ordering behaviour</td></tr>
+<tr><td>k6 1.3.0 (Docker image)</td><td>Load tests</td><td>An open-model arrival rate and native histograms; runs inside the Compose network</td></tr>
+<tr><td>JaCoCo 0.8.13, GitHub Actions</td><td>Coverage floor (93% lines, 78% branches) and CI</td><td>Build-time only; the floor fails the build if coverage drops</td></tr>
+</tbody></table>
+<h2>Deployment shape used here</h2>
+<p>Docker Compose (<code>infra/docker-compose.yml</code>) runs PostgreSQL, Redis and Kafka for local work. The
+<code>load</code> profile adds the app image, Prometheus, Grafana and k6, each pinned to its own CPU cores, with the
+app on one core. Health endpoints <code>/actuator/health/liveness</code> and <code>/readiness</code> tell an
+orchestrator when to restart the app and when to send it traffic. <code>server.shutdown: graceful</code> lets
+in-flight requests finish on SIGTERM.</p>

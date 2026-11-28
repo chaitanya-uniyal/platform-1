@@ -1,0 +1,102 @@
+<h1 id="c12">12. Interview preparation</h1>
+<div class="qa">
+<h2>The plan's six questions</h2>
+<h3>1. Why precompute and cache instead of calling the order service?</h3>
+<p>Reads happen on every page view and writes only when an order changes, so it pays to do the work on the write
+side. The order service's database was built for checkout, and putting browse traffic on it couples two very
+different loads. A precomputed entitlement makes a page view one key lookup: one Redis GET, about 0.05 ms, and 0.13 ms
+of CPU per 40-item request in total. The legacy path showed the risk: without a bulkhead, a slow order service made
+unrelated users wait 1.4 s. <span class="tag">LegacyBulkheadIT, EvaluateIoBudgetIT</span></p>
+<h3>2. What happens on a cache stampede, and how did you prevent it?</h3>
+<p>When a hot key expires, every concurrent request misses at once and all of them query the database. A Caffeine
+loading cache coalesces them: one loader per key, and everyone else waits for that result. With it bypassed on
+purpose, 32 concurrent misses caused 32 database reads; with it, 1. TTL jitter (±20%) stops many keys expiring
+together, and negative caching stops new users from always missing. It is per JVM; across N instances you would need
+a Redis lease. <span class="tag">EntitlementCacheIT#concurrentColdMissesForOneKeyLoadFromTheDatabaseOnce</span></p>
+<h3>3. How do two concurrent requests avoid spending the last unit of budget?</h3>
+<p>The check and the decrement are one atomic operation. In SQL: <code>UPDATE campaigns SET budget_remaining =
+budget_remaining - :amount WHERE ... AND budget_remaining &gt;= :amount</code>, then check the row count. PostgreSQL's
+row lock makes the second request re-evaluate against the first one's result. In Redis: a Lua script runs with no
+other command in between. The naive read-then-write accepted 400 of 400 on a budget for 100 (300.00 overspent); both
+atomic ledgers accepted exactly 100. <span class="tag">SqlBudgetLedger, BudgetLedgerContract#manyUsersRacingForTheLastUnitsNeverOverspend</span></p>
+<h3>4. Why is hash-based bucketing better than storing a random assignment?</h3>
+<p>The bucket is computed from the user and experiment IDs, so every instance and any language gets the same answer
+with no lookup and no storage. Ramping traffic only adds buckets, so no enrolled user switches variant (0 of 49,840
+switched from 50% to 100%). The hash must be good: <code>String.hashCode</code> put the same users in the same arm of
+two experiments 97.99% of the time; Murmur3 49.95%. <span class="tag">Bucketing, BucketingTest, ExperimentTest#rampingTrafficNeverMovesAnEnrolledBucketToAnotherVariant</span></p>
+<h3>5. What if a Kafka event is processed twice, or arrives before the user exists?</h3>
+<p>Twice: the event ID goes into <code>processed_events</code> in the same transaction as the update; a conflict means
+"already applied", so it is skipped. Out of order: the update applies only if its version is newer. Before the user
+exists: the listener throws, and the event waits on <code>orders.placed.retry</code> with a 5 s delay, without blocking
+other users; after the attempts are used up it goes to <code>orders.placed.dlt</code> with the error in its headers.
+<span class="tag">OrderEventFlowIT#redeliveredEventIsAppliedOnce, #eventBeforeTheUserExistsIsParkedThenAppliedOnceTheUserIsRegistered</span></p>
+<h3>6. Why commit the offset after the database commit, and what does it cost you?</h3>
+<p>If the service crashes between the two, the event is read again instead of lost. The cost is at-least-once
+delivery: duplicates happen, so the consumer must be idempotent (the dedupe table), and that table grows (a retention
+job is an open issue). A test now shows it: while the DB transaction waits on a row lock, the committed offset does
+not move; after the commit it moves to the event's offset + 1. <span class="tag">OrderEventFlowIT#theOffsetIsCommittedOnlyAfterTheDatabaseCommit</span></p>
+
+<h2>Fifteen more</h2>
+<h3>7. How is a discount chosen when several rules apply?</h3>
+<p>Fixed precedence by type: campaign override, then first order, then repeat tier, then none. Within a type the
+highest priority wins, and since the audit a tie goes to the smallest rule ID. The winner takes all, capped at
+<code>discount.max-percent</code> = 50, so discounts never stack. <span class="tag">RulesEngine, RulesEngineTest</span></p>
+<h3>8. Why BigDecimal, and which rounding?</h3>
+<p>Binary floating point cannot represent 0.1 exactly, so money drifts. Every price is a <code>BigDecimal</code> and
+the discount amount is rounded HALF_UP to 2 decimals (0.025 → 0.03), which is what customers expect. Input with more
+than 2 decimals is rejected, not rounded. <span class="tag">Pricing, PricingTest, DiscountControllerTest#rejectsSubCentPrecision</span></p>
+<h3>9. What happens if Redis is down?</h3>
+<p>The service gets slower, not broken: any Redis error (100 ms command timeout) falls back to PostgreSQL and skips
+the write-back. Errors are counted in <code>entitlement.cache{result="error"}</code>. Under heavy load, timeouts also
+push code onto rarely used paths; Phase 8 saw that deepen stalls. <span class="tag">CachingEntitlementReaderTest#redisReadFailureFallsBackToTheDatabaseAndSkipsTheWriteBack</span></p>
+<h3>10. Why evict the cache after the commit and not before?</h3>
+<p>If you evict before committing, a concurrent reader can miss, read the old row and put it back in the cache before
+the commit, leaving it stale until the TTL. Evicting in an after-commit hook leaves only a tiny window, bounded by the
+TTL. <span class="tag">EntitlementEventProcessor#invalidateAfterCommit</span></p>
+<h3>11. How does the idempotency key interact with concurrency?</h3>
+<p>The redemption row with the UNIQUE key is inserted first, inside the transaction. A second request with the same
+key blocks on that insert until the first commits, then fails the unique check and replays the stored result (or gets
+409 if the body differs). Claiming the key before the budget stops a retry from being rejected for "insufficient
+budget" that it itself used. <span class="tag">RedemptionServiceIT#concurrentSameKeyRetriesReplayEvenWhenCapOrBudgetIsExactlyOneSpend</span></p>
+<h3>12. Why is the SQL ledger the default when Redis is faster?</h3>
+<p>Redis is a cache with failure windows: a restart from an old snapshot brings back spent budget, and a reload while
+reservations are in flight can overspend (bounded). SQL keeps the budget and the redemption in one transaction. The
+Redis option needs fencing (a generation counter) and compensation to be safe at all. <span class="tag">RedisBudgetLedgerIT#loaderThatReadBeforeAnInvalidateCannotInstallStaleState</span></p>
+<h3>13. What is SRM and why check it before the conversion test?</h3>
+<p>Sample-ratio mismatch: the observed split of users differs from the configured split more than chance allows. It
+means the arms are no longer comparable. A broken treatment once lost users after assignment, which made it look like
+a significant win; the SRM check (p = 7.46e-14) flagged it. <span class="tag">ab_analysis.py srm_test, ConversionSimulationExperiment</span></p>
+<h3>14. How does shadow mode tell an expected difference from a bug?</h3>
+<p>The legacy path counts every order and ADR 0001 does not, so many disagreements are intended. The shadow re-reads
+the same history under the current definition: if the precomputed answer matches that, the mismatch is
+<code>cause="definition"</code>; otherwise it is <code>cause="unexpected"</code>, which needs a look. <span class="tag">ShadowComparator, ReadPathRolloutIT#aDisagreementTheDefinitionDoesNotExplainIsUnexpected</span></p>
+<h3>15. How fast is the kill switch?</h3>
+<p>About 5 s per instance: the flag cache's refresh interval plus the next request plus one reload. It was measured at
+0.95 s to 5.17 s, depending on where in the window the change landed. It is a pull model; push (LISTEN/NOTIFY or a flag
+service) would be near-instant. <span class="tag">FeatureFlags, ReadPathRolloutIT#theKillSwitchMovesTrafficBackWithoutARedeploy</span></p>
+<h3>16. How did you find the performance bottleneck?</h3>
+<p>Metrics first: the pool was busy 0.014 connections on average and Redis GETs took 0.05 ms, so neither was the
+limit. Then a JFR CPU profile under load: Bean Validation's per-item cascade was 42.2% of the CPU and per-item rule
+sorting 13.2%. Fixing those cut CPU per request from 0.211 to 0.132 ms. <span class="tag">ItemsValidator, RulesEngine#plan</span></p>
+<h3>17. How do you know a performance change is real?</h3>
+<p>Interleave runs of the builds (A B C A B C ...), 3 or more each, and call a difference real only if the min-max
+ranges do not overlap. Each run must be VALID: no dropped iterations, the generator below 60% of its cores, no sleep.
+The p50 change from fix 1 was within noise and is reported that way. <span class="tag">infra/load/ab.sh, aggregate.py</span></p>
+<h3>18. What is coordinated omission?</h3>
+<p>A closed-model load generator waits for each reply before sending the next request, so when the server stalls it
+sends fewer requests and records fewer slow ones. The latency looks better exactly when it is worst. k6's arrival-rate
+executors keep the schedule and count what they could not send as dropped iterations. <span class="tag">infra/k6/evaluate.js</span></p>
+<h3>19. What breaks first under load, and what would you do?</h3>
+<p>Seconds-long freezes on one core near 3,000/s: a small trigger builds a backlog, and request threads then cost
+more CPU each, so the backlog does not drain (a metastable overload). The trigger is not proven. In production: keep
+headroom (scale out before 50-60% CPU), shed load with a concurrency limit, give each instance more cores, and
+profile continuously. <span class="tag">docs/data/phase-8-audit-stall-jfr-2026-11-28.txt</span></p>
+<h3>20. How do you validate a request with 40 items cheaply?</h3>
+<p>One container constraint on the list instead of a per-element cascade: a plain loop with the same rules, messages
+(in the request's locale) and paths, building a path only for an invalid item. A differential test compares it with
+the original annotations on edge cases and 3,000 generated requests, in English and German. <span class="tag">ItemsValidatorTest#generatedRequestsMatchTheAnnotations</span></p>
+<h3>21. What would you do differently?</h3>
+<p>Build the measurement procedure (a commit-tagged image, a validity verdict, interleaving, raw data per session)
+before the first number. Give every instrument a "was this measured at all?" check, so missing data never reads as
+zero. And validate rules when they are written (an admin API), not only when they are loaded.</p>
+</div>

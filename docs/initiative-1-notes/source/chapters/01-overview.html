@@ -1,0 +1,46 @@
+<h1 id="c1">1. Overview</h1>
+<h2>The business problem</h2>
+<p>A marketplace shows a price on every product card: in search, in categories, on product pages. First-time buyers
+get a special discount and repeat buyers get a tier discount. So on <b>every page view</b> the site must ask one
+question about up to 40 products at once: <i>what discount does this user get on these products?</i> The answer sits on
+the critical path of the page, so it has a budget of tens of milliseconds.</p>
+<p>The naive version calls the order service ("has this user ordered before?") on each page view. That puts browse
+traffic on a database built for checkout, and it gets slow at scale. The fix, and the core idea of this
+initiative, is to <b>separate reads from writes</b>:</p>
+<ul>
+<li>the user's entitlement (are they first-order eligible, and which repeat tier are they in) changes only when an
+order changes;</li>
+<li>so it is <b>precomputed</b> from order events and <b>cached</b>;</li>
+<li>and a page view becomes one key lookup plus in-memory rules.</li>
+</ul>
+<h2>What was built</h2>
+<table class="small">
+<thead><tr><th style="width:22%">Capability</th><th>What it does</th><th style="width:28%">Main classes</th></tr></thead>
+<tbody>
+<tr><td>Read API</td><td><code>POST /v1/discounts/evaluate</code>: user + up to 50 items → per-item discount, final price, rule and reason</td><td><code>DiscountController</code>, <code>EvaluationService</code>, <code>RulesEngine</code></td></tr>
+<tr><td>Rules as data</td><td>Rules live in the <code>discount_rules</code> table and are cached in the JVM; one strategy class per rule type</td><td><code>CachedRuleCatalog</code>, <code>CampaignOverrideRule</code>, <code>FirstOrderRule</code>, <code>RepeatTierRule</code></td></tr>
+<tr><td>Precomputed entitlements</td><td>PostgreSQL is the source of truth; Redis is a cache in front of it (cache-aside, negative caching, TTL jitter, single-flight)</td><td><code>CachingEntitlementReader</code>, <code>EntitlementCache</code>, <code>EntitlementRepository</code></td></tr>
+<tr><td>Write path</td><td>Kafka <code>orders.placed</code> events update entitlements exactly once in effect, then evict the cache key</td><td><code>OrderEventListener</code>, <code>EntitlementEventProcessor</code></td></tr>
+<tr><td>Budgets</td><td><code>POST /v1/redemptions</code> with an idempotency key; campaign budgets and per-user caps that cannot be overspent (SQL ledger by default, Redis Lua ledger as Option B)</td><td><code>RedemptionService</code>, <code>SqlBudgetLedger</code>, <code>RedisBudgetLedger</code></td></tr>
+<tr><td>Experiments</td><td>Hash-bucketed A/B tests, exposure logging, a simulator and a Python analysis with an SRM check</td><td><code>Bucketing</code>, <code>ExperimentService</code>, <code>ExposureLogger</code>, <code>ab_analysis.py</code></td></tr>
+<tr><td>Rollout</td><td>A feature-flag table, a hash-based percentage ramp, a slow legacy path, shadow comparison and a kill switch</td><td><code>FeatureFlags</code>, <code>ReadPathRouter</code>, <code>ShadowComparator</code></td></tr>
+<tr><td>Load and tuning</td><td>k6 open-model load with Zipf users, a run procedure with VALID/INVALID verdicts, two CPU fixes</td><td><code>infra/load/run.sh</code>, <code>ItemsValidator</code>, <code>RulesEngine</code></td></tr>
+</tbody></table>
+<h2>Status of the 8 phases</h2>
+<table class="small">
+<thead><tr><th>Phase</th><th>Delivered</th><th>Tests at the end of the phase (unit / integration)</th></tr></thead>
+<tbody>
+<tr><td>1 Domain model</td><td>Entities, the written "first order" definition (ADR 0001)</td><td>23 / –</td></tr>
+<tr><td>2 Core read API</td><td>Evaluate endpoint, strategy pattern, precedence, cap, BigDecimal, validation</td><td>53 / –</td></tr>
+<tr><td>3 Storage and caching</td><td>PostgreSQL + Redis cache-aside, negative cache, jitter, single-flight, rule cache</td><td>62 / 15</td></tr>
+<tr><td>4 Kafka write path</td><td>Idempotent consumer, version guard, retry and dead-letter topics</td><td>64 / 21</td></tr>
+<tr><td>5 Budgets and redemption</td><td>Atomic SQL and Redis ledgers, idempotency keys</td><td>71 / 60</td></tr>
+<tr><td>6 Experimentation</td><td>Bucketing, exposure log, simulator, analysis with SRM</td><td>129 / 75 (+ 18 Python)</td></tr>
+<tr><td>7 Rollout machinery</td><td>Flags, ramp, legacy path, shadow, kill switch, bulkhead</td><td>166 / 88 (+ 18 Python)</td></tr>
+<tr><td>8 Load testing and tuning</td><td>Load stack, baseline, bottleneck found and fixed, CI with a coverage floor</td><td>173 / 89 (+ 18 Python)</td></tr>
+<tr><td>Audit (2026-11-28)</td><td>Traceability check against the plan, 4 gaps closed (chapter 14)</td><td><b>175 / 90 (+ 18 Python)</b></td></tr>
+</tbody></table>
+<p class="caption">Phase counts from the HANDBOOK status table; the last row from today's <code>mvn -B clean verify</code>.</p>
+<div class="box ok"><b>Audit verdict (2026-11-28).</b> {{matrix_summary}}. The PARTIAL items are listed in chapter 14. Each
+is either outside what this repository can prove (CI on GitHub's own machines; the external order service's keying),
+or a production practice the plan describes but does not ask us to build (alerts, a reviewed design before code).</div>

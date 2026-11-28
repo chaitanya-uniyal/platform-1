@@ -1,0 +1,10 @@
+# Evaluate: an unknown user (no entitlement row) gets the first-order discount; promo-sku-1 gets the campaign
+# captured 2026-11-28 14:01:42 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/discounts/evaluate {"userId":"brand-new-user","items":[{"productId":"p1","listPrice":19.99},{"productId":"promo-sku-1","listPrice":100.00}]}
+HTTP/1.1 200 
+X-Correlation-Id: 7d4cf38f-79ee-4841-9226-fa8cc2c42250
+Content-Type: application/json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:43 GMT
+
+{"userId":"brand-new-user","items":[{"productId":"p1","listPrice":19.99,"discountPercent":20.00,"finalPrice":15.99,"rule":"first-order-default","reason":"first order"},{"productId":"promo-sku-1","listPrice":100.00,"discountPercent":30.00,"finalPrice":70.00,"rule":"campaign-demo","reason":"campaign override campaign-demo"}]}

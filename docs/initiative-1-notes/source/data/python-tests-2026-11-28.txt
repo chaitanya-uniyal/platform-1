@@ -1,0 +1,20 @@
+test_edges (test_ab_analysis.Chi2Tail) ... ok
+test_matches_the_exact_closed_forms (test_ab_analysis.Chi2Tail) ... ok
+test_textbook_critical_values (test_ab_analysis.Chi2Tail) ... ok
+test_a_user_in_two_variants_is_a_data_error (test_ab_analysis.DataAndCli) ... ok
+test_a_variant_missing_from_expected_is_an_error_not_silently_dropped (test_ab_analysis.DataAndCli) ... ok
+test_an_empty_arm_is_reported_as_srm_not_a_crash (test_ab_analysis.DataAndCli) ... ok
+test_cli_exits_0_without_srm (test_ab_analysis.DataAndCli) ... ok
+test_cli_exits_2_and_says_not_trustworthy_on_srm (test_ab_analysis.DataAndCli) ... ok
+test_only_orders_at_or_after_the_first_exposure_count (test_ab_analysis.DataAndCli) ... ok
+test_timestamps_as_java_and_postgresql_write_them (test_ab_analysis.DataAndCli) ... ok
+test_exact_split_passes_and_a_four_point_skew_fails (test_ab_analysis.Srm) ... ok
+test_false_alarm_rate_under_a_correct_split (test_ab_analysis.Srm) ... ok
+test_rejects_unexpected_variants (test_ab_analysis.Srm) ... ok
+test_uses_the_effective_split_not_the_nominal_weights (test_ab_analysis.Srm) ... ok
+test_aa_false_positive_rate_is_about_alpha (test_ab_analysis.ZTest) ... ok
+test_identical_rates_and_degenerate_groups (test_ab_analysis.ZTest) ... ok
+test_known_example (test_ab_analysis.ZTest) ... ok
+test_power_matches_the_normal_approximation (test_ab_analysis.ZTest) ... ok
+Ran 18 tests in 1.906s
+OK

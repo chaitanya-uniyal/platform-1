@@ -1,0 +1,8 @@
+# Campaign budget after the samples
+# captured 2026-11-28 14:01:43 IST, app image platform1/discount-service:1f931617ff1d
+$ psql -c SELECT campaign_id, budget_total, budget_remaining, per_user_cap FROM campaigns WHERE campaign_id = 'demo-campaign'
+  campaign_id  | budget_total | budget_remaining | per_user_cap 
+---------------+--------------+------------------+--------------
+ demo-campaign |        10.00 |             7.50 |         5.00
+(1 row)
+

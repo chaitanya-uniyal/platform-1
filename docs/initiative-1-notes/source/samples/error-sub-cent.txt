@@ -1,0 +1,11 @@
+# Validation: three decimals
+# captured 2026-11-28 14:01:43 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/discounts/evaluate {"userId":"u1","items":[{"productId":"p1","listPrice":1.005}]}
+HTTP/1.1 400 
+X-Correlation-Id: 72bae148-4c98-45a0-9489-4f056241281b
+Content-Type: application/problem+json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:43 GMT
+Connection: close
+
+{"type":"about:blank","title":"Invalid request","status":400,"detail":"Request validation failed","instance":"/v1/discounts/evaluate","errors":[{"field":"items[0].listPrice","message":"numeric value out of bounds (<7 digits>.<2 digits> expected)"}]}

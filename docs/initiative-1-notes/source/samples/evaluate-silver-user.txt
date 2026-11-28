@@ -1,0 +1,10 @@
+# Evaluate: a SILVER repeat buyer
+# captured 2026-11-28 14:01:43 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/discounts/evaluate {"userId":"lt-105","items":[{"productId":"p1","listPrice":200.00}]}
+HTTP/1.1 200 
+X-Correlation-Id: f0040804-e305-4d36-9fda-e67582df9f86
+Content-Type: application/json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:43 GMT
+
+{"userId":"lt-105","items":[{"productId":"p1","listPrice":200.00,"discountPercent":10.00,"finalPrice":180.00,"rule":"repeat-tier-default","reason":"repeat tier SILVER"}]}

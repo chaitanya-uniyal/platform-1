@@ -1,0 +1,10 @@
+# Redemption: the first call spends
+# captured 2026-11-28 14:01:43 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/redemptions {"userId":"u1","campaignId":"demo-campaign","amount":2.50} -H Idempotency-Key: sample-key-0001
+HTTP/1.1 201 
+X-Correlation-Id: 440ca780-b172-430a-b562-6ef28b5df511
+Content-Type: application/json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:43 GMT
+
+{"redemptionId":"fcd6d978-29f6-473a-ae73-e00d7105c1ed","idempotencyKey":"sample-key-0001","userId":"u1","campaignId":"demo-campaign","amount":2.50,"createdAt":"2026-11-28T08:31:43.711147Z"}

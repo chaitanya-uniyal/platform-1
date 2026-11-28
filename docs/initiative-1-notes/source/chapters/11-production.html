@@ -1,0 +1,16 @@
+<h1 id="c11">11. Where it differs from production</h1>
+<div class="box warn"><b>Say this first (the plan's words):</b> one machine, synthetic data, no real traffic shape, no
+stakeholders and no on-call. Then give the production version.</div>
+<table class="small">
+<thead><tr><th style="width:24%">Area</th><th style="width:38%">Here</th><th>Production version</th></tr></thead>
+<tbody>
+<tr><td>Instances and hardware</td><td>One JVM on one laptop core (Phase 8)</td><td>Many instances behind a load balancer, autoscaled before about 50-60% CPU, more than one core each</td></tr>
+<tr><td>Data and traffic</td><td>Synthetic users (Zipf), synthetic orders and campaigns</td><td>Real traffic shape: daily cycles, sale bursts, bots; replayed or modelled from logs</td></tr>
+<tr><td>Order service</td><td>SIMULATED (<code>SimulatedOrderService</code>), events produced by tests</td><td>A real producer with its own outbox and schema registry (Avro/Protobuf)</td></tr>
+<tr><td>Stores</td><td>Single PostgreSQL, Redis and Kafka broker (replication factor 1)</td><td>Replicas, Redis cluster/failover, 3+ brokers, backups</td></tr>
+<tr><td>Rollout</td><td>Flags changed by SQL, metrics read by a human</td><td>A flag service with audit, automated canary analysis and rollback, alerts</td></tr>
+<tr><td>Operations</td><td>No alerts, no on-call, a runbook in the HANDBOOK</td><td>Alerts (e.g. <code>rules.invalid</code> &gt; 0, mismatch rate, DLT growth), on-call, dashboards per service</td></tr>
+<tr><td>CI</td><td>Workflow linted and replayed locally; never run on GitHub</td><td>Runs on every push and pull request</td></tr>
+</tbody></table>
+<p class="small">Each phase's own "Where it differs from production" subsection in <code>docs/HANDBOOK.md</code> lists
+the phase-specific gaps (for example: one experiment at a time, no flag admin API, single-flight per JVM).</p>

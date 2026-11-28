@@ -1,0 +1,11 @@
+# Redemption: the same key again replays the original, spends nothing
+# captured 2026-11-28 14:01:43 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/redemptions {"userId":"u1","campaignId":"demo-campaign","amount":2.50} -H Idempotency-Key: sample-key-0001
+HTTP/1.1 200 
+X-Correlation-Id: ed8e322c-eafb-4e27-b231-3167672e5429
+Idempotent-Replayed: true
+Content-Type: application/json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:43 GMT
+
+{"redemptionId":"fcd6d978-29f6-473a-ae73-e00d7105c1ed","idempotencyKey":"sample-key-0001","userId":"u1","campaignId":"demo-campaign","amount":2.50,"createdAt":"2026-11-28T08:31:43.711147Z"}

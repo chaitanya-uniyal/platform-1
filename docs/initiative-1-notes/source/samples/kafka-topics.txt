@@ -1,0 +1,7 @@
+# Topics the service created
+# captured 2026-11-28 14:01:46 IST, app image platform1/discount-service:1f931617ff1d
+$ docker compose -p p1fresh -f <repo>/infra/docker-compose.yml -f <repo>/infra/load/disposable.override.yml --profile load exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list
+__consumer_offsets
+orders.placed
+orders.placed.dlt
+orders.placed.retry

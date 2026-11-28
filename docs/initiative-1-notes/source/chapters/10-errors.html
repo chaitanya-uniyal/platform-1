@@ -1,0 +1,21 @@
+<h1 id="c10">10. Errors and wrong assumptions, and what they taught</h1>
+<p>The lessons first, then every recorded wrong assumption and every error (with the verbatim message), phase by
+phase, as the HANDBOOK recorded them when they happened.</p>
+<table class="small">
+<thead><tr><th style="width:30%">What went wrong</th><th>What it taught</th></tr></thead>
+<tbody>
+<tr><td>Counters created on first use read 0 in Prometheus <code>increase()</code> (52 Redis errors vanished)</td><td>Register every counter series at startup; a missing series reads like "nothing happened"</td></tr>
+<tr><td>The plan's likely bottlenecks were not the bottleneck; validation was (42.2% of the CPU)</td><td>Profile before tuning; measure, don't guess</td></tr>
+<tr><td><code>@Digits</code> counts trailing zeros; English literals lost localisation; <code>isBlank</code> ≠ <code>@NotBlank</code></td><td>Rewrites of framework behaviour need a differential test against the original, in more than one locale</td></tr>
+<tr><td>A timeout alone let a slow dependency take every thread</td><td>Timeouts bound waiting, not concurrency; add a bulkhead</td></tr>
+<tr><td><code>Math.abs(hash) % 100</code> is negative for <code>Integer.MIN_VALUE</code>; <code>String.hashCode</code> correlates experiments</td><td>Treat hashes as unsigned and test the distribution</td></tr>
+<tr><td>The laptop slept on AC; Low Power Mode throttled the CPU; probe files were overwritten by the next session</td><td>A measurement must prove its own validity (VALID/INVALID with reasons) and keep raw data per session</td></tr>
+<tr><td>Micrometer's <code>_max</code> decays over about 2 minutes; <code>increase()</code> over a range equal to the scrape interval returns nothing</td><td>Know what a metric means before reading it</td></tr>
+<tr><td>JaCoCo appended across runs, so stale coverage counted</td><td>A quality gate must measure only the current build</td></tr>
+</tbody></table>
+<div class="dense">
+<h2>Wrong assumptions, per phase</h2>
+{{handbook:Wrong_assumptions_and_what_actually_happened}}
+<h2>Errors and problems faced, per phase</h2>
+{{handbook:Errors_and_problems_faced}}
+</div>

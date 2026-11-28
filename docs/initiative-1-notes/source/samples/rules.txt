@@ -1,0 +1,10 @@
+# The seeded discount rules (V2)
+# captured 2026-11-28 14:01:42 IST, app image platform1/discount-service:1f931617ff1d
+$ psql -c SELECT rule_id, type, params, priority, enabled FROM discount_rules ORDER BY rule_id
+       rule_id       |       type        |                     params                     | priority | enabled 
+---------------------+-------------------+------------------------------------------------+----------+---------
+ campaign-demo       | CAMPAIGN_OVERRIDE | {"percent": 30, "productIds": ["promo-sku-1"]} |       10 | t
+ first-order-default | FIRST_ORDER       | {"percent": 20}                                |       10 | t
+ repeat-tier-default | REPEAT_TIER       | {"GOLD": 15, "BRONZE": 5, "SILVER": 10}        |       10 | t
+(3 rows)
+

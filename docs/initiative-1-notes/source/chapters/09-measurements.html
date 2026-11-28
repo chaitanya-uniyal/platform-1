@@ -1,0 +1,45 @@
+<h1 id="c9">9. Measurements</h1>
+<div class="box warn"><b>Read this first.</b> Every chart below is drawn by <code>source/charts.py</code> from a data file
+in <code>docs/data</code>; no number is typed in by hand. All runs used one laptop (Apple M4, 10 cores, 16 GB, Docker
+Desktop), synthetic users and synthetic traffic. They show <i>mechanisms</i> (what changed and why), not production
+capacity.</div>
+<h2>9.1 Budgets (Phase 5)</h2>
+{{chart:budget_race}}
+{{chart:budget_throughput}}
+<h2>9.2 Load test method (Phase 8)</h2>
+<ul>
+<li><b>Open model</b>: k6 starts requests at a fixed rate whether or not earlier ones finished, so a slow server cannot
+hide its slowness. A closed model, which waits, would hide it; that error is called <i>coordinated omission</i>.</li>
+<li><b>Realistic requests</b>: 40 products per call, user IDs drawn from a Zipf distribution (s = 1.0 over 1,000,000
+synthetic users), so a few users are very hot.</li>
+<li><b>The service saturates first</b>: the app gets 1 CPU core and k6 gets 5. A run is INVALID if k6 averages over 60%
+of its cores, drops iterations, or the laptop slept.</li>
+<li><b>Noise first</b>: builds are compared over 3+ interleaved runs each, and a difference counts as "real" only if
+the min-max ranges do not overlap.</li>
+</ul>
+<p>A real k6 + server summary, captured today (the fresh-volume check at 100/s on a disposable stack, 2026-11-28):</p>
+{{sample:fresh-k6}}
+<h2>9.3 Baseline</h2>
+{{chart:ramp_p99}}
+{{chart:ramp_cpu}}
+<h2>9.4 Before and after each fix (2,000 requests/s)</h2>
+{{chart:fix_cpu}}
+{{chart:fix_latency}}
+<table class="small">
+<thead><tr><th>Measure (median of 3)</th><th>Baseline</th><th>Fix 1</th><th>Fix 1 + 2</th></tr></thead>
+<tbody>
+<tr><td>App CPU per request</td><td>0.211 ms</td><td>0.160 ms (−24.1%, real)</td><td>0.132 ms (−17.9%, real)</td></tr>
+<tr><td>Allocation</td><td>570.3 MB/s</td><td>288.2 MB/s (−49.5%, real)</td><td>144.0 MB/s (−50.0%, real)</td></tr>
+<tr><td>Client p50 / p95 / p99</td><td>0.236 / 1.560 / 4.130 ms</td><td>0.209 / 1.138 / 3.319 ms</td><td>0.204 / 0.938 / 3.208 ms</td></tr>
+<tr><td>Throughput / errors</td><td colspan="3">2,000.0/s served, error rate 0 in all 9 runs (all VALID)</td></tr>
+</tbody></table>
+<p class="caption">From <code>docs/data/phase-8-fixes-2000rps-2026-11-26-comparison.txt</code> (<code>aggregate.py</code>
+output for the runs in the chart above).</p>
+<h2>9.5 Capacity</h2>
+{{chart:capacity}}
+<p>The most throughput served on one core rose from about 4,600-4,800/s (baseline) to at least 5,800-6,000/s after
+both fixes. The fixed build's ceiling was not reached: above about 5,300/s the load generator itself is the
+limit ([TBD] on this laptop).</p>
+<h2>9.6 Tail stalls</h2>
+{{chart:stalls}}
+<p>Chapter 14 has what is known about these freezes, including today's JFR attribution.</p>

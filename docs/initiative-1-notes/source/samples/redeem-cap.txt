@@ -1,0 +1,10 @@
+# Redemption: over the per-user cap (5.00; 2.50 already spent)
+# captured 2026-11-28 14:01:43 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/redemptions {"userId":"u1","campaignId":"demo-campaign","amount":3.00} -H Idempotency-Key: sample-key-0002
+HTTP/1.1 422 
+X-Correlation-Id: 8d6d86b4-651e-4914-bc9e-c001a654aa22
+Content-Type: application/problem+json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:43 GMT
+
+{"type":"about:blank","title":"Redemption rejected","status":422,"detail":"The discount cannot be spent.","instance":"/v1/redemptions","reason":"USER_CAP_EXCEEDED"}

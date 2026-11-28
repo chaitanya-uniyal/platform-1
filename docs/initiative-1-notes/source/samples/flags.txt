@@ -1,0 +1,8 @@
+# The seeded feature flag (V6)
+# captured 2026-11-28 14:01:42 IST, app image platform1/discount-service:1f931617ff1d
+$ psql -c SELECT flag_key, rollout_pct, shadow FROM feature_flags
+       flag_key        | rollout_pct | shadow 
+-----------------------+-------------+--------
+ precomputed-read-path |         100 | f
+(1 row)
+

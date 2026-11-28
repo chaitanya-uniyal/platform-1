@@ -1,0 +1,11 @@
+# Validation: malformed JSON
+# captured 2026-11-28 14:01:43 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/discounts/evaluate {"userId":"u1","items":[{
+HTTP/1.1 400 
+X-Correlation-Id: 46b0257f-2251-4336-8ac8-fb7269cc19b9
+Content-Type: application/problem+json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:43 GMT
+Connection: close
+
+{"type":"about:blank","title":"Bad Request","status":400,"detail":"Failed to read request","instance":"/v1/discounts/evaluate"}

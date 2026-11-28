@@ -1,0 +1,8 @@
+# The entitlement and the dedupe row after the event
+# captured 2026-11-28 14:01:46 IST, app image platform1/discount-service:1f931617ff1d
+$ psql -c SELECT e.user_id, e.first_order_eligible, e.repeat_tier, e.version, p.event_id FROM entitlements e JOIN processed_events p ON p.event_id = 'sample-e1' WHERE e.user_id = 'kafka-user'
+  user_id   | first_order_eligible | repeat_tier | version | event_id  
+------------+----------------------+-------------+---------+-----------
+ kafka-user | f                    | BRONZE      |       1 | sample-e1
+(1 row)
+

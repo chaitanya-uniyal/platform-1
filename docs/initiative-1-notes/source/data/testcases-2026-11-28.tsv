@@ -1,0 +1,266 @@
+type	class	method	seconds	status
+unit	com.platform1.discount.DiscountServiceApplicationTests	contextLoads	0.373	pass
+unit	com.platform1.discount.api.DiscountControllerTest	shadowMismatchesAreExportedUnderThePlansMetricName	0.406	pass
+unit	com.platform1.discount.api.DiscountControllerTest	rejectsEmptyItemList	0.031	pass
+unit	com.platform1.discount.api.DiscountControllerTest	campaignProductOverridesFirstOrder	0.008	pass
+unit	com.platform1.discount.api.DiscountControllerTest	returnsCorrelationIdHeader	0.007	pass
+unit	com.platform1.discount.api.DiscountControllerTest	returningUserGetsTierDiscount	0.008	pass
+unit	com.platform1.discount.api.DiscountControllerTest	unsafeCorrelationIdIsReplaced	0.005	pass
+unit	com.platform1.discount.api.DiscountControllerTest	rejectsBlankUserAndMissingPrice	0.005	pass
+unit	com.platform1.discount.api.DiscountControllerTest	unknownUserIsTreatedAsNewAndGetsFirstOrderDiscount	0.004	pass
+unit	com.platform1.discount.api.DiscountControllerTest	rejectsNegativePriceAndNamesTheField	0.019	pass
+unit	com.platform1.discount.api.DiscountControllerTest	rejectsTooManyItems	0.004	pass
+unit	com.platform1.discount.api.DiscountControllerTest	probesAndMetricsAreExposed	0.028	pass
+unit	com.platform1.discount.api.DiscountControllerTest	rejectsMalformedJson	0.004	pass
+unit	com.platform1.discount.api.DiscountControllerTest	rejectsSubCentPrecision	0.003	pass
+unit	com.platform1.discount.api.ItemsValidatorTest	everyEdgeCaseOfEachRuleMatchesTheAnnotations	0.06	pass
+unit	com.platform1.discount.api.ItemsValidatorTest	itemMessagesFollowTheLocale	0.0	pass
+unit	com.platform1.discount.api.ItemsValidatorTest	generatedRequestsMatchTheAnnotations	1.076	pass
+unit	com.platform1.discount.api.ItemsValidatorTest	idsCheckEqualsTheRegex	0.017	pass
+unit	com.platform1.discount.api.RedemptionControllerTest	exhaustedBudgetIs422WithAReason	0.057	pass
+unit	com.platform1.discount.api.RedemptionControllerTest	controlCharactersInIdsAre400NotA500	0.006	pass
+unit	com.platform1.discount.api.RedemptionControllerTest	missingOrMalformedKeyAndBadAmountsAre400	0.008	pass
+unit	com.platform1.discount.api.RedemptionControllerTest	firstCallCreatesAndARetryReplays	0.01	pass
+unit	com.platform1.discount.api.RedemptionControllerTest	bodyValidationErrorsListTheFieldEvenWithAConstrainedHeader	0.008	pass
+unit	com.platform1.discount.api.RedemptionControllerTest	unknownCampaignIs404	0.02	pass
+unit	com.platform1.discount.api.RedemptionControllerTest	reusedKeyWithDifferentBodyIs409	0.017	pass
+unit	com.platform1.discount.cache.CachedRuleCatalogTest	anInvalidRuleIsNotServedAndIsCountedWhileTheValidOnesAre	0.02	pass
+unit	com.platform1.discount.cache.CachedRuleCatalogTest	refreshReturnsTheOldValueFirstThenTheNewOne	0.011	pass
+unit	com.platform1.discount.cache.CachedRuleCatalogTest	servesFromMemoryWithinTheRefreshWindow	0.001	pass
+unit	com.platform1.discount.cache.CachedRuleCatalogTest	failedRefreshKeepsServingTheLastGoodRules	0.004	pass
+unit	com.platform1.discount.cache.CachingEntitlementReaderTest	redisWriteFailureStillReturnsTheDatabaseValue	0.06	pass
+unit	com.platform1.discount.cache.CachingEntitlementReaderTest	everyLookupIsCountedAndOnlyDatabaseReadsAreTimed	0.003	pass
+unit	com.platform1.discount.cache.CachingEntitlementReaderTest	redisReadFailureFallsBackToTheDatabaseAndSkipsTheWriteBack	0.01	pass
+unit	com.platform1.discount.cache.CachingEntitlementReaderTest	everyResultSeriesExistsAtZeroBeforeTheFirstLoad	0.004	pass
+unit	com.platform1.discount.cache.CachingEntitlementReaderTest	evictionFailureDoesNotPropagate	0.003	pass
+unit	com.platform1.discount.cache.TtlTest	staysWithinTheJitterBand	0.041	pass
+unit	com.platform1.discount.cache.TtlTest	actuallySpreadsExpiry	0.002	pass
+unit	com.platform1.discount.cache.TtlTest	zeroJitterIsExact	0.0	pass
+unit	com.platform1.discount.consumer.OrderEventParserTest	rejectsGarbageAndInvariantViolations	0.003	pass
+unit	com.platform1.discount.consumer.OrderEventParserTest	parsesAValidEvent	0.001	pass
+unit	com.platform1.discount.entitlement.EntitlementTest	duplicateEventIsIgnored	0.0	pass
+unit	com.platform1.discount.entitlement.EntitlementTest	newUserIsFirstOrderEligible	0.001	pass
+unit	com.platform1.discount.entitlement.EntitlementTest	refundedOrderStillCountsSoNoDiscountFarming	0.0	pass
+unit	com.platform1.discount.entitlement.EntitlementTest	cancellingTheOnlyOrderRestoresEligibility	0.0	pass
+unit	com.platform1.discount.entitlement.EntitlementTest	firstPlacedOrderEndsEligibility	0.0	pass
+unit	com.platform1.discount.entitlement.EntitlementTest	staleEventArrivingLateDoesNotOverwriteNewerState	0.0	pass
+unit	com.platform1.discount.entitlement.EntitlementTest	changeForAnotherUserIsRejected	0.001	pass
+unit	com.platform1.discount.entitlement.EntitlementTest	changeValidatesInput	0.0	pass
+unit	com.platform1.discount.entitlement.FirstOrderPolicyTest	matchesApprovedSemantics(OrderStatus, boolean, boolean)[1]	0.001	pass
+unit	com.platform1.discount.entitlement.FirstOrderPolicyTest	matchesApprovedSemantics(OrderStatus, boolean, boolean)[2]	0.0	pass
+unit	com.platform1.discount.entitlement.FirstOrderPolicyTest	matchesApprovedSemantics(OrderStatus, boolean, boolean)[3]	0.001	pass
+unit	com.platform1.discount.entitlement.FirstOrderPolicyTest	matchesApprovedSemantics(OrderStatus, boolean, boolean)[4]	0.0	pass
+unit	com.platform1.discount.entitlement.FirstOrderPolicyTest	matchesApprovedSemantics(OrderStatus, boolean, boolean)[5]	0.0	pass
+unit	com.platform1.discount.entitlement.FirstOrderPolicyTest	matchesApprovedSemantics(OrderStatus, boolean, boolean)[6]	0.001	pass
+unit	com.platform1.discount.entitlement.RepeatTierTest	boundaries(int, RepeatTier)[1]	0.001	pass
+unit	com.platform1.discount.entitlement.RepeatTierTest	boundaries(int, RepeatTier)[2]	0.0	pass
+unit	com.platform1.discount.entitlement.RepeatTierTest	boundaries(int, RepeatTier)[3]	0.0	pass
+unit	com.platform1.discount.entitlement.RepeatTierTest	boundaries(int, RepeatTier)[4]	0.0	pass
+unit	com.platform1.discount.entitlement.RepeatTierTest	boundaries(int, RepeatTier)[5]	0.0	pass
+unit	com.platform1.discount.entitlement.RepeatTierTest	boundaries(int, RepeatTier)[6]	0.0	pass
+unit	com.platform1.discount.entitlement.RepeatTierTest	boundaries(int, RepeatTier)[7]	0.0	pass
+unit	com.platform1.discount.entitlement.RepeatTierTest	rejectsNegative	0.0	pass
+unit	com.platform1.discount.experiment.BucketingTest	separatorKeepsTheKeyUnambiguous	0.001	pass
+unit	com.platform1.discount.experiment.BucketingTest	treatsTheHashAsUnsigned	0.0	pass
+unit	com.platform1.discount.experiment.BucketingTest	isDeterministicAndInRange	0.008	pass
+unit	com.platform1.discount.experiment.BucketingTest	matchesTheReferenceImplementation(String, String, String, int)[1]	0.01	pass
+unit	com.platform1.discount.experiment.BucketingTest	matchesTheReferenceImplementation(String, String, String, int)[2]	0.0	pass
+unit	com.platform1.discount.experiment.BucketingTest	matchesTheReferenceImplementation(String, String, String, int)[3]	0.001	pass
+unit	com.platform1.discount.experiment.BucketingTest	matchesTheReferenceImplementation(String, String, String, int)[4]	0.0	pass
+unit	com.platform1.discount.experiment.BucketingTest	mathAbsIsNotASafeWayToMakeAHashPositive	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	servesNothingWhenNoExperimentRuns	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	harmlessExtraKeysOnTheBaseRuleDoNotStopTheExperiment	0.002	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	refusesAnInvalidDefinitionAndCountsIt(String)[1]	0.003	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	refusesAnInvalidDefinitionAndCountsIt(String)[2]	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	refusesAnInvalidDefinitionAndCountsIt(String)[3]	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	refusesAnInvalidDefinitionAndCountsIt(String)[4]	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	refusesAnInvalidDefinitionAndCountsIt(String)[5]	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	refusesAnInvalidDefinitionAndCountsIt(String)[6]	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	refusesAnInvalidDefinitionAndCountsIt(String)[7]	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	refusesAnInvalidDefinitionAndCountsIt(String)[8]	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	refusesAnInvalidDefinitionAndCountsIt(String)[9]	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	servesAValidRunningExperiment	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	aFailedFirstLoadServesNoExperimentInsteadOfFailingTheRequest	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	aFailedRefreshKeepsServingThePreviousDefinition	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentCatalogTest	invalidateForcesAReload	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentPropertiesTest	missingSettingsTakeDefaults	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentPropertiesTest	anExplicitZeroIsRejectedNotSilentlyReplacedByTheDefault	0.001	pass
+unit	com.platform1.discount.experiment.ExperimentTest	zeroTrafficEnrollsNobody	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentTest	rejectsIdsOutsideTheAlphabet(String)[1]	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentTest	rejectsIdsOutsideTheAlphabet(String)[2]	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentTest	rejectsIdsOutsideTheAlphabet(String)[3]	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentTest	tenPercentTrafficOwnsTheFirstBucketsOfEachRange	0.002	pass
+unit	com.platform1.discount.experiment.ExperimentTest	rampingTrafficNeverMovesAnEnrolledBucketToAnotherVariant	0.058	pass
+unit	com.platform1.discount.experiment.ExperimentTest	assignUsesTheUsersBucket	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentTest	rejectsWeightsThatDoNotSumTo100	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentTest	fullTrafficCoversEveryBucket	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentTest	effectiveSplitIsTheFlooredBucketCountNotTheNominalWeight	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentTest	rejectsDuplicateNamesAndASingleVariant	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentTest	rejectsAVariantThatWouldGetNoBuckets	0.0	pass
+unit	com.platform1.discount.experiment.ExperimentTest	rejectsTrafficOutOfRangeAndEmptyOverrides	0.0	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	aFailedWriteIsRetriedWithTheOriginalTimestampWithoutWaitingForTheUser	0.006	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	aRepeatExposureIsSkippedInMemory	0.001	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	nothingIsWrittenWhenNothingWasRecorded	0.0	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	aDataErrorIsIsolatedToItsRowAndThatRowIsGivenUp	0.002	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	stopFlushesWhatIsStillQueued	0.001	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	writesInBatchesOfTheConfiguredSize	0.0	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	anExposureIsGivenUpAfterMaxAttemptsAndThenForgotten	0.001	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	aFullQueueDropsInsteadOfBlockingAndForgetsThePair	0.001	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	stopReturnsWithinItsDeadlineEvenIfAWriteNeverReturns	0.71	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	conflictsInTheDatabaseAreCountedAsAlreadyLogged	0.001	pass
+unit	com.platform1.discount.experiment.ExposureLoggerTest	aConnectionFailureEndsTheRunInsteadOfTryingEveryBatch	0.001	pass
+unit	com.platform1.discount.experiment.VariantTest	doesNotMutateTheSharedRules	0.004	pass
+unit	com.platform1.discount.experiment.VariantTest	controlReturnsTheSameListInstance	0.001	pass
+unit	com.platform1.discount.experiment.VariantTest	overrideKeysWinAndOtherParamsAreKept	0.0	pass
+unit	com.platform1.discount.legacy.LegacyEntitlementReaderTest	threeOrdersAreSilver	0.002	pass
+unit	com.platform1.discount.legacy.LegacyEntitlementReaderTest	theSameHistoryIsAlsoReadUnderAdr0001ForTheShadow	0.007	pass
+unit	com.platform1.discount.legacy.LegacyEntitlementReaderTest	noOrdersMeansFirstOrderEligible	0.001	pass
+unit	com.platform1.discount.legacy.LegacyEntitlementReaderTest	legacyCountsCancelledAndGuestOrdersUnlikeAdr0001	0.001	pass
+unit	com.platform1.discount.legacy.OrderServiceClientTest	aMalformedBaseUrlIsRejectedAtStartup	0.006	pass
+unit	com.platform1.discount.legacy.OrderServiceClientTest	theCorrelationIdIsSentToTheOrderService	0.166	pass
+unit	com.platform1.discount.legacy.OrderServiceClientTest	aSlowAnswerIsCutOffByTheReadTimeout	0.308	pass
+unit	com.platform1.discount.legacy.OrderServiceClientTest	aMalformedBaseUrlIsATimed503NotA500	0.003	pass
+unit	com.platform1.discount.legacy.OrderServiceClientTest	a503IsAFailure	0.006	pass
+unit	com.platform1.discount.legacy.OrderServiceClientTest	returnsTheSeededOrdersAndNoOrdersForAnUnknownUser	0.012	pass
+unit	com.platform1.discount.legacy.OrderServiceClientTest	overTheBulkheadACallFailsAtOnceWithoutCallingTheService	0.517	pass
+unit	com.platform1.discount.legacy.OrderServiceClientTest	aMissingBaseUrlIsAFailureNotANullPointer	0.004	pass
+unit	com.platform1.discount.legacy.OrderServiceClientTest	anUnreachableServiceFailsFast	0.003	pass
+unit	com.platform1.discount.rollout.FeatureFlagsTest	aFailedFirstLoadUsesTheFallbackAndRetriesOncePerIntervalNotPerRequest	0.004	pass
+unit	com.platform1.discount.rollout.FeatureFlagsTest	aMissingRowUsesTheFallbackWhichIsTheCurrentPath	0.001	pass
+unit	com.platform1.discount.rollout.FeatureFlagsTest	aFailedRefreshKeepsTheLastKnownFlags	0.001	pass
+unit	com.platform1.discount.rollout.FeatureFlagsTest	routesByTheStoredState	0.004	pass
+unit	com.platform1.discount.rollout.FeatureFlagsTest	aChangeIsSeenAfterTheRefreshInterval	0.001	pass
+unit	com.platform1.discount.rollout.FeatureFlagsTest	anIdleInstanceServesItsFirstRequestWithTheOldFlags	0.001	pass
+unit	com.platform1.discount.rollout.FeatureFlagsTest	gaugesShowTheAgeAndTheValuesThisInstanceApplies	0.001	pass
+unit	com.platform1.discount.rollout.FeatureFlagsTest	anInvalidateDuringAnOutageKeepsTheLastLoadedFlagsNotTheFallback	0.001	pass
+unit	com.platform1.discount.rollout.FlagStateTest	membershipIsTheBucketOfTheFlagKey	0.017	pass
+unit	com.platform1.discount.rollout.FlagStateTest	zeroIncludesNobodyAndHundredIncludesEveryone	0.01	pass
+unit	com.platform1.discount.rollout.FlagStateTest	raisingThePercentageOnlyAddsUsers	0.045	pass
+unit	com.platform1.discount.rollout.FlagStateTest	rolloutMembershipIsIndependentOfAnExperimentsArms	0.034	pass
+unit	com.platform1.discount.rollout.FlagStateTest	theShareFollowsThePercentage	0.023	pass
+unit	com.platform1.discount.rollout.FlagStateTest	rejectsPercentagesOutOfRange	0.0	pass
+unit	com.platform1.discount.rollout.ShadowComparatorTest	aFullQueueSkipsTheComparisonInsteadOfBlocking	0.001	pass
+unit	com.platform1.discount.rollout.ShadowComparatorTest	aComparisonIsCountedOnlyAfterItsMismatch	0.002	pass
+unit	com.platform1.discount.rollout.ShadowComparatorTest	aDisagreementNamesTheEntitlementFieldThatDiffers	0.001	pass
+unit	com.platform1.discount.rollout.ShadowComparatorTest	theCauseSaysWhetherTheCurrentDefinitionExplainsTheDisagreement	0.001	pass
+unit	com.platform1.discount.rollout.ShadowComparatorTest	aFailingShadowIsCountedAndNeverReachesTheCaller	0.001	pass
+unit	com.platform1.discount.rollout.ShadowComparatorTest	theCorrelationIdFollowsTheComparisonToItsThread	0.001	pass
+unit	com.platform1.discount.rollout.ShadowComparatorTest	agreeingPathsAreCountedAsAComparisonOnly	0.0	pass
+unit	com.platform1.discount.rollout.ShadowComparatorTest	anEntitlementDisagreementCountsEvenWhenThisPagePricesTheSame	0.001	pass
+unit	com.platform1.discount.rollout.ShadowComparatorTest	everyMismatchSeriesExistsAtZeroBeforeTheFirstEvent	0.001	pass
+unit	com.platform1.discount.rules.PricingTest	roundsDiscountAmountHalfUp(String, String, String)[1]	0.003	pass
+unit	com.platform1.discount.rules.PricingTest	roundsDiscountAmountHalfUp(String, String, String)[2]	0.001	pass
+unit	com.platform1.discount.rules.PricingTest	roundsDiscountAmountHalfUp(String, String, String)[3]	0.0	pass
+unit	com.platform1.discount.rules.PricingTest	roundsDiscountAmountHalfUp(String, String, String)[4]	0.0	pass
+unit	com.platform1.discount.rules.PricingTest	roundsDiscountAmountHalfUp(String, String, String)[5]	0.0	pass
+unit	com.platform1.discount.rules.PricingTest	resultAlwaysHasTwoDecimals(String, String)[1]	0.001	pass
+unit	com.platform1.discount.rules.PricingTest	resultAlwaysHasTwoDecimals(String, String)[2]	0.0	pass
+unit	com.platform1.discount.rules.PricingTest	resultAlwaysHasTwoDecimals(String, String)[3]	0.001	pass
+unit	com.platform1.discount.rules.RuleValidationTest	rejectsAMissingRequiredPercent	0.001	pass
+unit	com.platform1.discount.rules.RuleValidationTest	theSeededDefaultRulesAreValid	0.001	pass
+unit	com.platform1.discount.rules.RuleValidationTest	rejectsProductIdsThatAreNotAListOfStrings	0.0	pass
+unit	com.platform1.discount.rules.RuleValidationTest	eachTypeNamesTheParamsItReads	0.001	pass
+unit	com.platform1.discount.rules.RuleValidationTest	rejectsANonNumericOrOutOfRangePercent	0.0	pass
+unit	com.platform1.discount.rules.RuleValidationTest	keysTheRuleDoesNotReadAreIgnoredLikeMatchIgnoresThem	0.0	pass
+unit	com.platform1.discount.rules.RulesEnginePlanTest	aPlanPicksWhatThePerItemImplementationPicked	0.314	pass
+unit	com.platform1.discount.rules.RulesEngineTest	activeWindowIsInclusiveStartExclusiveEnd	0.001	pass
+unit	com.platform1.discount.rules.RulesEngineTest	campaignOnlyAppliesToListedProducts	0.0	pass
+unit	com.platform1.discount.rules.RulesEngineTest	higherPriorityWinsWithinTheSameType	0.0	pass
+unit	com.platform1.discount.rules.RulesEngineTest	aTieOnTypeAndPriorityGoesToTheSmallestRuleIdWhateverTheLoadOrder	0.001	pass
+unit	com.platform1.discount.rules.RulesEngineTest	malformedRuleParamsFailLoudly	0.0	pass
+unit	com.platform1.discount.rules.RulesEngineTest	discountIsCappedAtConfiguredMaximum	0.002	pass
+unit	com.platform1.discount.rules.RulesEngineTest	disabledAndExpiredRulesAreIgnored	0.0	pass
+unit	com.platform1.discount.rules.RulesEngineTest	firstOrderBeatsRepeatTier	0.0	pass
+unit	com.platform1.discount.rules.RulesEngineTest	noRuleAppliesWhenNothingMatches	0.001	pass
+unit	com.platform1.discount.rules.RulesEngineTest	repeatTierAppliesForReturningBuyer	0.0	pass
+unit	com.platform1.discount.rules.RulesEngineTest	campaignOverrideBeatsFirstOrder	0.0	pass
+integration	com.platform1.discount.SchemaConstraintsIT	migrationsSeedTheDefaultRules	0.036	pass
+integration	com.platform1.discount.SchemaConstraintsIT	duplicateIdempotencyKeyIsRejected	0.017	pass
+integration	com.platform1.discount.SchemaConstraintsIT	nonPositiveRedemptionAmountIsRejected	0.005	pass
+integration	com.platform1.discount.SchemaConstraintsIT	budgetCannotGoNegative	0.009	pass
+integration	com.platform1.discount.api.EvaluateIoBudgetIT	coldRequestStillCostsAtMostOneDatabaseLookupRegardlessOfItemCount	0.028	pass
+integration	com.platform1.discount.api.EvaluateIoBudgetIT	fortyItemsCostOneEntitlementLookupAndNoRuleQueriesOnceWarm	0.007	pass
+integration	com.platform1.discount.api.ExperimentEvaluateIT	theOverrideOnlyTouchesItsRule	0.039	pass
+integration	com.platform1.discount.api.ExperimentEvaluateIT	usersOutsideTheTrafficSeeNoExperimentAndAreNotLogged	0.014	pass
+integration	com.platform1.discount.api.ExperimentEvaluateIT	anInvalidExperimentFallsBackToNormalPricesInsteadOfErrors	0.062	pass
+integration	com.platform1.discount.api.ExperimentEvaluateIT	aStoppedExperimentIsNoLongerServed	0.015	pass
+integration	com.platform1.discount.api.ExperimentEvaluateIT	repeatViewsKeepTheVariantAndLogOneExposure	0.018	pass
+integration	com.platform1.discount.api.ExperimentEvaluateIT	treatmentUsersGetTheOverriddenDiscountAndTheResponseNamesTheVariant	0.016	pass
+integration	com.platform1.discount.api.LoadMetricsIT	theBottleneckSeriesAreExported	0.124	pass
+integration	com.platform1.discount.api.ReadPathRolloutIT	atZeroPercentTheLegacyPathServesItsOwnDefinition	0.067	pass
+integration	com.platform1.discount.api.ReadPathRolloutIT	aDisagreementTheDefinitionDoesNotExplainIsUnexpected	0.038	pass
+integration	com.platform1.discount.api.ReadPathRolloutIT	theKillSwitchMovesTrafficBackWithoutARedeploy	0.023	pass
+integration	com.platform1.discount.api.ReadPathRolloutIT	aSlowOrderServiceIsA503ForLegacyUsersOnly	0.533	pass
+integration	com.platform1.discount.api.ReadPathRolloutIT	shadowServesLegacyAndCountsTheDisagreement	0.039	pass
+integration	com.platform1.discount.api.ReadPathRolloutIT	theCorrelationIdReachesTheOrderServiceAndTheCallIsAnHttpClientMetric	0.02	pass
+integration	com.platform1.discount.api.ReadPathRolloutIT	atFullRolloutTheOrderServiceIsNeverCalled	0.009	pass
+integration	com.platform1.discount.api.ReadPathRolloutIT	shadowCountsNoMismatchWhenBothPathsAgree	0.037	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	sameKeyWithADifferentPayloadIsAConflictAndSpendsNothing(String)[1]	0.01	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	sameKeyWithADifferentPayloadIsAConflictAndSpendsNothing(String)[2]	0.01	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	rejectionIsNotStoredSoARetryIsEvaluatedAgain(String)[1]	0.008	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	rejectionIsNotStoredSoARetryIsEvaluatedAgain(String)[2]	0.01	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	failureAfterTheReservationBeforeCommitGivesTheBudgetBack(String)[1]	0.006	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	failureAfterTheReservationBeforeCommitGivesTheBudgetBack(String)[2]	0.006	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	concurrentSameKeyRetriesReplayEvenWhenCapOrBudgetIsExactlyOneSpend(String, String)[1]	0.018	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	concurrentSameKeyRetriesReplayEvenWhenCapOrBudgetIsExactlyOneSpend(String, String)[2]	0.018	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	concurrentSameKeyRetriesReplayEvenWhenCapOrBudgetIsExactlyOneSpend(String, String)[3]	0.045	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	concurrentSameKeyRetriesReplayEvenWhenCapOrBudgetIsExactlyOneSpend(String, String)[4]	0.021	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	unknownCampaignIsRejectedAsNotFound(String)[1]	0.004	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	unknownCampaignIsRejectedAsNotFound(String)[2]	0.004	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	concurrentRetriesWithOneKeySpendExactlyOnce(String)[1]	0.016	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	concurrentRetriesWithOneKeySpendExactlyOnce(String)[2]	0.015	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	distinctKeysRacingForTheLastUnitsRecordExactlyTheBudget(String)[1]	0.048	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	distinctKeysRacingForTheLastUnitsRecordExactlyTheBudget(String)[2]	0.043	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	retryWithTheSameKeyReturnsTheOriginalAndSpendsOnce(String)[1]	0.006	pass
+integration	com.platform1.discount.budget.RedemptionServiceIT	retryWithTheSameKeyReturnsTheOriginalAndSpendsOnce(String)[2]	0.006	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	enforcesPerUserCapAcrossCalls	0.048	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	releaseGivesBackBudgetAndUserSpend	0.008	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	oneUserRacingAgainstTheirOwnCapNeverExceedsIt	0.019	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	rejectsInvalidAmounts	0.002	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	rejectsWhenBudgetIsShortAndLeavesNoTrace	0.006	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	rejectsUnknownAndInactiveCampaigns	0.005	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	spendsAndRecordsUserSpend	0.006	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	manyUsersRacingForTheLastUnitsNeverOverspend	0.022	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	loaderThatReadBeforeAnInvalidateCannotInstallStaleState	0.011	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	pausedCampaignStopsSpendingOnlyAfterInvalidate	0.012	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	concurrentFirstUseLoadsTheCampaignOnce	0.032	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	releaseOfAPreReloadReservationDoesNotInventBudget	0.012	pass
+integration	com.platform1.discount.budget.RedisBudgetLedgerIT	losingRedisStateRebuildsItFromDurableRedemptions	0.01	pass
+integration	com.platform1.discount.budget.SqlBudgetLedgerIT	enforcesPerUserCapAcrossCalls	0.026	pass
+integration	com.platform1.discount.budget.SqlBudgetLedgerIT	releaseGivesBackBudgetAndUserSpend	0.015	pass
+integration	com.platform1.discount.budget.SqlBudgetLedgerIT	oneUserRacingAgainstTheirOwnCapNeverExceedsIt	0.053	pass
+integration	com.platform1.discount.budget.SqlBudgetLedgerIT	rejectsInvalidAmounts	0.004	pass
+integration	com.platform1.discount.budget.SqlBudgetLedgerIT	rejectsWhenBudgetIsShortAndLeavesNoTrace	0.006	pass
+integration	com.platform1.discount.budget.SqlBudgetLedgerIT	rejectsUnknownAndInactiveCampaigns	0.005	pass
+integration	com.platform1.discount.budget.SqlBudgetLedgerIT	spendsAndRecordsUserSpend	0.005	pass
+integration	com.platform1.discount.budget.SqlBudgetLedgerIT	manyUsersRacingForTheLastUnitsNeverOverspend	0.049	pass
+integration	com.platform1.discount.cache.EntitlementCacheIT	negativeSentinelHasAShortTtlAndRealValuesALongOne	0.403	pass
+integration	com.platform1.discount.cache.EntitlementCacheIT	ttlsAreJitteredAcrossKeysWrittenTogether	0.119	pass
+integration	com.platform1.discount.cache.EntitlementCacheIT	missPopulatesRedisAndNextReadIsAHit	0.018	pass
+integration	com.platform1.discount.cache.EntitlementCacheIT	concurrentColdMissesForOneKeyLoadFromTheDatabaseOnce	0.316	pass
+integration	com.platform1.discount.cache.EntitlementCacheIT	unknownUserIsNegativelyCachedSoTheDatabaseIsNotHitAgain	0.012	pass
+integration	com.platform1.discount.consumer.OrderEventFlowIT	redeliveredEventIsAppliedOnce	3.297	pass
+integration	com.platform1.discount.consumer.OrderEventFlowIT	malformedPayloadGoesStraightToTheDeadLetterTopic	1.055	pass
+integration	com.platform1.discount.consumer.OrderEventFlowIT	eventForAnUserWhoNeverAppearsEndsInTheDeadLetterTopicWithTheErrorRecorded	2.101	pass
+integration	com.platform1.discount.consumer.OrderEventFlowIT	appliesTheEventAndEvictsTheStaleCacheEntry	0.129	pass
+integration	com.platform1.discount.consumer.OrderEventFlowIT	theOffsetIsCommittedOnlyAfterTheDatabaseCommit	2.309	pass
+integration	com.platform1.discount.consumer.OrderEventFlowIT	eventBeforeTheUserExistsIsParkedThenAppliedOnceTheUserIsRegistered	0.629	pass
+integration	com.platform1.discount.consumer.OrderEventFlowIT	olderEventArrivingLateDoesNotOverwriteNewerState	0.119	pass
+integration	com.platform1.discount.entitlement.EntitlementRepositoryIT	insertThenReadRoundTrips	0.009	pass
+integration	com.platform1.discount.entitlement.EntitlementRepositoryIT	newerVersionOverwrites	0.005	pass
+integration	com.platform1.discount.entitlement.EntitlementRepositoryIT	staleAndDuplicateVersionsAreRejectedByTheDatabase	0.004	pass
+integration	com.platform1.discount.entitlement.EntitlementRepositoryIT	missingUserIsEmpty	0.004	pass
+integration	com.platform1.discount.experiment.ExperimentCatalogIT	loadsTheRunningExperimentFromJsonbAndValidatesItAgainstTheSeededRules	0.016	pass
+integration	com.platform1.discount.experiment.ExperimentCatalogIT	theDatabaseAllowsOnlyOneRunningExperiment	0.008	pass
+integration	com.platform1.discount.experiment.ExperimentCatalogIT	anInvalidRunningExperimentIsNotServed	0.007	pass
+integration	com.platform1.discount.experiment.ExposureLoggerIT	theDatasourceHasASocketTimeoutBackstop	0.007	pass
+integration	com.platform1.discount.experiment.ExposureLoggerIT	anExposureForADeletedExperimentDoesNotLoseTheRestOfTheBatch	0.015	pass
+integration	com.platform1.discount.experiment.ExposureLoggerIT	storesTheAssignmentTimeNotTheWriteTime	0.007	pass
+integration	com.platform1.discount.experiment.ExposureLoggerIT	thirtyTwoThreadsRecordingRepeatViewsOfAThousandUsersWriteExactlyAThousandRows	0.076	pass
+integration	com.platform1.discount.experiment.ExposureLoggerIT	fourInstancesExposingTheSameUserAtOnceWriteOneRowAndTheFirstWriteWins	0.01	pass
+integration	com.platform1.discount.experiment.ExposureLoggerIT	aStuckInsertTimesOutAndIsRetriedLaterWithItsOriginalTimestamp	1.043	pass
+integration	com.platform1.discount.legacy.LegacyBulkheadIT	aSlowOrderServiceDoesNotStallPrecomputedUsers	0.775	pass
+integration	com.platform1.discount.rollout.FeatureFlagsIT	theMigrationSeedsTheReadPathAtFullRollout	0.008	pass
+integration	com.platform1.discount.rollout.FeatureFlagsIT	anUpdatedRowIsServedAfterInvalidate	0.005	pass
+integration	com.platform1.discount.rollout.FeatureFlagsIT	anOperatorsUpdateStampsUpdatedAt	0.008	pass
+integration	com.platform1.discount.rollout.FeatureFlagsIT	theDatabaseRejectsAnImpossiblePercentage	0.005	pass

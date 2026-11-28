@@ -1,0 +1,11 @@
+# Validation: an empty item list
+# captured 2026-11-28 14:01:43 IST, app image platform1/discount-service:1f931617ff1d
+$ post /v1/discounts/evaluate {"userId":"u1","items":[]}
+HTTP/1.1 400 
+X-Correlation-Id: ca7159bc-f745-4b30-b0a2-b372e58c35b4
+Content-Type: application/problem+json
+Transfer-Encoding: chunked
+Date: Sat, 28 Nov 2026 08:31:43 GMT
+Connection: close
+
+{"type":"about:blank","title":"Invalid request","status":400,"detail":"Request validation failed","instance":"/v1/discounts/evaluate","errors":[{"field":"items","message":"must not be empty"}]}

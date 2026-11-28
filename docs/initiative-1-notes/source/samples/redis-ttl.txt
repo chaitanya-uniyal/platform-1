@@ -1,0 +1,6 @@
+# TTLs: a cached entitlement and a negative sentinel
+# captured 2026-11-28 14:01:47 IST, app image platform1/discount-service:1f931617ff1d
+$ sh -c for k in $(docker compose -p p1fresh -f '<repo>/infra/docker-compose.yml' --profile load exec -T redis redis-cli --scan --pattern 'ent:*' | head -3); do echo "$k ttl=$(docker compose -p p1fresh -f '<repo>/infra/docker-compose.yml' --profile load exec -T redis redis-cli TTL $k) value=$(docker compose -p p1fresh -f '<repo>/infra/docker-compose.yml' --profile load exec -T redis redis-cli GET $k)"; done
+ent:v1:lt-105 ttl=678 value={"userId":"lt-105","firstOrderEligible":false,"repeatTier":"SILVER","version":10,"updatedAt":"2026-11-28T08:31:42.405629Z"}
+ent:v1:lt-1 ttl=528 value={"userId":"lt-1","firstOrderEligible":false,"repeatTier":"BRONZE","version":3,"updatedAt":"2026-11-28T08:31:42.405629Z"}
+ent:v1:kafka-user ttl=598 value={"userId":"kafka-user","firstOrderEligible":false,"repeatTier":"BRONZE","version":1,"updatedAt":"2026-11-28T08:31:45.548268Z"}

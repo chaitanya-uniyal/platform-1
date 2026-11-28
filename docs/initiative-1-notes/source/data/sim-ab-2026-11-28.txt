@@ -1,0 +1,16 @@
+SYNTHETIC DATA: this shows the mechanism, not a business result.
+
+variant           users  converted     rate
+control           10060       1072   0.1066
+treatment          9940       1197   0.1204
+(users with orders but no exposure, ignored: 0)
+
+SRM check: chi2=0.720 df=1 p=0.396 (expected control=10000.0, treatment=10000.0)
+SRM: none detected at p < 0.001.
+
+treatment vs control: diff=+0.0139 (+13.0% relative), 95% CI [+0.0051, +0.0227], z=3.091, p=0.002
+  -> significant at alpha=0.05
+EXPERIMENT conversion-sim scenario=ab users=20000 seed=20261124 traffic=100 served=true elapsed_ms=6419 transport_errors=0 exposures_dropped=0 exposures_failed=0 experiments_invalid=0
+EXPERIMENT conversion-sim   assigned=control users=10060 http_errors=0 deal_seekers=1055 converted=1072 exposure_rows=10060
+EXPERIMENT conversion-sim   assigned=treatment users=9940 http_errors=0 deal_seekers=1021 converted=1197 exposure_rows=9940
+EXPERIMENT conversion-sim analyze: python3 analysis/ab_analysis.py --exposures target/experiments/sim-ab-exposures.csv --orders target/experiments/sim-ab-orders.csv --experiment sim-ab --expected control=50,treatment=50 --control control

@@ -1,0 +1,18 @@
+== 2026-11-28 13:35:06 IST step 1 checkout: git clone (the committed tree only)
+cc3cf99 docs(handoff): Initiative 1 complete; waiting for go on Initiative 2
+== step 2 setup-java 21 (local): java version "21.0.8" 2025-07-15 LTS
+== step 3: mvn -B verify
+mvn exit=0
+[INFO] Tests run: 173, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 89, Failures: 0, Errors: 0, Skipped: 0
+[INFO] All coverage checks have been met.
+[INFO] BUILD SUCCESS
+[INFO] Total time:  01:08 min
+== step 4: python3 -m unittest discover -s discount-service/analysis -v
+Ran 18 tests in 1.097s
+OK
+== step 5: docker build -t platform1/discount-service:ci discount-service
+sha256:9754fe68a0673db5320413629fa0e9161194db45d20783430d118e44bb3f5e95
+docker build exit=0
+== step 6 upload-artifact (GitHub-only); report exists: discount-service/target/site/jacoco/index.html
+13:36:20

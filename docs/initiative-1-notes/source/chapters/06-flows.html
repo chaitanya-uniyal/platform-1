@@ -1,0 +1,29 @@
+<h1 id="c6">6. Flowcharts and sequence diagrams</h1>
+<p>A sequence diagram reads top to bottom. Each vertical line is one component, each arrow a call (dashed: a reply),
+and the boxes labelled <i>alt</i> show alternatives, exactly one of which happens. Names are the real classes and
+topics.</p>
+<h2>6.1 End-to-end program flow</h2>
+{{diagram:program_flow}}
+<h2>6.2 Evaluate a request</h2>
+{{diagram:seq_evaluate}}
+<p>What to remember: <b>one</b> entitlement lookup per request (not per item:
+<code>EvaluateIoBudgetIT#fortyItemsCostOneEntitlementLookupAndNoRuleQueriesOnceWarm</code>). On a miss, concurrent callers
+for the same user share one database read (single-flight). A Redis error never fails the request.</p>
+<h2>6.3 An order event</h2>
+{{diagram:seq_event}}
+<p>A real run on a fresh stack (2026-11-28): one <code>PLACED</code> event for a known user, keyed by user ID. After it,
+the entitlement is BRONZE at version 1, the dedupe row exists, and the next evaluate returns the repeat-tier price,
+because the cache key was evicted after the commit.</p>
+{{sample:kafka-before}}
+{{sample:kafka-db-after}}
+{{sample:kafka-after}}
+<h2>6.4 A redemption</h2>
+{{diagram:seq_redeem}}
+{{sample:budget-after}}
+<p class="small">The campaign started with 10.00. Only the first redemption (2.50) spent anything: the replay, the
+conflict and the over-cap call left the budget at 7.50.</p>
+<h2>6.5 Experiment bucketing and the rollout ramp</h2>
+{{diagram:experiment_rollout}}
+<p>Both decisions use <code>Bucketing.bucket(userId, key)</code>. The experiment uses the experiment ID as the key,
+the rollout uses the flag key, so being in a rollout is independent of being in an experiment's arm
+(<code>FlagStateTest#rolloutMembershipIsIndependentOfAnExperimentsArms</code>).</p>

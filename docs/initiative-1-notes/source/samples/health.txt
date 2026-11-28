@@ -1,0 +1,5 @@
+# Readiness and liveness
+# captured 2026-11-28 14:01:48 IST, app image platform1/discount-service:1f931617ff1d
+$ sh -c curl -s http://127.0.0.1:18080/actuator/health/readiness; echo; curl -s http://127.0.0.1:18080/actuator/health/liveness
+{"status":"UP"}
+{"status":"UP"}

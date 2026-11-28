@@ -1,0 +1,61 @@
+<h1 id="c14">14. Known gaps and what is still unverified</h1>
+<h2>14.1 Audit verdict</h2>
+<div class="box">{{matrix_summary}} (2026-11-28, against <code>docs/PLAN.md</code> Initiative 1). Four gaps were closed
+in the audit, each with a test or a written decision: same-priority ties (<code>cd54afe</code>), invalid rules at
+load time (<code>2b77708</code>), the offset commit point (<code>917e5d9</code>), and the "first ever" decision with
+the production caveat (<code>1f93161</code>). The simulator was also re-run. The items still PARTIAL:</div>
+<table class="small">
+<thead><tr><th style="width:30%">Item</th><th style="width:16%">In scope?</th><th>Reason</th></tr></thead>
+<tbody>
+<tr><td>Kafka events keyed by user ID</td><td>No: the producer</td><td>This service only consumes; the order service (external, simulated by tests) owns the key. The test producer keys by user ID.</td></tr>
+<tr><td>Canary steps watched on dashboards</td><td>Partly</td><td>Rehearsed and recorded (<code>RolloutRehearsalExperiment</code>, 2026-11-25), but not in <code>mvn verify</code>, and there is no rollout dashboard.</td></tr>
+<tr><td>Runbook, dashboards and alerts before handover</td><td>No: Initiative 4</td><td>The plan describes it as production practice; alerts (<code>infra/</code> Alertmanager) and the runbook belong to the reliability work.</td></tr>
+<tr><td>HLD/LLD reviewed before code</td><td>No</td><td>There is no team to review. The design was written alongside the code (HANDBOOK, and chapters 2-3 here).</td></tr>
+<tr><td>CI on GitHub</td><td>Yes, unprovable here</td><td>actionlint: 0 errors; every step replayed in a fresh clone passed. GitHub's runner itself is unproven (no remote).</td></tr>
+</tbody></table>
+<h2>14.2 Earlier open issues: in scope or not</h2>
+<table class="small">
+<thead><tr><th style="width:30%">Issue</th><th style="width:14%">Decision</th><th>One-line reason</th></tr></thead>
+<tbody>
+<tr><td>Same-priority rules tie unpredictably</td><td>In scope, fixed</td><td>The plan asks for a "fixed precedence"; ties now go to the smallest <code>rule_id</code> (<code>RulesEngine.WITHIN_TYPE</code>).</td></tr>
+<tr><td>Bad rule params fail at evaluation time</td><td>In scope, fixed</td><td>Rules are validated when loaded; an invalid one is not served and is counted (<code>rules.invalid</code>).</td></tr>
+<tr><td>Rule validation on write</td><td>Not in scope</td><td>The plan has no rule admin API; rules change by SQL. Load-time validation covers it for now.</td></tr>
+<tr><td><code>processed_events</code> retention</td><td>Not in scope</td><td>The plan asks for the dedupe table, not its lifecycle; retention must be at least the topic's retention (operations, Initiative 4).</td></tr>
+<tr><td>DLT replay tool</td><td>Not in scope</td><td>The plan asks for dead-lettering with the error recorded; replay is an operations tool (Initiative 4).</td></tr>
+<tr><td>Dockerfile</td><td>In scope, done</td><td><code>discount-service/Dockerfile</code> (Phase 8); built in the CI replay.</td></tr>
+<tr><td>Coverage floor in CI</td><td>In scope, done</td><td>JaCoCo check in <code>mvn verify</code> (93% / 78%), fresh data per build; CI runs it.</td></tr>
+</tbody></table>
+<h2>14.3 Tail stalls: what is proven and what is not</h2>
+<table class="small">
+<thead><tr><th style="width:22%"></th><th>Finding (evidence)</th></tr></thead>
+<tbody>
+<tr><td><b>Proven</b></td><td>The freezes are inside the app's container, not the host: a probe on the app's core stayed on time (≤ 31 ms late) through a 2-minute freeze (2026-11-27).</td></tr>
+<tr><td><b>Proven</b></td><td>During a freeze the extra CPU is spent by <b>request threads</b> (user mode), not by JIT compiler threads (≤ 0.08 of the core) or GC worker threads (about 0.02): three JFR-instrumented baseline runs, 2026-11-28 (<code>infra/load/jfr_cpu.py</code>; <code>docs/data/phase-8-audit-stall-jfr-2026-11-28.txt</code>).</td></tr>
+<tr><td><b>Proven</b></td><td>Redis client timeouts and deoptimisations (<code>unstable_if</code>) of the timeout, fallback and logging code paths <i>deepen</i> some freezes (r1: 8 timeouts, 42 deopts in 10 s at the CPU peak; r3: 200 timeouts), but r2 froze with neither. So they are an amplifier, not the cause.</td></tr>
+<tr><td><b>Proven</b></td><td>Headroom matters: the fix 1+2 build froze less often in the runs we have, but the counts are small (1 freeze in 7 baseline runs vs 0 in 12 fixed ones on 2026-11-27); the fixed build also stalled in the freeze experiment.</td></tr>
+<tr><td><b>Not proven</b></td><td>What starts a freeze: r1's began with the CPU at its calm level, GC pauses normal and no errors. The JFR recording itself raised the stall rate (3 of 3 runs), so the instrumentation perturbs the result.</td></tr>
+<tr><td><b>Experiment that would settle it</b></td><td>(1) Measure CPU per request against concurrency with a closed model at fixed concurrency (1, 8, 32, 128, 200 in flight): if the cost per request rises with concurrency, the self-sustaining backlog is shown directly. (2) Then A/B a concurrency limit (load shedding) on the baseline at 3,000/s, 10+ interleaved runs per arm, counting freezes. If the limit removes them, the mechanism is demonstrated, whatever the first trigger was.</td></tr>
+</tbody></table>
+<h2>14.4 Every [UNVERIFIED] / [TBD] marker</h2>
+<table class="small">
+<thead><tr><th style="width:36%">Marker (HANDBOOK)</th><th style="width:16%">Now</th><th>How, or why it stays</th></tr></thead>
+<tbody>
+<tr><td>run.sh on a fresh database volume</td><td>Resolved</td><td><code>infra/load/fresh_volume_check.sh</code> on a disposable stack: migrated an empty volume, run VALID, the normal stack unchanged (2026-11-28).</td></tr>
+<tr><td>CI never ran</td><td>Narrowed</td><td>Lint and a local replay pass; the GitHub runner environment stays [UNVERIFIED] until a remote exists.</td></tr>
+<tr><td>Tail-stall trigger</td><td>Narrowed</td><td>See 14.3.</td></tr>
+<tr><td>Phase 2/3/6 latency [TBD] ("measured in Phase 8")</td><td>Resolved</td><td>Chapter 9: p50/p95/p99 at 2,000/s, capacity on one core.</td></tr>
+<tr><td>Fixed build's ceiling [TBD]</td><td>Stays</td><td>The load generator's limit (about 5,300/s) on one laptop; needs a second machine.</td></tr>
+<tr><td>Kafka 3.9.0 + Testcontainers failure cause</td><td>Stays</td><td>Pinned to 3.8.1; revisit when upgrading Testcontainers.</td></tr>
+<tr><td>Consumer lag and throughput [TBD]</td><td>Stays</td><td>Not in the plan's measurements; Initiative 4.</td></tr>
+<tr><td>Pool size vs row lock in the SQL ledger numbers</td><td>Stays</td><td>The causal claim was never isolated; it needs an experiment varying the pool at a fixed lock.</td></tr>
+<tr><td>pgjdbc <code>socketTimeout</code> under a silent partition</td><td>Stays</td><td>Needs a network-partition drill (Initiative 4).</td></tr>
+<tr><td>Rehearsal run 1 figures; "198 s"; money column NUMERIC(12,2) vs numeric(14,2) reason</td><td>Stays</td><td>Raw data overwritten or never recorded; cannot be recovered honestly.</td></tr>
+<tr><td>Per-item counter lookup cost [TBD]; <code>load.lua</code> size limit [TBD]</td><td>Stays</td><td>Not profiled separately; not measured.</td></tr>
+</tbody></table>
+<h2>14.5 The full traceability matrix</h2>
+<p>Evidence codes: T = today's clean verify (test passed); S = live schema read; P = Python tests; L = actionlint; C =
+CI replayed locally; F = fresh-volume check; G = code or document read today; D = recorded data in
+<code>docs/data</code>; R = re-run today.</p>
+{{matrix}}
+<h2>14.6 Open issues (HANDBOOK)</h2>
+{{handbook_top:Open_issues_and_technical_debt}}

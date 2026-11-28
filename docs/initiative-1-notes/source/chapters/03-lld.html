@@ -1,0 +1,88 @@
+<h1 id="c3">3. Low-level design (LLD), from the real code</h1>
+<p>An LLD shows the classes, the schema and the contracts. Everything in this chapter is generated from the
+repository at build time: the class list and its one-line descriptions come from the Java sources and their
+Javadoc, the schema from the live database (read-only, 2026-11-28), and the config from
+<code>application.yml</code>.</p>
+<h2>3.1 Package and class map</h2>
+{{classes}}
+<h2>3.2 Database schema</h2>
+<p>Every table comes from a Flyway migration (<code>discount-service/src/main/resources/db/migration</code>). Nothing
+is created by auto-DDL. The columns below were read from <code>information_schema</code> on a migrated database on
+2026-11-28.</p>
+{{migrations}}
+{{schema}}
+<h2>3.3 API contract</h2>
+<h3>POST /v1/discounts/evaluate</h3>
+<table class="small">
+<thead><tr><th style="width:22%">Field</th><th style="width:26%">Type</th><th>Rule (from <code>EvaluateRequest</code>, <code>ItemsValidator</code>, <code>Ids</code>)</th></tr></thead>
+<tbody>
+<tr><td><code>userId</code></td><td>string</td><td>not blank; 1-64 characters of <code>A-Za-z0-9._:-</code> (<code>Ids.PATTERN</code>)</td></tr>
+<tr><td><code>items</code></td><td>array</td><td>not empty; at most <code>EvaluateRequest.MAX_ITEMS</code> = 50; each item checked by <code>@ValidItems</code></td></tr>
+<tr><td><code>items[i].productId</code></td><td>string</td><td>not blank (<code>trim()</code>, as <code>@NotBlank</code>); the same pattern as <code>userId</code></td></tr>
+<tr><td><code>items[i].listPrice</code></td><td>decimal</td><td>not null; ≥ 0.00; at most 7 integer and 2 fraction digits (trailing zeros count: 1.500 is rejected)</td></tr>
+</tbody></table>
+<p>Response per item: <code>productId</code>, <code>listPrice</code>, <code>discountPercent</code>,
+<code>finalPrice</code>, <code>rule</code>, <code>reason</code>, plus <code>experiment</code>
+(<code>experimentId</code>, <code>variant</code>) when one applied (<code>EvaluateResponse</code>). The samples
+below are real calls made on 2026-11-28 to a disposable copy of the stack (<code>source/capture_samples.sh</code>);
+<code>post &lt;path&gt; &lt;json&gt;</code> there is a helper for <code>curl -s -i -X POST http://127.0.0.1:18080&lt;path&gt;
+-H 'Content-Type: application/json' -d &lt;json&gt;</code>. Values are shown exactly as returned (money always has two
+decimals). A new user with a campaign product:</p>
+{{sample:evaluate-new-user}}
+<p>A repeat buyer (BRONZE tier) from the synthetic seed:</p>
+{{sample:evaluate-repeat-user}}
+<h3>Errors: RFC 7807 problem details</h3>
+<p>Every error is <code>application/problem+json</code> (RFC 7807, a standard error body with <code>type</code>,
+<code>title</code>, <code>status</code>, <code>detail</code>). For validation errors <code>ApiExceptionHandler</code>
+adds <code>errors[]</code> with the field path. Real responses:</p>
+{{sample:error-negative-price}}
+{{sample:error-malformed-json}}
+<h3>POST /v1/redemptions</h3>
+<p>Body <code>RedeemRequest</code>: <code>userId</code>, <code>campaignId</code> (both the ID pattern) and
+<code>amount</code> (≥ 0.01, 2 decimals). The <code>Idempotency-Key</code> header is required and matches
+<code>[A-Za-z0-9._:-]{8,128}</code>. Outcomes from <code>RedemptionController</code>: 201 created; 200 with
+<code>Idempotent-Replayed: true</code> for a retry; 409 when the key is reused with a different body; 404 for an
+unknown campaign; 422 with a <code>reason</code> (<code>USER_CAP_EXCEEDED</code>, <code>INSUFFICIENT_BUDGET</code>,
+<code>CAMPAIGN_NOT_ACTIVE</code>). Real calls in order (same key twice, then a different body, then over the cap):</p>
+{{sample:redeem-first}}
+{{sample:redeem-replay}}
+{{sample:redeem-conflict}}
+{{sample:redeem-cap}}
+<h2>3.4 Kafka</h2>
+{{diagram:kafka_topology}}
+<ul>
+<li><b>Topic</b> <code>orders.placed</code>, 3 partitions (<code>KafkaTopicsConfig</code>). The <b>key is the user
+ID</b>, so one user's events stay in order within one partition.</li>
+<li><b>Payload</b> <code>OrderStateChange</code>: <code>eventId</code>, <code>userId</code>, <code>orderId</code>,
+<code>status</code>, <code>countableOrderCount</code>, <code>version</code>, <code>occurredAt</code>. It is a
+snapshot, not a delta.</li>
+<li><b>Retry and dead letter</b>: <code>@RetryableTopic</code> on <code>OrderEventListener#onMessage</code>, with one
+shared <code>orders.placed.retry</code> topic (fixed 5 s delay) and then <code>orders.placed.dlt</code>.
+<code>@DltHandler</code> <code>onDeadLetter</code> logs and counts. Spring Kafka puts the error in headers such as
+<code>kafka_exception-message</code>.</li>
+<li><b>Offset commit point</b>: <code>enable-auto-commit: false</code> and <code>ack-mode: record</code>, so the
+offset is committed only after the listener returns, which means after the database commit
+(<code>OrderEventFlowIT#theOffsetIsCommittedOnlyAfterTheDatabaseCommit</code>, added in the audit).</li>
+</ul>
+{{kafka_config}}
+<p>Topics the service created on a fresh broker (real output):</p>
+{{sample:kafka-topics}}
+<h2>3.5 Redis</h2>
+{{redis_keys}}
+<ul>
+<li><b>Entitlement cache</b>: key <code>ent:v1:&lt;userId&gt;</code>, holding the entitlement as JSON, TTL
+<code>cache.entitlement.ttl</code> = 10 min. A user with no row gets the sentinel <code>__absent__</code> for
+<code>negative-ttl</code> = 30 s (negative caching). Both TTLs are spread by ±20% (<code>jitter: 0.2</code>,
+<code>Ttl#jittered</code>), so keys written together do not expire together.</li>
+<li><b>Budget ledger (Option B only)</b>: keys under <code>budget:{campaignId}:...</code> (the <code>{...}</code>
+hash tag keeps one campaign's keys in one cluster slot), with a generation counter for fencing. The scripts are
+<code>reserve.lua</code>, <code>release.lua</code> and <code>load.lua</code>. Here is <code>reserve.lua</code>:</li>
+</ul>
+{{lua:reserve}}
+<p>Real keys and TTLs after the sample calls (the TTL is the remaining seconds of a jittered 10 minutes):</p>
+{{sample:redis-ttl}}
+<h2>3.6 Configuration and feature flags</h2>
+{{config}}
+<p>The feature flag table and its seed (<code>V6__feature_flags.sql</code>):</p>
+{{flags}}
+{{sample:flags}}
