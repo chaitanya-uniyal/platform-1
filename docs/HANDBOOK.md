@@ -14,6 +14,10 @@ measured in Phase 8 on one pinned laptop core: p99 3.2 ms at 2,000/s, at least 5
 stalls still unexplained). It spends campaign budgets without overspending: guaranteed by the default SQL ledger,
 while the optional Redis ledger has one known window (see Open issues). It is a learning project: one laptop, synthetic data, failures introduced on purpose and then fixed.
 
+**Study book.** [initiative-1-notes/initiative-1-study-notes.pdf](initiative-1-notes/initiative-1-study-notes.pdf): 65 pages on
+Initiative 1 (HLD, LLD from the code, patterns, flows, tests, measurements, interview preparation). Rebuild with
+`docs/initiative-1-notes/build.sh`. The completion audit is the section before the Glossary.
+
 **Architecture (Initiative 1 as built)**
 ```
 catalog/page view ──POST /v1/discounts/evaluate──► discount-service ──► rules engine (rules cached in the JVM)
@@ -99,7 +103,7 @@ Power Mode must be off (`pmset -g | grep lowpower` shows 0), infra/ must be comm
 meanwhile. A full run takes about 4 minutes; start long ones in the background.
 ```bash
 docker compose -f infra/docker-compose.yml --profile load up -d --wait postgres redis kafka prometheus grafana
-MODE=steady RATE=200 WARMUP=10s DURATION=20s PREWARM_REQS=5000 infra/load/run.sh first-1   # builds HEAD; migrates a fresh volume [UNVERIFIED]
+MODE=steady RATE=200 WARMUP=10s DURATION=20s PREWARM_REQS=5000 infra/load/run.sh first-1   # builds HEAD; migrates a fresh volume (checked 2026-11-28, fresh_volume_check.sh)
 docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -v n=1000000 -f - < infra/load/seed.sql
 MODE=steady RATE=2000 WARMUP=60s DURATION=120s infra/load/run.sh base-1                  # one measured run: RESULT lines, VALID/INVALID
 infra/load/ab.sh cmp 3 platform1/discount-service:<sha-A> platform1/discount-service:<sha-B>   # interleaved A/B, then the comparison
@@ -110,7 +114,7 @@ first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 M
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-11-27 23:07 IST, `mvn -B clean verify`, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-11-28 13:59 IST, `mvn -B clean verify` at 1f93161, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -121,6 +125,7 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I1 P6 Experimentation | done | 129 / 75 (+ 18 Python) |
 | I1 P7 Rollout machinery | done | 166 / 88 (+ 18 Python) |
 | I1 P8 Load testing and tuning | done | 173 / 89 (+ 18 Python); coverage 94.46% lines, 81.55% branches |
+| I1 completion audit (2026-11-28) | done: 67 of 72 plan requirements VERIFIED, 5 PARTIAL (see "Initiative 1 completion audit") | 175 / 90 (+ 18 Python); coverage 94.62% lines, 81.82% branches |
 | Initiatives 2, 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
@@ -1306,7 +1311,7 @@ Easy to get wrong:
   - `probe.sh`, `stall_timeline.py`, `freeze_recovery.py`.
   - `run.sh FREEZE_MS`, a failure injection that `docker pause`s the app.
 - **CI**: `.github/workflows/ci.yml` runs build, all tests, the coverage floor (JaCoCo: 93% lines, 78% branches), the
-  Python analysis tests, and the image build. It has never run on GitHub: [UNVERIFIED].
+  Python analysis tests, and the image build. actionlint passes and every step was replayed locally in a fresh clone (audit, 2026-11-28); GitHub's runner itself is [UNVERIFIED] (no remote).
 
 ### Why it exists
 The plan's latency budget is "tens of milliseconds" on every page view, for 40 products at a time. A unit test cannot
@@ -1455,8 +1460,7 @@ trigger *because* it has more headroom is a hypothesis consistent with the CPU d
     client side.
   - **`BUILD=0` skipped the dirty check** although the harness is read live. infra/ must now be clean for any run.
   - **`ramp_steps.py`** crashed on default stages.
-  - **On a fresh volume `reset.sql` ran before Flyway.** run.sh now migrates first: [UNVERIFIED], because testing it
-    would mean deleting the local database volume.
+  - **On a fresh volume `reset.sql` ran before Flyway.** run.sh now migrates first (verified in the audit, 2026-11-28, on a disposable stack: `infra/load/fresh_volume_check.sh`).
   - **A failed cache write counted as a second load.** It now has its own `write_error` tag (and evictions
     `evict_error`).
   - **The pre-warm claim** said the same cache state at every rate; corrected.
@@ -1584,7 +1588,7 @@ run (`smoke-review-1`, 2026-11-27 23:04 IST, with probes and a 500 ms freeze): t
   logs, and per-instance CPU metrics across many instances. The mitigations would be headroom (scale out before
   about 50-60% CPU), load shedding (a concurrency limit that rejects fast), and more cores per instance. None is
   built here.
-- **CI has never run** (no remote): [UNVERIFIED].
+- **CI has never run on GitHub** (no remote): lint and a local replay of every step pass (audit, 2026-11-28); the runner itself is [UNVERIFIED].
 - **No soak test** (hours at a steady rate, for leaks and slow drifts), no multi-instance test, no test against a
   real Redis cluster or a database at production size.
 - **What the numbers show is the mechanism**, not production capacity.
@@ -1665,6 +1669,156 @@ Easy to get wrong:
 **What production would add.** Covered per phase under "Where it differs from production". In short: many instances
 and real traffic, an admin API with an audit trail for flags, experiments and campaigns, automated canary analysis, a
 circuit breaker, reconciliation jobs, and CI that has actually run.
+
+---
+
+## Initiative 1 completion audit
+
+Done on 2026-11-28, against `docs/PLAN.md` Initiative 1, line by line. Every row was proved from the code, today's test
+reports and commands run today, not from earlier summaries. Study book: [initiative-1-notes/initiative-1-study-notes.pdf](initiative-1-notes/initiative-1-study-notes.pdf)
+(65 pages; `docs/initiative-1-notes/build.sh` rebuilds it).
+
+**Verdict.** 67 of 72 plan requirements VERIFIED, 5 PARTIAL, 0 MISSING. Initiative 1 is complete within
+the plan's build scope; the 5 PARTIAL items are outside what this repository can prove or build (listed below).
+
+**Final verification** (`mvn -B clean verify` at 1f93161, 2026-11-28 13:58:15-13:59:31 IST, 1:15 min, Apple M4): 175 unit
++ 90 integration tests, 0 failures; JaCoCo lines 1,372 / 1,450 = 94.62%, branches 522 / 638 = 81.82%;
+`python3 -m unittest discover -s discount-service/analysis -v`: 18 tests OK.
+
+**Gaps closed in the audit** (each with a test or a written decision):
+- A tie on rule type and priority was decided by row order: now the smallest `rule_id` wins (`cd54afe`;
+  `RulesEngineTest#aTieOnTypeAndPriorityGoesToTheSmallestRuleIdWhateverTheLoadOrder` failed on the old comparator:
+  `expected: "a-rule" but was: "c-rule"` for load order [c-rule, b-rule, a-rule]).
+- An invalid rule caused a 500 at pricing time: rules are validated when loaded, an invalid one is not served and is
+  counted in `rules.invalid` (`2b77708`, `CachedRuleCatalogTest#anInvalidRuleIsNotServedAndIsCountedWhileTheValidOnesAre`).
+- "Commit the offset after the DB commit" was only configuration: `OrderEventFlowIT#theOffsetIsCommittedOnlyAfterTheDatabaseCommit`
+  holds a row lock and shows the committed offset does not move until the database commits (`917e5d9`).
+- Phase 1 now decides "first ever vs first on the app" (first ever, on any channel), and every "Where it differs from
+  production" subsection starts with the plan's frame (`1f93161`).
+- The simulator was re-run today (`ConversionSimulationExperiment -Dsim.scenario=ab`, 13:57 IST): control 10,060 /
+  treatment 9,940 synthetic users, SRM p = 0.396, +13.0% relative, z = 3.091, p = 0.002.
+
+**Settling the [UNVERIFIED] items.**
+- **CI.** `rhysd/actionlint:1.7.7`: 0 errors. Every workflow step replayed in a fresh `git clone` of cc3cf99 (13:35-13:36
+  IST): `mvn -B verify` (173 + 89, floor met), the Python tests (18 OK), `docker build` (succeeded). `act` is not
+  installed, so it was not tried. Still unproven: GitHub's runner itself (ubuntu-24.04, its Docker for
+  Testcontainers, Maven Central access, the cache and artifact actions). To run it for real: (1) create an empty
+  GitHub repository; (2) `git remote add origin <its URL>` and `git push -u origin main`; (3) open the Actions tab,
+  wait for the `ci` run and download the `jacoco-report` artifact.
+- **run.sh on a fresh database.** `infra/load/fresh_volume_check.sh` (`2c02234`, `ed5f0ce`) starts a disposable copy of
+  the stack (project `p1fresh`, ports +10000, its own volumes): 0 tables before; run.sh printed `no schema yet;
+  starting the app once so Flyway creates it`; 11 tables and 7 migrations after; the run was VALID (p99 7.34 ms at
+  100/s); the seed then worked; p1fresh was torn down with 0 volumes left, and the normal stack's fingerprint was
+  unchanged (`infra_pgdata created=2026-11-25T17:32:36Z`, 599,962 entitlements, 7 migrations). The first attempt found
+  a bug: the analysis read the normal stack's `infra-app-1` CPU (0.01 cores instead of 0.19); fixed in `ed5f0ce`.
+- **Tail-stall trigger** (bounded: three readings of one instrumented data set, 2026-11-28 13:41-13:54 IST; run.sh keeps a
+  JFR recording, `989b65d`; `infra/load/jfr_cpu.py`, `789d10f`; [data](data/phase-8-audit-stall-jfr-2026-11-28.txt)).
+  Three baseline runs at 3,000/s with JFR all froze (r1 max 2,718 ms, r2 3,347 ms, r3 5,448 ms; a fourth was refused by
+  run.sh because infra/ was dirty). Proven: during a freeze the extra CPU is spent by request threads, in user mode
+  (r1: 0.52 → 0.65 of the core, peak 0.79; JVM 0.68 → 0.82, peak 1.00), not by JIT threads (≤ 0.08) or GC workers
+  (about 0.02). Redis client timeouts and C2 deoptimisations (`unstable_if` in Lettuce's timed get,
+  `CachingEntitlementReader.load`, the logging path) deepen some freezes (r1: 8 timeouts, 42 deopts in 10 s at the CPU
+  peak; r3: 200 timeouts), but r2 froze with neither, so they are an amplifier, not the cause. Not proven: what starts a
+  freeze (r1 began with the CPU at its calm level, normal GC, no errors). The JFR recording itself raised the stall rate
+  (3 of 3). Experiment that would settle it: CPU per request against concurrency with a closed model at fixed
+  concurrency (1, 8, 32, 128, 200), then a concurrency-limit A/B on the baseline at 3,000/s, 10+ runs per arm.
+- **Other markers.** Resolved: the Phase 2/3/6 latency [TBD]s (Phase 8 measured them). They stay, with the reason in
+  Open issues: the fixed build's ceiling (generator limit), Kafka 3.9.0's failure, consumer lag, pool size vs row lock,
+  `socketTimeout` under a partition, the overwritten rehearsal run 1 figures, the NUMERIC(12,2) reason, the per-item
+  counter cost and the `load.lua` size limit.
+
+**PARTIAL, with the decision:**
+| Item | In scope? | Reason |
+|---|---|---|
+| Events keyed by user ID | No (producer) | This service only consumes; the order service owns the key; the test producer keys by user ID |
+| Canary steps watched on dashboards | Partly | Rehearsed and recorded (2026-11-25) but not in `mvn verify`; no rollout dashboard |
+| Runbook, dashboards, alerts before handover | No (Initiative 4) | Production practice in the plan's narrative; alerts and the runbook belong to the reliability work |
+| HLD/LLD reviewed before code | No | No team to review; the design was written alongside the code |
+| CI on GitHub | Yes, unprovable here | Lint and a local replay pass; the runner needs a remote |
+
+**Earlier open issues, in or out of scope:** same-priority ties: in scope, fixed. Rule params validated: in scope, fixed
+(on load). Rule validation on write: out (there is no rule admin API in the plan). `processed_events` retention: out
+(the plan asks for the table, not its lifecycle; Initiative 4). DLT replay: out (operations tooling; Initiative 4).
+Dockerfile: in scope, done (Phase 8). Coverage floor in CI: in scope, done.
+
+**Traceability matrix.** Evidence: T = today's clean verify (test passed); S = live schema read; P = Python tests;
+L = actionlint; C = CI replayed locally; F = fresh-volume check; G = code or document read today; D = recorded data in
+`docs/data`; R = re-run today.
+
+| Plan line | Requirement | Implemented in | Proved by | Ev. | Status |
+|---|---|---|---|---|---|
+| 120 | Define the entities | entitlement/Entitlement (record), OrderStateChange, RepeatTier, FirstOrderPolicy | EntitlementTest (8), RepeatTierTest#boundaries, FirstOrderPolicyTest#matchesApprovedSemantics | T | **VERIFIED** |
+| 120 | Write the 'first order' semantics into a short design document, with a decision on each ambiguous case | docs/HANDBOOK.md Phase 1 (ADR 0001 table: placed, cancelled, refunded, guest; first ever on any channel and first after a cancelled order added in the audit, 1f93161) | FirstOrderPolicyTest#matchesApprovedSemantics (6 cases), EntitlementTest#refundedOrderStillCountsSoNoDiscountFarming, #cancellingTheOnlyOrderRestoresEligibility | T,G | **VERIFIED** |
+| 122 | Build POST /v1/discounts/evaluate | api/DiscountController#evaluate, api/EvaluationService#evaluate | DiscountControllerTest (13) | T | **VERIFIED** |
+| 124 | Request: a user ID and a list of items, each with a product ID and list price | api/EvaluateRequest (record userId, items[productId, listPrice]) | DiscountControllerTest#returningUserGetsTierDiscount | T | **VERIFIED** |
+| 138 | Response per item: list price, discount percentage, final price, rule, reason; plus experiment and variant | api/EvaluateResponse.ItemResult(productId, listPrice, discountPercent, finalPrice, rule, reason), ExperimentInfo | DiscountControllerTest#campaignProductOverridesFirstOrder, ExperimentEvaluateIT#treatmentUsersGetTheOverriddenDiscountAndTheResponseNamesTheVariant | T | **VERIFIED** |
+| 140 | Strategy pattern: each rule type is a class implementing one interface | rules/DiscountRule (interface); CampaignOverrideRule, FirstOrderRule, RepeatTierRule | RulesEngineTest#campaignOverrideBeatsFirstOrder, #firstOrderBeatsRepeatTier, #repeatTierAppliesForReturningBuyer | T,G | **VERIFIED** |
+| 140 | Fixed precedence: campaign override, then first-order, then repeat tier, then none | rules/RulesEngine#plan (strategies sorted by RuleType order; WITHIN_TYPE: priority, then rule_id), RuleType, JdbcRuleCatalog (ORDER BY rule_id) | RulesEngineTest#campaignOverrideBeatsFirstOrder, #firstOrderBeatsRepeatTier, #noRuleAppliesWhenNothingMatches, #higherPriorityWinsWithinTheSameType, #aTieOnTypeAndPriorityGoesToTheSmallestRuleIdWhateverTheLoadOrder (added in the audit, cd54afe) | T | **VERIFIED** |
+| 140 | A cap so discounts never stack beyond a maximum | rules/RulesEngine (match.percent().min(maxPercent)); winner takes all; DiscountProperties.maxPercent = 50 | RulesEngineTest#discountIsCappedAtConfiguredMaximum | T | **VERIFIED** |
+| 142 | All money BigDecimal with an explicit rounding mode; never double | rules/Pricing#finalPrice (HALF_UP, scale 2); grep: no double/float on money paths | PricingTest#roundsDiscountAmountHalfUp, #resultAlwaysHasTwoDecimals | T,G | **VERIFIED** |
+| 144 | Validate input hard: reject empty lists, lists over a size limit and negative prices | api/EvaluateRequest (@NotEmpty, @Size(max = MAX_ITEMS = 50), @ValidItems), api/ItemsValidator, web/ApiExceptionHandler (problem+json) | DiscountControllerTest#rejectsEmptyItemList, #rejectsTooManyItems, #rejectsNegativePriceAndNamesTheField, #rejectsSubCentPrecision, ItemsValidatorTest (4) | T | **VERIFIED** |
+| 126 | Schema: entitlements (user_id PK, first_order_eligible, repeat_tier, version, updated_at) | db/migration/V1__initial_schema.sql | EntitlementRepositoryIT (4) | S,T | **VERIFIED** |
+| 129 | Schema: discount_rules (rule_id, type, params JSONB, priority, active_from, active_to, enabled) | V1__initial_schema.sql, V2__seed_default_rules.sql | SchemaConstraintsIT#migrationsSeedTheDefaultRules | S,T | **VERIFIED** |
+| 130 | Schema: campaigns (campaign_id, budget_total, budget_remaining, per_user_cap, status) | V1__initial_schema.sql | SchemaConstraintsIT#budgetCannotGoNegative | S,T | **VERIFIED** |
+| 131 | Schema: redemptions (redemption_id, idempotency_key unique, user_id, campaign_id, amount, created_at) | V1__initial_schema.sql (UNIQUE redemptions_idempotency_key_key) | SchemaConstraintsIT#duplicateIdempotencyKeyIsRejected, #nonPositiveRedemptionAmountIsRejected | S,T | **VERIFIED** |
+| 132 | Schema: processed_events (event_id PK, processed_at) | V1__initial_schema.sql | OrderEventFlowIT#redeliveredEventIsAppliedOnce | S,T | **VERIFIED** |
+| 133 | Schema: experiments (experiment_id, name, variants JSONB, traffic_pct, status) | V1__initial_schema.sql, V5__experiment_constraints.sql | ExperimentCatalogIT#theDatabaseAllowsOnlyOneRunningExperiment | S,T | **VERIFIED** |
+| 134 | Schema: exposure_log (user_id, experiment_id, variant, ts) | V1__initial_schema.sql (PK user_id, experiment_id) | ExposureLoggerIT#fourInstancesExposingTheSameUserAtOnceWriteOneRowAndTheFirstWriteWins | S,T | **VERIFIED** |
+| - | CLAUDE.md: schema changes only via versioned Flyway migrations, never auto-DDL | 7 migrations V1-V7; no JPA, no ddl-auto (grep) | every IT starts from the migrations (TestcontainersConfig) | S,G,F | **VERIFIED** |
+| 146 | PostgreSQL holds the source of truth; Redis in front, cache-aside | cache/CachingEntitlementReader#find/#load, cache/EntitlementCache, entitlement/EntitlementRepository | EntitlementCacheIT#missPopulatesRedisAndNextReadIsAHit | T | **VERIFIED** |
+| 148 | Read flow: check Redis; on a miss load from PostgreSQL, write to Redis, return | CachingEntitlementReader#load | EntitlementCacheIT#missPopulatesRedisAndNextReadIsAHit, CachingEntitlementReaderTest#redisReadFailureFallsBackToTheDatabaseAndSkipsTheWriteBack | T | **VERIFIED** |
+| 149 | Negative caching: a short-lived sentinel for users with no entitlement | EntitlementCache (ABSENT = "__absent__", negative-ttl 30s) | EntitlementCacheIT#unknownUserIsNegativelyCachedSoTheDatabaseIsNotHitAgain, #negativeSentinelHasAShortTtlAndRealValuesALongOne | T | **VERIFIED** |
+| 150 | TTL jitter (e.g. +/-20%) | cache/Ttl#jittered, cache.entitlement.jitter: 0.2 | TtlTest (3), EntitlementCacheIT#ttlsAreJitteredAcrossKeysWrittenTogether | T | **VERIFIED** |
+| 151 | Single-flight loading in-process with Caffeine | CachingEntitlementReader (LoadingCache, expireAfterWrite ZERO) | EntitlementCacheIT#concurrentColdMissesForOneKeyLoadFromTheDatabaseOnce | T | **VERIFIED** |
+| 151 | Document what a cross-instance version would need | CachingEntitlementReader Javadoc; HANDBOOK Phase 3 | - | G | **VERIFIED** |
+| 152 | Small in-memory layer for rules, refreshed in the background | cache/CachedRuleCatalog (refreshAfterWrite 30s) | CachedRuleCatalogTest#refreshReturnsTheOldValueFirstThenTheNewOne, #failedRefreshKeepsServingTheLastGoodRules | T | **VERIFIED** |
+| 153 | Fetch all 40 products' pricing context with one batched call, not 40 | EvaluationService#evaluate (one entitlement lookup, rules from memory) | EvaluateIoBudgetIT#fortyItemsCostOneEntitlementLookupAndNoRuleQueriesOnceWarm, #coldRequestStillCostsAtMostOneDatabaseLookupRegardlessOfItemCount | T | **VERIFIED** |
+| 155 | Consume orders.placed events and update entitlements | consumer/OrderEventListener#onMessage, EntitlementEventProcessor | OrderEventFlowIT#appliesTheEventAndEvictsTheStaleCacheEntry | T | **VERIFIED** |
+| 157 | Key events by user ID so one user's events stay ordered | KafkaTopicsConfig (topic, 3 partitions); producer contract: key = userId | OrderEventFlowIT (send(userId, ...) keys by user) | T,G | **PARTIAL**: No producer exists in this service (the order service is external); keying is a documented contract, exercised only by the test's producer |
+| 158 | One DB transaction: insert event ID into processed_events (conflict = duplicate, skip), update entitlement, commit | EntitlementEventProcessor#process (@Transactional, INSERT ... ON CONFLICT DO NOTHING) | OrderEventFlowIT#redeliveredEventIsAppliedOnce | T | **VERIFIED** |
+| 158 | Commit the Kafka offset only after the database commit | application.yml: enable-auto-commit false, listener.ack-mode record | OrderEventFlowIT#theOffsetIsCommittedOnlyAfterTheDatabaseCommit (added in the audit, 917e5d9) | T,G | **VERIFIED** |
+| 159 | Out-of-order events applied only if newer than the stored version | Entitlement#apply, EntitlementRepository (ON CONFLICT ... WHERE version < EXCLUDED.version) | OrderEventFlowIT#olderEventArrivingLateDoesNotOverwriteNewerState, EntitlementRepositoryIT#staleAndDuplicateVersionsAreRejectedByTheDatabase | T | **VERIFIED** |
+| 160 | Event before user exists: park it on a retry topic with a delay | OrderEventListener (@RetryableTopic, retry-delay-ms 5000), UserNotYetKnownException, KnownUsers | OrderEventFlowIT#eventBeforeTheUserExistsIsParkedThenAppliedOnceTheUserIsRegistered | T | **VERIFIED** |
+| 161 | Failed events to orders.placed.retry, then orders.placed.dlt after bounded attempts, with the error recorded | OrderEventListener (@RetryableTopic attempts 4, @DltHandler onDeadLetter) | OrderEventFlowIT#eventForAnUserWhoNeverAppearsEndsInTheDeadLetterTopicWithTheErrorRecorded, #malformedPayloadGoesStraightToTheDeadLetterTopic | T | **VERIFIED** |
+| 162 | After a successful update, invalidate or overwrite the user's cache key | EntitlementEventProcessor#invalidateAfterCommit | OrderEventFlowIT#appliesTheEventAndEvictsTheStaleCacheEntry, CachingEntitlementReaderTest#evictionFailureDoesNotPropagate | T | **VERIFIED** |
+| 166 | Campaign budgets enforced atomically | budget/SqlBudgetLedger (conditional UPDATE), RedisBudgetLedger (Lua) | SqlBudgetLedgerIT#manyUsersRacingForTheLastUnitsNeverOverspend, RedisBudgetLedgerIT#manyUsersRacingForTheLastUnitsNeverOverspend | T | **VERIFIED** |
+| 166 | Per-user caps enforced atomically | SqlBudgetLedger (user_campaign_spend upsert WHERE spent + amount <= cap), reserve.lua | SqlBudgetLedgerIT#enforcesPerUserCapAcrossCalls, #oneUserRacingAgainstTheirOwnCapNeverExceedsIt, RedisBudgetLedgerIT (same) | T | **VERIFIED** |
+| 168 | Option A: conditional SQL UPDATE ... WHERE budget_remaining >= :amt, then check the row count | SqlBudgetLedger#reserve | SqlBudgetLedgerIT#rejectsWhenBudgetIsShortAndLeavesNoTrace | T | **VERIFIED** |
+| 169 | Option B: a Redis Lua script that checks and decrements in one atomic step | RedisBudgetLedger, resources/budget/reserve.lua, release.lua, load.lua | RedisBudgetLedgerIT (13) | T | **VERIFIED** |
+| 170 | Build both and record the throughput and consistency trade-off | HANDBOOK Phase 5 Measurements; BudgetThroughputExperiment, BudgetRaceExperiment | - | D | **VERIFIED** |
+| 171 | Idempotency keys: a retry with the same key returns the original result and never spends twice | budget/RedemptionService#redeem (claim key first), api/RedemptionController (Idempotent-Replayed, 409 on a different payload) | RedemptionServiceIT#retryWithTheSameKeyReturnsTheOriginalAndSpendsOnce, #concurrentRetriesWithOneKeySpendExactlyOnce, RedemptionControllerTest#firstCallCreatesAndARetryReplays, #reusedKeyWithDifferentBodyIs409 | T | **VERIFIED** |
+| 171 | The unique constraint on redemptions.idempotency_key is the safety net | V1 UNIQUE (idempotency_key) | SchemaConstraintsIT#duplicateIdempotencyKeyIsRejected | S,T | **VERIFIED** |
+| 175 | Deterministic bucketing hash(userId + experimentId) mod 100 with Murmur3; no stored assignment | experiment/Bucketing#bucket (murmur3_x86_32, unsigned) | BucketingTest#matchesTheReferenceImplementation, #isDeterministicAndInRange, #treatsTheHashAsUnsigned | T | **VERIFIED** |
+| 176 | Exposure logging: one exposure per user per experiment, deduplicated | experiment/ExposureLogger, ExposureRepository (ON CONFLICT DO NOTHING) | ExposureLoggerIT#thirtyTwoThreadsRecordingRepeatViewsOfAThousandUsersWriteExactlyAThousandRows, ExperimentEvaluateIT#repeatViewsKeepTheVariantAndLogOneExposure | T | **VERIFIED** |
+| 177 | Simulator: synthetic users and orders, a different conversion rate per variant | test: experiment/ConversionSimulationExperiment (an experiment, not run by mvn verify) | ConversionSimulationExperiment -Dsim.scenario=ab, run 2026-11-28 13:57 IST: 20,000 synthetic users, control 10,060 / treatment 9,940; ab_analysis.py SRM p=0.396, z=3.091 | R | **VERIFIED** |
+| 178 | Analysis script: two-proportion z-test and a sample-ratio-mismatch check | analysis/ab_analysis.py (srm_test, two_proportion_z_test) | analysis/test_ab_analysis.py (18 tests) | P | **VERIFIED** |
+| 179 | Everything synthetic is labelled synthetic | ab_analysis.py and ConversionSimulationExperiment headers; HANDBOOK Phase 6 | - | G | **VERIFIED** |
+| 183 | Feature flags in a config table, read with a short cache | V6__feature_flags.sql, rollout/FeatureFlags (refreshAfterWrite 5s), FeatureFlagRepository | FeatureFlagsTest#aChangeIsSeenAfterTheRefreshInterval, FeatureFlagsIT#anUpdatedRowIsServedAfterInvalidate | T | **VERIFIED** |
+| 184 | A percentage ramp using the same hash-based bucketing as experiments | rollout/FlagState#includes (Bucketing.bucket(userId, flagKey) < rolloutPct) | FlagStateTest#raisingThePercentageOnlyAddsUsers, #theShareFollowsThePercentage | T | **VERIFIED** |
+| 185 | A legacy implementation that calls a deliberately slow simulated order service | legacy/LegacyEntitlementReader, OrderServiceClient, SimulatedOrderService (latency + jitter) | LegacyEntitlementReaderTest (4), OrderServiceClientTest#aSlowAnswerIsCutOffByTheReadTimeout, LegacyBulkheadIT#aSlowOrderServiceDoesNotStallPrecomputedUsers | T | **VERIFIED** |
+| 186 | Shadow mode runs both paths, serves legacy, emits discount_shadow_mismatch_total | rollout/ReadPathRouter, ShadowComparator | ReadPathRolloutIT#shadowServesLegacyAndCountsTheDisagreement, DiscountControllerTest#shadowMismatchesAreExportedUnderThePlansMetricName, ShadowComparatorTest (9) | T | **VERIFIED** |
+| 110 | Production step: the new path ships dark behind a flag; rollback is a config flip | feature_flags.rollout_pct (0 = kill switch) | ReadPathRolloutIT#theKillSwitchMovesTrafficBackWithoutARedeploy, #atZeroPercentTheLegacyPathServesItsOwnDefinition | T | **VERIFIED** |
+| 112 | Production step: canary in steps 1/5/25/50/100% watching latency, errors, mismatch | HANDBOOK Phase 7 runbook; RolloutRehearsalExperiment | - | D | **PARTIAL**: Rehearsed and recorded (docs/data/phase-7-rollout-rehearsal-2026-11-25.csv), not part of mvn verify; there is no rollout dashboard |
+| 114 | Production step: runbook, dashboards and alerts before handover | HANDBOOK Phase 7 runbook; Grafana load dashboard | - | G | **PARTIAL**: No alert rules anywhere; no dashboard for the rollout metrics |
+| 109 | Production step: an HLD and LLD reviewed before code | HANDBOOK Start here (architecture), phase sections; the study book's HLD/LLD chapters | - | G | **PARTIAL**: Written alongside the code, not before it, and never reviewed by a team (there is no team) |
+| 190 | k6 scripts with realistic requests: 40 products per call, Zipf-like user IDs | infra/k6/evaluate.js (ITEMS = 40), lib/zipf.js | zipf-check.js (chi-square z = 0.73 at s = 1.0, 2,000,000 draws; HANDBOOK Phase 8) | G,D | **VERIFIED** |
+| 191 | Record p50, p95, p99, throughput and error rate, with hardware noted | infra/load/run.sh, aggregate.py; HANDBOOK Phase 8 Measurements | - | D | **VERIFIED** |
+| 192 | Find the bottleneck with metrics, then fix it | Fix 1 api/ItemsValidator; fix 2 rules/RulesEngine#plan | ItemsValidatorTest (differential), RulesEnginePlanTest#aPlanPicksWhatThePerItemImplementationPicked | T,D | **VERIFIED** |
+| 193 | A before-and-after table for each change | HANDBOOK Phase 8 Measurements; docs/data/phase-8-fixes-2000rps-2026-11-26*.csv/.txt | - | D | **VERIFIED** |
+| - | Infra: Docker Compose services (postgres, redis, kafka, app, prometheus, grafana, k6) | infra/docker-compose.yml | fresh_volume_check.sh (a whole copy of the stack up and down) | F | **VERIFIED** |
+| - | Infra: Prometheus scrape config and Grafana dashboard | infra/prometheus/prometheus.yml, infra/grafana/** | LoadMetricsIT#theBottleneckSeriesAreExported; Prometheus answered the run's queries | T,F | **VERIFIED** |
+| - | Infra: Dockerfile | discount-service/Dockerfile (layered, non-root) | CI step 'Container image builds' | C | **VERIFIED** |
+| - | Infra: GitHub Actions CI with a coverage floor | .github/workflows/ci.yml; discount-service/pom.xml JaCoCo check 0.93 / 0.78 | - | L,C | **PARTIAL**: Lint and a local replay of every step pass; it has never run on GitHub's runners (no remote) |
+| - | CLAUDE.md: health/readiness endpoints, graceful shutdown | application.yml (server.shutdown graceful, probes enabled) | DiscountControllerTest#probesAndMetricsAreExposed | T | **VERIFIED** |
+| - | CLAUDE.md: structured logging with correlation IDs | web/CorrelationIdFilter (MDC), application-prod.yml (ECS JSON) | DiscountControllerTest#returnsCorrelationIdHeader, #unsafeCorrelationIdIsReplaced, ShadowComparatorTest#theCorrelationIdFollowsTheComparisonToItsThread | T | **VERIFIED** |
+| - | CLAUDE.md: RFC 7807 problem-details errors | web/ApiExceptionHandler | DiscountControllerTest#rejectsMalformedJson, RedemptionControllerTest#unknownCampaignIs404 | T | **VERIFIED** |
+| 199 | Defend: why precompute and cache instead of calling the order service? | Phases 3, 7 (legacy vs precomputed path) | LegacyBulkheadIT#aSlowOrderServiceDoesNotStallPrecomputedUsers, ReadPathRolloutIT#atFullRolloutTheOrderServiceIsNeverCalled | T | **VERIFIED** |
+| 200 | Defend: cache stampede, and how it was prevented | CachingEntitlementReader single-flight; negative caching; TTL jitter | EntitlementCacheIT#concurrentColdMissesForOneKeyLoadFromTheDatabaseOnce | T | **VERIFIED** |
+| 201 | Defend: two concurrent requests and the last unit of budget | SqlBudgetLedger, RedisBudgetLedger | SqlBudgetLedgerIT#manyUsersRacingForTheLastUnitsNeverOverspend, RedemptionServiceIT#distinctKeysRacingForTheLastUnitsRecordExactlyTheBudget | T | **VERIFIED** |
+| 202 | Defend: why hash-based bucketing beats a stored random assignment | Bucketing, Experiment#assign | BucketingTest#isDeterministicAndInRange, ExperimentTest#rampingTrafficNeverMovesAnEnrolledBucketToAnotherVariant | T | **VERIFIED** |
+| 203 | Defend: a Kafka event processed twice, or before the user exists | EntitlementEventProcessor, OrderEventListener | OrderEventFlowIT#redeliveredEventIsAppliedOnce, #eventBeforeTheUserExistsIsParkedThenAppliedOnceTheUserIsRegistered | T | **VERIFIED** |
+| 204 | Defend: why commit the offset after the DB commit, and what it costs | application.yml ack-mode record; the dedupe table | OrderEventFlowIT#theOffsetIsCommittedOnlyAfterTheDatabaseCommit, #redeliveredEventIsAppliedOnce (the cost: duplicates, made harmless) | T,G | **VERIFIED** |
+| 208 | Where it differs from production: one machine, synthetic data, no real traffic shape, no stakeholders, no on-call; said first in each phase | HANDBOOK: a 'Where it differs from production' subsection in all 8 phase sections, each led by the plan's frame since 1f93161 | - | G | **VERIFIED** |
 
 ---
 
@@ -1773,14 +1927,13 @@ circuit breaker, reconciliation jobs, and CI that has actually run.
 | `processed_events` grows forever (needs retention ≥ topic retention) | Unbounded table | Phase 4 |
 | No DLT replay tool | Dead-lettered events need manual handling | Phase 4 |
 | Kafka image pinned to 3.8.1 (3.9.0 fails with Testcontainers 1.21.4, cause [UNVERIFIED]) | Revisit when upgrading Testcontainers | Phase 4 |
-| Bad rule params fail at evaluation time (a 500 for the users that rule matches; a cold start fails); same-type, same-priority rules tie unpredictably | Should be validated when rules are written | Phases 2-3 |
+| Rules change by SQL with no validation on write (no rule admin API); same-type, same-priority ties | Resolved in the audit (2026-11-28): invalid rules are validated on load and not served (`rules.invalid` gauge, needs an alert); ties go to the smallest `rule_id` | Phases 2-3 |
 | Single-flight is per JVM | N instances → N loads for a cold key | Phase 3 |
-| CI (`.github/workflows/ci.yml`) has never run: the repo has no remote | [UNVERIFIED] that it passes on GitHub's runners | Phase 8 |
-| Seconds-long tail stalls on one core at 3,000/s (metastable overload); trigger [UNVERIFIED] (JIT/GC bursts are candidates); the fixed build has them too, less often in the runs we have | Capacity within the p99 SLO is noisy (2× between two runs of one build); production needs headroom, load shedding and more cores | Phase 8 |
+| CI (`.github/workflows/ci.yml`) has never run on GitHub: the repo has no remote | actionlint and a local replay of every step pass (2026-11-28); the GitHub runner is [UNVERIFIED]. To run it: create a GitHub repository, `git remote add origin <url>`, `git push -u origin main`, then read the Actions tab | Phase 8 |
+| Seconds-long tail stalls on one core at 3,000/s (metastable overload); trigger [UNVERIFIED] (JIT/GC bursts are candidates; the audit showed the extra CPU is in request threads, not JIT or GC threads, and that Redis timeouts and deoptimisation deepen but do not start a freeze) | Capacity within the p99 SLO is noisy (2× between two runs of one build); production needs headroom, load shedding and more cores | Phase 8 |
 | No load shedding or concurrency limit: under overload requests queue in Tomcat (up to 200 threads) instead of being rejected fast | A small trigger can turn into a long stall | Phase 8 / Initiative 4 |
 | The load generator's own limit is about 5,300-5,500/s (k6 at 60% of 5 cores); the fixed build's ceiling is above what was reached ([TBD]) | Capacity above 6,000/s cannot be measured on this laptop | Phase 8 |
 | One Micrometer counter lookup per item remains on the evaluate path | Small (not profiled separately, [TBD]); register the counters once | Phase 8 |
-| run.sh migrating a fresh database volume was not run (it would delete the local volume) | [UNVERIFIED] | Phase 8 |
 | A partial build (`-DskipITs`, `-DskipTests`) merges an older JaCoCo data file | Only a full `verify` is a coverage measurement (CI always runs it) | Phase 8 |
 | 16 GB RAM may be tight for the Initiative 2 stack (PostgreSQL, Redis, Kafka, ScyllaDB, Dragonfly, Prometheus, Grafana) | Start only what each phase needs | Initiative 2 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |

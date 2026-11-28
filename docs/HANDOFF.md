@@ -1,8 +1,7 @@
 # Handoff
 
-**Status (2026-11-27, after commit bf3ec66):** Initiative 1 is complete. Phases 1-8 are done, and the Initiative 1
-retrospective is written (end of the Phase 8 section in `docs/HANDBOOK.md`). **Waiting for the user's "go" before
-Initiative 2** ("Zero-Downtime Datastore and Cache Migration"). Do not start it without that.
+**Status (2026-11-28):** Initiative 1 is complete and audited. **Waiting for the user's "go" before Initiative 2**
+("Zero-Downtime Datastore and Cache Migration"). Do not start it without that.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` step by step, at production quality, so the user can
 explain and defend every part. The order is Initiative 1 (done), then 2, then 3a, then 4. Ask before the stretch
@@ -10,31 +9,29 @@ modules 3b and 3c.
 
 **Where things live.**
 - Scope: `docs/PLAN.md`. Rules: `CLAUDE.md`.
-- Everything learned: `docs/HANDBOOK.md` (Start here, one section per phase, Glossary, Open issues).
-- Raw data: `docs/data/`. Phase 8 files are `phase-8-*`: the ramps, the fixes at 2,000/s, capacity, the stall CSV
-  and timelines, and the probe sessions (three of them TRANSCRIBED, as labelled).
+- Everything learned: `docs/HANDBOOK.md`, with the "Initiative 1 completion audit" section (the traceability matrix,
+  the [UNVERIFIED] items settled, the gaps closed) just before the Glossary.
+- Raw data: `docs/data/`.
+- Study book: `docs/initiative-1-notes/initiative-1-study-notes.pdf`. `docs/initiative-1-notes/build.sh` rebuilds it
+  (python3, Google Chrome, swift; no installs) and checks every cited identifier. To refresh the API, Kafka and Redis
+  samples, run `docs/initiative-1-notes/source/capture_samples.sh <app-image>` (Docker, disposable stack).
 
-**State at the end of Phase 8.**
-- Tests: `mvn -B clean verify` at d57c26a passed 173 unit + 89 integration tests, 0 failures, in 1:11 min. JaCoCo:
-  94.46% lines, 81.55% branches (the floor is 0.93 / 0.78). Python: 18 tests OK.
-- Load harness: `infra/load/{run.sh, ab.sh, aggregate.py, server_stats.py, ramp_steps.py, probe.sh, StallProbe.java,
-  stall_timeline.py, freeze_recovery.py, seed.sql, reset.sql}` and `infra/k6/`. "Run a load test" in Start here has
-  the commands.
-- Results: fix 1 (one-pass validation) and fix 2 (rules plan) took CPU per request from 0.211 to 0.132 ms. The most
-  throughput served on one core rose from about 4,600-4,800/s to at least 5,800-6,000/s. Fix 3 (a Tomcat thread cap)
-  was measured and not kept.
-- Open: the tail stalls (a metastable overload, trigger [UNVERIFIED]); CI never ran on GitHub (no remote,
-  [UNVERIFIED]); the fresh-volume migrate path in run.sh was never run. All of these are in Open issues.
-- Local stack: the Compose `load` profile is probably still running, with 1,000,000 synthetic users seeded. Stop it
-  with `docker compose -f infra/docker-compose.yml --profile load down` (keep the volume, without `-v`, unless
-  starting clean).
+**State.**
+- Final `mvn -B clean verify` at 1f93161 (2026-11-28): 175 unit + 90 integration tests, 0 failures; 94.62% lines, 81.82%
+  branches; 18 Python tests OK.
+- Audit: 67 of 72 plan requirements VERIFIED, 5 PARTIAL. The PARTIAL items are out of scope or unprovable here: event
+  keying belongs to the external producer, canary dashboards, alerts and runbook (Initiative 4), the design was not
+  reviewed before code, CI on GitHub (no remote).
+- Open: the tail-stall trigger is [UNVERIFIED]. The extra CPU is in request threads; Redis timeouts and
+  deoptimisation amplify a freeze. The settling experiment is written in the audit section.
+- New harness tools: `infra/load/fresh_volume_check.sh` (disposable p1fresh stack), `infra/load/jfr_cpu.py`; run.sh
+  keeps `/tmp/app.jfr` when a run asks for JFR.
+- The user's own uncommitted change to `.vscode/settings.json` was left alone.
+- Local stack: the Compose `load` profile may still be running (1,000,000 synthetic users). Stop it with
+  `docker compose -f infra/docker-compose.yml --profile load down`, without `-v`.
 
-**Next action:** wait for "go". Then start Initiative 2, Phase 1 from `docs/PLAN.md`:
-1. Read Initiative 2 in full, including its "What you can defend" and "Where it differs from production".
-2. Add a `## Initiative 2, Phase 1` section with a `> WORK IN PROGRESS` marker in HANDBOOK.md.
-3. Follow the loop: announce, build, test, commit.
-
-Watch the 16 GB RAM: start only the stores a phase needs (see Open issues).
+**Next action:** wait for "go". Then read Initiative 2 in `docs/PLAN.md`, add `## Initiative 2, Phase 1` with a
+`> WORK IN PROGRESS` marker to the HANDBOOK, and follow the loop: announce, build, test, commit. Watch the 16 GB RAM.
 
 **Run and test.**
 ```
@@ -42,5 +39,4 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 mvn -B clean verify          # log to a file and grep it
 python3 -m unittest discover -s discount-service/analysis -v
 ```
-Load runs: Low Power Mode off (`pmset -g | grep lowpower` = 0), infra/ committed, no Maven running, and long runs
-started in the background (the tool timeout is 10 min).
+Load runs: Low Power Mode off, infra/ committed, no Maven running, and long runs in the background.
