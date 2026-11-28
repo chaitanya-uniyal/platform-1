@@ -18,6 +18,10 @@ while the optional Redis ledger has one known window (see Open issues). It is a 
 Initiative 1 (HLD, LLD from the code, patterns, flows, tests, measurements, interview preparation). Rebuild with
 `docs/initiative-1-notes/build.sh`. The completion audit is the section before the Glossary.
 
+**Interview guide.** [initiative-1-interview-guide/initiative-1-interview-guide.pdf](initiative-1-interview-guide/initiative-1-interview-guide.pdf):
+54 pages of theory, design, patterns, flowcharts and spoken answers, with a 15-day study plan. It names no code, and its
+checker (`docs/initiative-1-interview-guide/build.sh`) proves that, and that every number is traceable.
+
 **Architecture (Initiative 1 as built)**
 ```
 catalog/page view ──POST /v1/discounts/evaluate──► discount-service ──► rules engine (rules cached in the JVM)

@@ -15,6 +15,9 @@ modules 3b and 3c.
 - Study book: `docs/initiative-1-notes/initiative-1-study-notes.pdf`. `docs/initiative-1-notes/build.sh` rebuilds it
   (python3, Google Chrome, swift; no installs) and checks every cited identifier. To refresh the API, Kafka and Redis
   samples, run `docs/initiative-1-notes/source/capture_samples.sh <app-image>` (Docker, disposable stack).
+- Interview guide: `docs/initiative-1-interview-guide/initiative-1-interview-guide.pdf` (54 pages, no code names, a 15-day
+  plan). `docs/initiative-1-interview-guide/build.sh` rebuilds it and runs its checker (no identifiers; every number
+  traceable to the study book, the HANDBOOK or docs/data).
 
 **State.**
 - Final `mvn -B clean verify` at 1f93161 (2026-11-28): 175 unit + 90 integration tests, 0 failures; 94.62% lines, 81.82%
