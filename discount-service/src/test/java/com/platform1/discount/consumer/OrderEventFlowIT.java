@@ -12,15 +12,22 @@ import com.platform1.discount.entitlement.OrderStateChange;
 import com.platform1.discount.entitlement.OrderStatus;
 import com.platform1.discount.support.TestcontainersConfig;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
+import javax.sql.DataSource;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,6 +51,7 @@ class OrderEventFlowIT {
     @Autowired EntitlementReader reader; // caching reader
     @Autowired JdbcClient jdbc;
     @Autowired MeterRegistry metrics;
+    @Autowired DataSource dataSource;
     // From the service connection, not the property: @ServiceConnection does not set spring.kafka.bootstrap-servers.
     @Autowired KafkaConnectionDetails kafkaConnection;
 
@@ -90,6 +98,62 @@ class OrderEventFlowIT {
         await().atMost(WAIT).untilAsserted(() -> assertThat(counter("duplicate")).isGreaterThan(before));
         assertThat(processedCount("dup-" + u)).isEqualTo(1);
         assertThat(repo.find(u).orElseThrow().version()).isEqualTo(1);
+    }
+
+    /** The offset the main listener's group has committed for one partition (the next offset it will read), or -1. */
+    private long committedOffset(TopicPartition tp) throws Exception {
+        try (Admin admin = Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
+                String.join(",", kafkaConnection.getBootstrapServers())))) {
+            OffsetAndMetadata o = admin.listConsumerGroupOffsets("discount-service").partitionsToOffsetAndMetadata()
+                    .get().get(tp);
+            return o == null ? -1 : o.offset();
+        }
+    }
+
+    /**
+     * The plan's "commit the Kafka offset only after the database commit", shown on the running consumer: a second
+     * transaction holds the user's row lock, so the listener's upsert waits inside its transaction. While it waits the
+     * group's committed offset must not pass the event; once the lock is released the database commits and only then
+     * does the offset move on. (Configuration: enable-auto-commit false, ack-mode record. Added in the audit: before,
+     * only the configuration said so.)
+     */
+    @Test
+    void theOffsetIsCommittedOnlyAfterTheDatabaseCommit() throws Exception {
+        String u = uid();
+        knownUsers.register(u);
+        assertThat(repo.upsertIfNewer(Entitlement.initial(u, Instant.now()).apply(
+                new OrderStateChange("seed-" + u, u, "o-1", OrderStatus.PLACED, 1, 1, Instant.now()), Instant.now())
+                .orElseThrow()))
+                .isTrue();
+
+        try (Connection lock = dataSource.getConnection()) {
+            lock.setAutoCommit(false);
+            try (PreparedStatement ps = lock.prepareStatement("SELECT 1 FROM entitlements WHERE user_id = ? FOR UPDATE")) {
+                ps.setString(1, u);
+                ps.executeQuery();
+            }
+            var change = new OrderStateChange("e2-" + u, u, "o-2", OrderStatus.PLACED, 2, 2, Instant.now());
+            var sent = kafka.send("orders.placed", u, json.writeValueAsString(change)).get().getRecordMetadata();
+            TopicPartition tp = new TopicPartition(sent.topic(), sent.partition());
+
+            await().atMost(WAIT).until(() -> processedCount("e2-" + u) == 0 && blockedOnLock());   // the listener waits
+            Thread.sleep(2_000);   // more than enough time for a premature commit to show up
+            assertThat(repo.find(u).orElseThrow().version()).isEqualTo(1);
+            assertThat(committedOffset(tp)).as("committed offset while the DB transaction is open")
+                    .isLessThanOrEqualTo(sent.offset());
+            lock.rollback();   // release the row lock: the listener's transaction can commit now
+
+            await().atMost(WAIT).untilAsserted(() -> {
+                assertThat(repo.find(u).orElseThrow().version()).isEqualTo(2);
+                assertThat(committedOffset(tp)).isEqualTo(sent.offset() + 1);
+            });
+        }
+    }
+
+    /** True while some session waits for a row lock on entitlements (the listener's upsert). */
+    private boolean blockedOnLock() {
+        return jdbc.sql("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%entitlements%'")
+                .query(Long.class).single() > 0;
     }
 
     @Test
