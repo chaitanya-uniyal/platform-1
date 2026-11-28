@@ -2,8 +2,12 @@ package com.platform1.discount.cache;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.platform1.discount.rules.DiscountProperties;
 import com.platform1.discount.rules.DiscountRuleDefinition;
+import com.platform1.discount.rules.FirstOrderRule;
 import com.platform1.discount.rules.RuleType;
+import com.platform1.discount.rules.RulesEngine;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -31,6 +35,8 @@ class CachedRuleCatalogTest {
                         Map.of("percent", 10), 1, null, null, true));
             },
             new RuleCacheProperties(Duration.ofSeconds(30)),
+            rule -> { },
+            new SimpleMeterRegistry(),
             nanos::get,
             queued::add); // refresh tasks wait until the test runs them, so ordering is deterministic
 
@@ -78,5 +84,18 @@ class CachedRuleCatalogTest {
         runBackgroundTasks();          // the refresh runs and fails
         assertThat(loads).hasValue(2);
         assertThat(firstId()).isEqualTo("v1");  // still serving the last good rules, no exception reaches callers
+    }
+    @Test
+    void anInvalidRuleIsNotServedAndIsCountedWhileTheValidOnesAre() {
+        SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+        RulesEngine engine = new RulesEngine(List.of(new FirstOrderRule()), new DiscountProperties(null));
+        var good = new DiscountRuleDefinition("good", RuleType.FIRST_ORDER, Map.of("percent", 10), 1, null, null, true);
+        var bad = new DiscountRuleDefinition("bad", RuleType.FIRST_ORDER, Map.of("percent", "thirty"), 9, null, null, true);
+        var badButDisabled = new DiscountRuleDefinition("off", RuleType.FIRST_ORDER, Map.of(), 1, null, null, false);
+        var validating = new CachedRuleCatalog(() -> List.of(good, bad, badButDisabled),
+                new RuleCacheProperties(Duration.ofSeconds(30)), engine::validate, metrics, nanos::get, queued::add);
+
+        assertThat(validating.allRules()).extracting(DiscountRuleDefinition::ruleId).containsExactly("good", "off");
+        assertThat(metrics.get("rules.invalid").gauge().value()).isEqualTo(1.0);
     }
 }
