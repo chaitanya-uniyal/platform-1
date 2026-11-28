@@ -22,7 +22,7 @@
 # run k6; read the server side for the measured window (infra/load/server_stats.py), including the CPU of every
 # container from `docker stats`, and decide VALID or INVALID.
 # Output in infra/k6/results/ (git-ignored): <run>.json, <run>-prewarm.json, <run>-server.json, <run>-docker-stats.txt,
-# and <run>-jvm.log if APP_JAVA_OPTS sent a JVM log to /tmp/jvm.log.
+# <run>-jvm.log if APP_JAVA_OPTS sent a JVM log to /tmp/jvm.log, <run>.jfr if it started a recording to /tmp/app.jfr.
 set -euo pipefail
 RUN=${1:?usage: run.sh <run-name>}
 # A laptop that sleeps mid-run produces garbage numbers (it happened twice: Phase 7 on battery, Phase 8 on AC).
@@ -39,7 +39,7 @@ dc=(docker compose -f docker-compose.yml ${COMPOSE_OVERRIDE:+-f "$COMPOSE_OVERRI
 RESULTS=k6/results
 mkdir -p "$RESULTS"
 rm -f "$RESULTS/$RUN.json" "$RESULTS/$RUN-prewarm.json" "$RESULTS/$RUN-server.json" "$RESULTS/$RUN-docker-stats.txt" \
-  "$RESULTS/$RUN-jvm.log" "$RESULTS/$RUN-freeze.txt"
+  "$RESULTS/$RUN-jvm.log" "$RESULTS/$RUN-freeze.txt" "$RESULTS/$RUN.jfr"
 
 refuse() { echo "run.sh: refusing: $*" >&2; exit 2; }
 trap 'exit 130' INT
@@ -166,6 +166,12 @@ kill "$sampler" 2> /dev/null || true
 wait "$sampler" 2> /dev/null || true   # reap it, so bash prints no "Terminated" job notice
 # A JVM log asked for with APP_JAVA_OPTS='-Xlog:...:file=/tmp/jvm.log...' is kept; the next run recreates the container.
 "${dc[@]}" cp app:/tmp/jvm.log "$RESULTS/$RUN-jvm.log" > /dev/null 2>&1 || true
+# A JFR recording asked for with APP_JAVA_OPTS='-XX:StartFlightRecording=...,filename=/tmp/app.jfr,dumponexit=true'
+# is written when the JVM exits (the JRE image has no jcmd to dump it live): stop the app gracefully, then copy it.
+if [[ "${APP_JAVA_OPTS:-}" == *StartFlightRecording* ]]; then
+  "${dc[@]}" stop -t 30 app > /dev/null 2>&1 || true
+  "${dc[@]}" cp app:/tmp/app.jfr "$RESULTS/$RUN.jfr" > /dev/null 2>&1 || echo "run.sh: no /tmp/app.jfr in the app container"
+fi
 
 python3 load/server_stats.py "$RESULTS/$RUN.json" "$k6_end" "$RESULTS/$RUN-docker-stats.txt" > "$RESULTS/$RUN-server.json"
 python3 -c 'import json,sys; [print(l) for l in json.load(open(sys.argv[1]))["lines"]]' "$RESULTS/$RUN-server.json"
