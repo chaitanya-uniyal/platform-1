@@ -64,6 +64,11 @@ public class RedisBudgetLedger implements BudgetLedger {
     private final JdbcClient jdbc;
     private final TransactionTemplate snapshot;
     private final long inflightTtlMs;
+    private final RedisScript<Long> loadUsersScript = script("budget/loadusers.lua", Long.class);
+    /** Set by {@link RedisBudgetGuard} while Redis cannot be trusted with budget keys; null when it can. */
+    private volatile String unsafeReason;
+    /** User spend keys sent per script call when loading a campaign (one huge EVAL would block Redis). */
+    static final int USER_BATCH = 1000;
     private final RedisScript<List> reserveScript = script("budget/reserve.lua", List.class);
     private final RedisScript<Long> loadScript = script("budget/load.lua", Long.class);
     private final RedisScript<Long> releaseScript = script("budget/release.lua", Long.class);
@@ -93,6 +98,9 @@ public class RedisBudgetLedger implements BudgetLedger {
     @Override
     public long reserve(String campaignId, String userId, BigDecimal amount, String reservationId) {
         long cents = Money.toCents(Money.requirePositiveCents(amount));
+        if (unsafeReason != null) {
+            throw new BudgetRejectedException(RejectionReason.LEDGER_UNAVAILABLE);
+        }
         for (int attempt = 0; attempt < MAX_LOAD_ATTEMPTS; attempt++) {
             List<?> r = redis.execute(reserveScript, List.of(campaignKey(campaignId), userKey(campaignId, userId),
                             inflightKey(campaignId), inflightDetailsKey(campaignId)),
@@ -123,6 +131,20 @@ public class RedisBudgetLedger implements BudgetLedger {
         redis.execute(releaseScript, List.of(campaignKey(campaignId), userKey(campaignId, userId),
                         inflightKey(campaignId), inflightDetailsKey(campaignId)),
                 String.valueOf(cents), String.valueOf(token), reservationId == null ? "" : reservationId);
+    }
+
+    /** {@link RedisBudgetGuard}: refuse spends (LEDGER_UNAVAILABLE) while {@code reason} holds; null clears it. */
+    void setUnsafe(String reason) {
+        if (reason != null && unsafeReason == null) {
+            log.error("Redis budget ledger refuses spends: {}", reason);
+        } else if (reason == null && unsafeReason != null) {
+            log.info("Redis budget ledger accepts spends again");
+        }
+        unsafeReason = reason;
+    }
+
+    boolean isLoaded(String campaignId) {
+        return Boolean.TRUE.equals(redis.hasKey(campaignKey(campaignId)));
     }
 
     @Override
@@ -181,8 +203,19 @@ public class RedisBudgetLedger implements BudgetLedger {
             userKeys.add(userKey(campaignId, user));
             spent.add(String.valueOf(cents));
         });
-        tryLoad(campaignId, observedGen, remainingCents - pending,
-                Money.toCents(d.cap().setScale(2)), userKeys, spent);
+        // Large campaigns: the user keys go first, in batches (the hash does not exist yet, so no spend can run), and
+        // the final script installs the hash alone. Every batch re-checks the generation (an invalidate stops it).
+        boolean batched = userKeys.size() > USER_BATCH;
+        if (batched) {
+            for (int from = 0; from < userKeys.size(); from += USER_BATCH) {
+                int to = Math.min(userKeys.size(), from + USER_BATCH);
+                if (!loadUsers(campaignId, observedGen, userKeys.subList(from, to), spent.subList(from, to))) {
+                    return;   // stale or already loaded by another instance: the caller's retry reloads
+                }
+            }
+        }
+        tryLoad(campaignId, observedGen, remainingCents - pending, Money.toCents(d.cap().setScale(2)),
+                batched ? List.of() : userKeys, batched ? List.of() : spent);
     }
 
     private Durable readDurable(String campaignId, Set<String> inflightIds) {
@@ -234,6 +267,18 @@ public class RedisBudgetLedger implements BudgetLedger {
     private long redisTimeMillis() {
         Long t = redis.execute((RedisCallback<Long>) c -> c.serverCommands().time());
         return t == null ? System.currentTimeMillis() : t;
+    }
+
+    private boolean loadUsers(String campaignId, long observedGen, List<String> userKeys, List<String> spentCents) {
+        List<String> keys = new ArrayList<>();
+        keys.add(campaignKey(campaignId));
+        keys.add(genKey(campaignId));
+        keys.addAll(userKeys);
+        List<String> args = new ArrayList<>();
+        args.add(String.valueOf(observedGen));
+        args.addAll(spentCents);
+        Long result = redis.execute(loadUsersScript, keys, args.toArray());
+        return result != null && result == 1;
     }
 
     /** @return false if refused as stale (the generation moved after {@code observedGen} was read). Package-private for tests. */

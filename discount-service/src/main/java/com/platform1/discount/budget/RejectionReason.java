@@ -5,5 +5,7 @@ public enum RejectionReason {
     CAMPAIGN_NOT_FOUND,
     CAMPAIGN_NOT_ACTIVE,
     USER_CAP_EXCEEDED,
-    INSUFFICIENT_BUDGET
+    INSUFFICIENT_BUDGET,
+    /** The Redis ledger cannot be trusted right now (for example, Redis may evict budget keys): nothing was spent. */
+    LEDGER_UNAVAILABLE
 }

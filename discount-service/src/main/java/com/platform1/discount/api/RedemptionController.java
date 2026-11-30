@@ -51,9 +51,12 @@ public class RedemptionController {
                     .body(RedemptionResponse.of(r.redemption()));
             case RedemptionOutcome.KeyConflict k -> problem(HttpStatus.CONFLICT, "Idempotency key reused",
                     "This Idempotency-Key was already used for a different request.", null);
-            case RedemptionOutcome.Rejected rej -> rej.reason() == RejectionReason.CAMPAIGN_NOT_FOUND
-                    ? problem(HttpStatus.NOT_FOUND, "Campaign not found", "No such campaign.", rej.reason())
-                    : problem(HttpStatus.UNPROCESSABLE_ENTITY, "Redemption rejected", "The discount cannot be spent.", rej.reason());
+            case RedemptionOutcome.Rejected rej -> switch (rej.reason()) {
+                case CAMPAIGN_NOT_FOUND -> problem(HttpStatus.NOT_FOUND, "Campaign not found", "No such campaign.", rej.reason());
+                case LEDGER_UNAVAILABLE -> problem(HttpStatus.SERVICE_UNAVAILABLE, "Budget ledger unavailable",
+                        "Nothing was spent; retry later.", rej.reason());
+                default -> problem(HttpStatus.UNPROCESSABLE_ENTITY, "Redemption rejected", "The discount cannot be spent.", rej.reason());
+            };
         };
     }
 
