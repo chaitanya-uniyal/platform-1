@@ -121,6 +121,9 @@ legacy:
     connect-timeout: 200ms
     read-timeout: 500ms       # a slow answer is as bad as none on a page view; no retries
     max-concurrent: 50        # bulkhead: calls in flight per instance; over it, an immediate 503 instead of a held thread
+    breaker:
+      failure-threshold: 5    # failures in a row that open the circuit (calls then fail at once, no network)
+      open-for: 5s            # then one trial call decides: success closes, failure re-opens
 
 rollout:
   flag-refresh-after: 5s      # kill-switch delay per instance: about this + the gap to the next request + one reload (not a hard bound)

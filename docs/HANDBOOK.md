@@ -2961,6 +2961,10 @@ write in flight as a mismatch; (3) sampling in a way that is correlated with how
 - 2026-11-30, #58: `DiscountControllerTest` could not load its context: `Failed to instantiate [RolloutProperties]: No
   default constructor found`. The same mistake as in #7, repeated: a second constructor on a `@ConfigurationProperties`
   record. Fix: `@ConstructorBinding`. Lesson: add a convenience constructor to such a record only with it.
+- 2026-11-30, #56, `OrderServiceClientTest.overTheBulkheadACallFailsAtOnceWithoutCallingTheService:129 expected: 1L but
+  was: 2L` (reproduced twice; the same test passed on HEAD in a clean worktree). My scripted edit that added the
+  circuit breaker left the `rejected.record(...)` line duplicated, so every bulkhead rejection was counted twice. The
+  existing test caught it. Fix: the duplicate removed.
 
 ---
 

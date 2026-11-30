@@ -74,6 +74,21 @@ class OrderServiceClientTest {
     }
 
     @Test
+    void afterRepeatedFailuresTheCircuitOpensAndCallsFailWithoutTheNetwork() {
+        sim.setFailureRate(1.0);
+        OrderServiceClient guarded = new OrderServiceClient(sim::baseUrl, props, RestClient.builder(), metrics,
+                new CircuitBreaker(2, Duration.ofMinutes(1), System::nanoTime));
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> guarded.orders("u1")).isInstanceOf(LegacyLookupException.class);
+        }
+        long shortCircuitedBefore = metrics.timer("legacy.order.service", "outcome", "short_circuited").count();
+        sim.setFailureRate(0.0);                       // even a recovered service is not called while the circuit is open
+        assertThatThrownBy(() -> guarded.orders("u1")).isInstanceOf(LegacyLookupException.class)
+                .hasMessageContaining("circuit open");
+        assertThat(metrics.timer("legacy.order.service", "outcome", "short_circuited").count()).isEqualTo(shortCircuitedBefore + 1);
+    }
+
+    @Test
     void aMissingBaseUrlIsAFailureNotANullPointer() {
         OrderServiceClient unconfigured = new OrderServiceClient(() -> null, props, RestClient.builder(), metrics);
         assertThatThrownBy(() -> unconfigured.orders("u1")).isInstanceOf(LegacyLookupException.class)

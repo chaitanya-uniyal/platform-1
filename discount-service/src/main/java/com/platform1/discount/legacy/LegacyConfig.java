@@ -3,9 +3,11 @@ package com.platform1.discount.legacy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
+import java.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -34,14 +36,16 @@ class LegacyConfig {
     /** An explicit base URL wins; otherwise the in-process simulator, if there is one; otherwise calls fail (503). */
     @Bean
     OrderServiceClient orderServiceClient(LegacyProperties props, ObjectProvider<SimulatedOrderService> simulator,
-                                          RestClient.Builder builder, MeterRegistry metrics) {
+                                          RestClient.Builder builder, MeterRegistry metrics,
+                                          @Value("${legacy.order-service.breaker.failure-threshold:5}") int breakerFailures,
+                                          @Value("${legacy.order-service.breaker.open-for:5s}") Duration breakerOpenFor) {
         if (props.baseUrl() == null && simulator.getIfAvailable() == null) {
             log.warn("Legacy read path NOT configured (no legacy.order-service.base-url, no simulator): any "
                     + "rollout_pct below 100, including the kill switch, will answer 503 for the users it moves");
         }
         return new OrderServiceClient(() -> props.baseUrl() != null ? props.baseUrl()
                 : simulator.stream().findFirst().map(SimulatedOrderService::baseUrl).orElse(null), props, builder,
-                metrics);
+                metrics, new CircuitBreaker(breakerFailures, breakerOpenFor, System::nanoTime));
     }
 
     @Bean
