@@ -99,6 +99,39 @@ class TombstoneExperiment {
         assertThat(afterLateWrite).isEqualTo("no row");
     }
 
+    /**
+     * Open-issue sweep (#26), testing the hypothesis above: the tombstone is kept while the commit log may still hold
+     * data it shadows. Same setup, but before compacting, about 64 MB of unrelated writes go to another table, so the
+     * commit log moves on to new segments and the one holding v5 can be recycled once everything is flushed.
+     */
+    @Test
+    void afterTheCommitLogMovesOnTheTombstoneCanBePurged() throws Exception {
+        table("purged2", "gc_grace_seconds = 0 AND tombstone_gc = {'mode': 'timeout', 'propagation_delay_in_seconds': '0'}");
+        session.execute("CREATE TABLE IF NOT EXISTS " + KS + ".filler (k int PRIMARY KEY, v text)");
+        write("purged2", 5);
+        session.execute("DELETE FROM " + KS + ".purged2 USING TIMESTAMP 6 WHERE user_id = 'u1'");
+        String blob = "x".repeat(8_192);
+        var insert = session.prepare("INSERT INTO " + KS + ".filler (k, v) VALUES (?, ?)");
+        var pending = new java.util.ArrayList<java.util.concurrent.CompletableFuture<?>>();
+        for (int k = 0; k < 8_192; k++) {                     // 8,192 x 8 kB = 64 MB, two default 32 MB segments
+            pending.add(session.executeAsync(insert.bind(k, blob)).toCompletableFuture());
+            if (pending.size() == 256) {
+                pending.forEach(java.util.concurrent.CompletableFuture::join);
+                pending.clear();
+            }
+        }
+        pending.forEach(java.util.concurrent.CompletableFuture::join);
+        assertThat(scylla.execInContainer("nodetool", "flush").getExitCode()).isZero();   // every table: segments free
+        Thread.sleep(2_000);
+        flushAndCompact("purged2");
+        write("purged2", 3);
+        String afterLateWrite = read("purged2");
+        result("gc_grace_seconds=0, propagation_delay=0, commit log moved on (64 MB elsewhere, full flush): v5, DELETE @6"
+                + ", compaction, late write v3 @3 -> " + afterLateWrite
+                + ("v3".equals(afterLateWrite) ? " (RESURRECTED: purged once the commit log no longer held v5)"
+                        : " (still not purged)"));
+    }
+
     @Test
     void aTtlExpiresTheRowWithoutADelete() throws Exception {
         table("ttl", "gc_grace_seconds = 864000");
