@@ -50,6 +50,7 @@ public class EvaluationService {
     private final Timer legacyLatency;
     /** One counter per rule ID, built once. Rule IDs come from the database, so they cannot all be registered up front. */
     private final Map<String, Counter> itemsByRule = new ConcurrentHashMap<>();
+    private final Map<String, Timer> guardrails = new ConcurrentHashMap<>();
 
     public EvaluationService(EntitlementReader precomputed, LegacyEntitlementReader legacy, ReadPathRouter router,
                              ShadowComparator shadow, RuleCatalog catalog, RulesEngine engine,
@@ -79,6 +80,33 @@ public class EvaluationService {
     }
 
     private EvaluateResponse doEvaluate(EvaluateRequest request, Route route) {
+        long started = System.nanoTime();
+        Optional<ExperimentService.Assignment> assignment = Optional.empty();
+        try {
+            assignment = experiments.assign(request.userId());
+            EvaluateResponse response = evaluateAssigned(request, route, assignment);
+            guardrail(assignment, "ok", started);
+            return response;
+        } catch (RuntimeException e) {
+            guardrail(assignment, "error", started);
+            throw e;
+        }
+    }
+
+    /**
+     * {@code experiment.evaluate{experiment,variant,outcome}}: latency and errors per variant (Phase 6 open issue: a
+     * variant that is slower or fails more would only have shown up through the SRM check). A guardrail compares arms
+     * on these; nothing is recorded for users outside every experiment.
+     */
+    private void guardrail(Optional<ExperimentService.Assignment> assignment, String outcome, long started) {
+        assignment.ifPresent(a -> guardrails.computeIfAbsent(a.experimentId() + '\u0000' + a.variant().name() + '\u0000' + outcome,
+                k -> Timer.builder("experiment.evaluate").tag("experiment", a.experimentId()).tag("variant", a.variant().name())
+                        .tag("outcome", outcome).publishPercentileHistogram().register(metrics))
+                .record(System.nanoTime() - started, java.util.concurrent.TimeUnit.NANOSECONDS));
+    }
+
+    private EvaluateResponse evaluateAssigned(EvaluateRequest request, Route route,
+                                              Optional<ExperimentService.Assignment> assignment) {
         Instant now = clock.instant();
         String userId = request.userId();
         // One entitlement lookup per request, not per item: the user is the same for all 40 products.
@@ -88,7 +116,6 @@ public class EvaluationService {
 
         // Assign and record the exposure BEFORE evaluating (intent to treat, see ExperimentService), then evaluate
         // with the variant's rule overrides applied to the current rules.
-        Optional<ExperimentService.Assignment> assignment = experiments.assign(userId);
         assignment.ifPresent(a -> experiments.recordExposure(userId, a, now));
         List<DiscountRuleDefinition> rules = assignment
                 .map(a -> a.variant().applyTo(catalog.allRules()))

@@ -39,6 +39,7 @@ class ExperimentEvaluateIT {
     @Autowired JdbcClient jdbc;
     @Autowired ExperimentCatalog catalog;
     @Autowired ExposureLogger exposures;
+    @Autowired io.micrometer.core.instrument.MeterRegistry metrics;
     Experiments experiments;
 
     @BeforeEach
@@ -82,9 +83,19 @@ class ExperimentEvaluateIT {
                 .andExpect(jsonPath("$.items[0].rule").value("first-order-default"))
                 .andExpect(jsonPath("$.experiment.experimentId").value(EXP))
                 .andExpect(jsonPath("$.experiment.variant").value("treatment"));
+        long treatedBefore = guardrailCount("treatment"), controlBefore = guardrailCount("control");
         evaluate(control, "p1").andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[0].discountPercent").value(20.0))
                 .andExpect(jsonPath("$.experiment.variant").value("control"));
+        evaluate(treated, "p1").andExpect(status().isOk());
+        // Guardrails: latency and outcome per variant, so the arms can be compared on more than conversion.
+        assertThat(guardrailCount("control")).isEqualTo(controlBefore + 1);
+        assertThat(guardrailCount("treatment")).isEqualTo(treatedBefore + 1);
+    }
+
+    long guardrailCount(String variant) {
+        var t = metrics.find("experiment.evaluate").tag("experiment", EXP).tag("variant", variant).tag("outcome", "ok").timer();
+        return t == null ? 0 : t.count();
     }
 
     @Test
