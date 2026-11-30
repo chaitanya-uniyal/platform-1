@@ -1,0 +1,98 @@
+package com.platform1.discount.migration.backfill;
+
+import com.datastax.oss.driver.api.core.CqlSession;
+import com.platform1.discount.migration.ToolkitCommand;
+import com.platform1.discount.migration.scylla.ScyllaEntitlementStore;
+import com.platform1.discount.migration.scylla.ScyllaProperties;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.UUID;
+import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.stereotype.Component;
+
+/**
+ * {@code backfill}: copies PostgreSQL entitlements to ScyllaDB (run {@code scylla-migrate} first). Resumes from its
+ * checkpoint; {@code --backfill.restart=true} starts over. On SIGTERM it finishes the current page, saves the
+ * checkpoint and exits (Spring's own shutdown hook is off, so the connections stay open until then).
+ */
+@Component
+public class BackfillCommand implements ToolkitCommand {
+
+    private static final Logger log = LoggerFactory.getLogger(BackfillCommand.class);
+    static final Duration STOP_GRACE = Duration.ofSeconds(25);
+
+    private final BackfillProperties properties;
+    private final ScyllaProperties scylla;
+    private final DataSource dataSource;
+    private final ObjectProvider<CqlSession> session;
+    private final Clock clock;
+
+    public BackfillCommand(BackfillProperties properties, ScyllaProperties scylla, DataSource dataSource,
+                           ObjectProvider<CqlSession> session, Clock clock) {
+        this.properties = properties;
+        this.scylla = scylla;
+        this.dataSource = dataSource;
+        this.session = session;
+        this.clock = clock;
+    }
+
+    @Override
+    public String name() {
+        return "backfill";
+    }
+
+    @Override
+    public String description() {
+        return "copy PostgreSQL entitlements to ScyllaDB, resumable; --backfill.restart=true starts over";
+    }
+
+    /** The SIGTERM hook: ask the job to stop after its current page and wait for it; true if it stopped in time. */
+    static boolean stopGracefully(BackfillJob job, Duration grace) {
+        log.warn("SIGTERM: finishing the current page, then saving the checkpoint");
+        job.requestStop();
+        try {
+            if (job.awaitFinished(grace)) {
+                return true;
+            }
+            log.error("backfill did not stop within {}; the last saved checkpoint still holds", grace);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return false;
+    }
+
+    @Override
+    public int run() {
+        CqlSession cql = session.getObject();
+        CheckpointStore checkpoints = new CheckpointStore(cql, scylla.keyspace(), clock);
+        if (properties.restart()) {
+            log.warn("backfill {}: --backfill.restart=true, deleting the checkpoint and copying everything again", properties.jobId());
+            checkpoints.delete(properties.jobId());
+        }
+        BackfillJob job = new BackfillJob(new SourcePager(dataSource, properties.queryTimeoutSeconds()),
+                new ScyllaEntitlementStore(cql, scylla.keyspace()), checkpoints, new RateLimiter(properties.rowsPerSecond()),
+                properties.settings(), (page, rows) -> { });
+        Thread hook = new Thread(() -> stopGracefully(job, STOP_GRACE), "backfill-graceful-stop");
+        Runtime.getRuntime().addShutdownHook(hook);
+        try {
+            BackfillJob.Report r = job.run(UUID.randomUUID().toString());
+            log.info("RESULT backfill job={} outcome={} rowsCopiedTotal={} pagesTotal={} rowsThisRun={} pagesThisRun={} "
+                            + "pageRetries={} seconds={} rowsPerSecond={} lastKey='{}'", properties.jobId(), r.outcome(),
+                    r.rowsCopiedTotal(), r.pagesTotal(), r.rowsThisRun(), r.pagesThisRun(), r.pageRetries(),
+                    r.elapsed().toSeconds(), r.rowsPerSecond(), r.lastKey());
+            return OK;
+        } catch (BackfillRefusedException e) {
+            log.error("backfill refused: {}", e.getMessage());
+            return REFUSED;
+        } finally {
+            try {
+                Runtime.getRuntime().removeShutdownHook(hook);
+            } catch (IllegalStateException shuttingDown) {
+                // the JVM is already shutting down (SIGTERM): the hook is running and waits for us
+            }
+        }
+    }
+}

@@ -2287,6 +2287,35 @@ the store "eventually consistent enough"; (3) reporting one benchmark run, or a 
 
 ---
 
+## Initiative 2, Phase 3: Migration tool (backfill)
+
+> WORK IN PROGRESS (started 2026-11-30). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+
+Plan: read the source in key-ordered pages (never an unbounded `SELECT *`); a checkpoint after each page (last key and
+a count); a rate limiter so the source is not overloaded; idempotent writes (upserts by key and version) so a replayed
+page is harmless; kill the job mid-run and confirm it resumes from its checkpoint with no duplicates and no gaps.
+
+Steps: (1) V2 checkpoint table, rate limiter, source pager; (2) the backfill job with retries, graceful stop and
+fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a random sample); (4) kill drills on the
+5,599,962-row table (SIGKILL and SIGTERM); (5) finish this section.
+
+- 2026-11-30, step 2, `mvn -B verify -Dtest=RateLimiterTest -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=BackfillJobIT
+  -Djacoco.skip=true`: 5 of 8 failed at `assertTargetEqualsSource:233 [lt-1]`: expected `updatedAt=2026-11-30T11:24:53.491716Z`,
+  ScyllaDB had `2026-11-30T11:24:53.491Z`. Wrong assumption from Phase 2: the V1 table keeps every value as is. CQL
+  `timestamp` has millisecond precision, PostgreSQL `timestamptz` microseconds; the synthetic `usr-*` rows passed only
+  because the seeder generates milliseconds, while rows written with `now()` (the hand-made `lt-1`, and production) carry
+  microseconds. Decision: truncate to milliseconds, explicitly, in one function (`ScyllaEntitlementStore.toCqlPrecision`)
+  that every writer uses (two writers converting differently would break "one version = one content"); compare
+  `updated_at` at millisecond precision. Acceptable because `updated_at` is informational; ordering comes from `version`.
+- 2026-11-30, step 2, same command: `BackfillJobIT.restartCopiesEverythingAgainSafely:196 » NoSuchElement No value
+  present`. The checkpoint was deleted with a plain `DELETE`, then re-created with `INSERT ... IF NOT EXISTS` (a
+  lightweight transaction): the insert reported "applied" but the row could not be read. Known rule I broke: do not
+  mix LWT and non-LWT writes on the same row. The plain delete's tombstone got a normal (server clock) timestamp, the
+  Paxos write a ballot timestamp that was older, so the tombstone shadowed it. Fix: `DELETE ... IF EXISTS`, so every
+  write to `backfill_checkpoint` goes through Paxos.
+
+---
+
 ## Glossary
 
 | Term | Meaning |

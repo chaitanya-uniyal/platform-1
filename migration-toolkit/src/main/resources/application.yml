@@ -4,6 +4,9 @@ spring:
   main:
     web-application-type: none   # a batch tool: no HTTP server, the process ends when the command ends
     banner-mode: off
+    # Off: on SIGTERM Spring would close the DataSource and the CQL session while a backfill page is still being
+    # written. The backfill registers its own hook (finish the page, save the checkpoint, exit).
+    register-shutdown-hook: false
   datasource:
     url: ${DB_URL}
     username: ${DB_USER}
@@ -35,6 +38,18 @@ spring:
 scylla:
   keyspace: discount
   replication-factor: ${SCYLLA_REPLICATION_FACTOR:1}   # 1 on a laptop (one node); 3 in production
+
+# Backfill (Initiative 2, Phase 3): `backfill`, `backfill-verify`. Override any value: --backfill.rows-per-second=5000
+backfill:
+  job-id: entitlements-v1
+  page-size: 1000               # rows per keyset page and per checkpoint (a crash replays at most this many)
+  rows-per-second: 20000        # read rate limit on the source
+  max-attempts: 5               # per page; a page is rewritten whole (idempotent)
+  retry-backoff: 200ms          # doubles per attempt
+  progress-every-pages: 100
+  query-timeout-seconds: 30     # per page query
+  restart: false
+  sample-share: 0.002           # backfill-verify: compare 0.2% of the rows (about 11,000 of 5.6 million)
 
 # Proof-of-concept benchmark (Initiative 2, Phase 2): `bench-load` and `bench`. Override any value: --bench.rate=5000
 bench:

@@ -1,11 +1,15 @@
 package com.platform1.discount.migration.scylla;
 
 import com.datastax.oss.driver.api.core.CqlSession;
+import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.Row;
 import com.platform1.discount.migration.entitlement.EntitlementRow;
+import com.platform1.discount.migration.entitlement.EntitlementWriter;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Entitlements in ScyllaDB: the two queries of the workload, nothing else.
@@ -24,7 +28,7 @@ import java.util.Optional;
  * </ol>
  * Unlike PostgreSQL, {@link #upsert} cannot tell whether the write won: finding out would need a read.
  */
-public final class ScyllaEntitlementStore {
+public final class ScyllaEntitlementStore implements EntitlementWriter {
 
     private final CqlSession session;
     private final PreparedStatement select;
@@ -45,7 +49,29 @@ public final class ScyllaEntitlementStore {
 
     /** Writes the row with cell timestamp = version: applied if newer than what is stored, otherwise a no-op. */
     public void upsert(EntitlementRow e) {
-        session.execute(insert.bind(e.userId(), e.firstOrderEligible(), e.repeatTier(), e.version(), e.updatedAt(), e.version()));
+        session.execute(bind(e));
+    }
+
+    /** The same write, asynchronous: the backfill sends a page's rows together and waits for all of them. */
+    @Override
+    public CompletionStage<Void> upsertAsync(EntitlementRow e) {
+        return session.executeAsync(bind(e)).thenApply(rs -> null);
+    }
+
+    private BoundStatement bind(EntitlementRow e) {
+        return insert.bind(e.userId(), e.firstOrderEligible(), e.repeatTier(), e.version(), toCqlPrecision(e.updatedAt()),
+                e.version());
+    }
+
+    /**
+     * CQL {@code timestamp} keeps milliseconds; PostgreSQL {@code timestamptz} keeps microseconds. The conversion is
+     * TRUNCATION, done here explicitly (not left to the driver), and every writer must use this same function: two
+     * paths that converted differently would write one version with two contents, which merge cell by cell (rule 2).
+     * Comparisons between the stores (parity) compare updated_at at this precision. updated_at is informational:
+     * ordering comes from version.
+     */
+    public static Instant toCqlPrecision(Instant t) {
+        return t.truncatedTo(ChronoUnit.MILLIS);
     }
 
     static EntitlementRow map(Row row) {

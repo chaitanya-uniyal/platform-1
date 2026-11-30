@@ -1,0 +1,75 @@
+package com.platform1.discount.migration.backfill;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.datastax.oss.driver.api.core.CqlSession;
+import com.platform1.discount.migration.MigrationToolkitApplication;
+import com.platform1.discount.migration.TestDatabase;
+import com.platform1.discount.migration.TestScylla;
+import com.platform1.discount.migration.ToolkitCommand;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.SpringApplication;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.scylladb.ScyllaDBContainer;
+
+/** seed, scylla-migrate, backfill and backfill-verify as real command lines, in the order an operator runs them. */
+class BackfillCommandsIT {
+
+    static PostgreSQLContainer<?> postgres;
+    static ScyllaDBContainer scylla;
+
+    @BeforeAll
+    static void start() {
+        postgres = TestDatabase.startMigrated();
+        scylla = TestScylla.shared();
+    }
+
+    @AfterAll
+    static void stop() {
+        postgres.stop();
+    }
+
+    static int run(String... commandAndArgs) {
+        List<String> args = new ArrayList<>(List.of(commandAndArgs));
+        String cql = scylla.getContactPoint().getHostString() + ":" + scylla.getContactPoint().getPort();
+        args.addAll(List.of(
+                "--spring.datasource.url=" + postgres.getJdbcUrl(),
+                "--spring.datasource.username=" + postgres.getUsername(),
+                "--spring.datasource.password=" + postgres.getPassword(),
+                "--spring.cassandra.contact-points=" + cql,
+                "--scylla.keyspace=backfill_cmd_it",
+                "--seed.users=3000", "--seed.as-of=2026-11-30T00:00:00Z",
+                "--backfill.page-size=250", "--backfill.sample-share=0.2"));
+        return SpringApplication.exit(SpringApplication.run(MigrationToolkitApplication.class, args.toArray(String[]::new)));
+    }
+
+    @Test
+    void theOperatorSequenceCopiesVerifiesAndDetectsADifference() {
+        assertThat(run("seed")).isEqualTo(ToolkitCommand.OK);
+        assertThat(run("scylla-migrate")).isEqualTo(ToolkitCommand.OK);
+        assertThat(run("backfill")).isEqualTo(ToolkitCommand.OK);
+        assertThat(run("backfill")).isEqualTo(ToolkitCommand.OK);           // already DONE: nothing to do
+        assertThat(run("backfill-verify")).isEqualTo(ToolkitCommand.OK);
+
+        // Corrupt 100 rows (a different tier, written with a newer timestamp). A 20% sample misses all 100 with
+        // probability 0.8^100 = 2e-10; it would miss ONE corrupted row 80% of the time, which is why Phase 5 adds a
+        // full scan. (15 rows here first: a 3.5% chance of a flaky test.)
+        try (CqlSession session = TestScylla.session(scylla)) {
+            for (int i = 1; i <= 100; i++) {
+                session.execute(String.format("UPDATE backfill_cmd_it.entitlements USING TIMESTAMP 9000000000 "
+                        + "SET repeat_tier = 'GOLD' WHERE user_id = 'usr-%04d'", i));
+            }
+        }
+        assertThat(run("backfill-verify")).isEqualTo(ToolkitCommand.FAILED);
+        try (CqlSession session = TestScylla.session(scylla)) {               // lose rows behind the tool's back
+            session.execute("TRUNCATE backfill_cmd_it.entitlements");
+        }
+        assertThat(run("backfill-verify")).isEqualTo(ToolkitCommand.FAILED);  // the check notices
+        assertThat(run("backfill", "--backfill.restart=true")).isEqualTo(ToolkitCommand.OK);
+        assertThat(run("backfill-verify")).isEqualTo(ToolkitCommand.OK);
+    }
+}
