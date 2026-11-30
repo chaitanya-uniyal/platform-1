@@ -1,0 +1,67 @@
+# Initiative 2, Phase 3: backfill kill drills on the local stack (SYNTHETIC data, 5,599,962 PostgreSQL rows)
+# 2026-11-30 17:13-17:20 IST, code 7c4701a, harness_dirty=0. Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB VM).
+# PostgreSQL 16.16 on cores 1-2 (the source), ScyllaDB 2026.3.6 on cores 5-6 (2 shards), the toolkit in a container on
+# cores 7-9 (eclipse-temurin:21.0.8_9-jre-noble, -Xmx512m). Defaults: page 1,000 rows, 20,000 rows/s, LOCAL_QUORUM.
+# Command: infra/backfill/kill_drill.sh drill-2   (drill-1 at c8727d8 gave the same counts but lost its log lines after
+#   SIGTERM: Spring Boot's logging shutdown hook, fixed in 7c4701a; see the HANDBOOK)
+# PostgreSQL CPU is ONE docker stats sample at 15 s into each 30 s run: indicative only.
+# Both SIGKILLs (drill-1, drill-2) landed between pages; the worst moment (page written, checkpoint not) is tested
+# deterministically by BackfillJobIT#aCrashAfterThePageWriteBeforeItsCheckpointReplaysOnlyThatPage.
+
+== drill.txt
+DRILL 17:13:50 code 7c4701a harness_dirty=0
+DRILL 17:13:59 source rows: 5599962
+DRILL 17:14:15 unlimited: postgres CPU at 15 s = 5.22% (200% = both cores)
+RESULT backfill job=drill-drill-2-unlimited outcome=STOPPED rowsCopiedTotal=3501000 pagesTotal=3501 rowsThisRun=3501000 pagesThisRun=3501 pageRetries=0 seconds=29 rowsPerSecond=118653 lastKey='usr-2901038'
+DRILL 17:14:47 limited: postgres CPU at 15 s = 2.99% (200% = both cores)
+RESULT backfill job=drill-drill-2-limited outcome=STOPPED rowsCopiedTotal=591000 pagesTotal=591 rowsThisRun=591000 pagesThisRun=591 pageRetries=0 seconds=29 rowsPerSecond=19995 lastKey='lt-986562'
+DRILL 17:15:34 SIGKILL sent
+DRILL 17:15:34 checkpoint after SIGKILL:  lt-960958 |      574000 |   574 | RUNNING | 0b4c34b2-df86-4867-bc02-174386f5330b
+DRILL 17:15:35 rows in ScyllaDB after SIGKILL: 574000
+DRILL 17:16:06 SIGTERM sent (docker stop)
+RESULT backfill job=drill-drill-2 outcome=STOPPED rowsCopiedTotal=1150000 pagesTotal=1150 rowsThisRun=576000 pagesThisRun=576 pageRetries=0 seconds=28 rowsPerSecond=19992 lastKey='usr-0550038'
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2 starting after key 'lt-960958' (574000 rows and 574 pages already copied)
+c.p.d.m.backfill.BackfillCommand         : SIGTERM: finishing the current page, then saving the checkpoint
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2 STOPPED on request after key 'usr-0550038' (1150000 rows copied); run it again to resume
+c.p.d.m.backfill.BackfillCommand         : RESULT backfill job=drill-drill-2 outcome=STOPPED rowsCopiedTotal=1150000 pagesTotal=1150 rowsThisRun=576000 pagesThisRun=576 pageRetries=0 seconds=28 rowsPerSecond=19992 lastKey='usr-0550038'
+DRILL 17:16:06 checkpoint after SIGTERM:  usr-0550038 |     1150000 |  1150 | RUNNING | 9f2798e5-28e1-41ce-9970-4e59859d81c3
+DRILL 17:16:08 rows in ScyllaDB after SIGTERM: 1150000
+RESULT backfill job=drill-drill-2 outcome=DONE rowsCopiedTotal=5599962 pagesTotal=5600 rowsThisRun=4449962 pagesThisRun=4450 pageRetries=0 seconds=222 rowsPerSecond=19997 lastKey='usr-5000000'
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2 starting after key 'usr-0550038' (1150000 rows and 1150 pages already copied)
+DRILL 17:19:54 checkpoint at the end:  usr-5000000 |     5599962 |  5600 |   DONE | eb995d60-69f0-4d23-ab5a-5b4d8991e284
+RESULT backfill-verify sourceRows=5599962 targetRows=5599962 sampled=11214 missing=0 different=0 verdict=EQUAL
+
+== log lines of each run (logger prefixes stripped)
+-- bf-unlimited
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2-unlimited starting after key '' (0 rows and 0 pages already copied)
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2-unlimited: 100000 rows copied (100000 this run, 49090 rows/s), last key 'lt-249970'
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2-unlimited: 500000 rows copied (500000 this run, 87725 rows/s), last key 'lt-849905'
+c.p.d.m.backfill.BackfillCommand         : SIGTERM: finishing the current page, then saving the checkpoint
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2-unlimited STOPPED on request after key 'usr-2901038' (3501000 rows copied); run it again to resume
+c.p.d.m.backfill.BackfillCommand         : RESULT backfill job=drill-drill-2-unlimited outcome=STOPPED rowsCopiedTotal=3501000 pagesTotal=3501 rowsThisRun=3501000 pagesThisRun=3501 pageRetries=0 seconds=29 rowsPerSecond=118653 lastKey='usr-2901038'
+-- bf-limited
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2-limited starting after key '' (0 rows and 0 pages already copied)
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2-limited: 100000 rows copied (100000 this run, 19935 rows/s), last key 'lt-249970'
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2-limited: 500000 rows copied (500000 this run, 19986 rows/s), last key 'lt-849905'
+c.p.d.m.backfill.BackfillCommand         : SIGTERM: finishing the current page, then saving the checkpoint
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2-limited STOPPED on request after key 'lt-986562' (591000 rows copied); run it again to resume
+c.p.d.m.backfill.BackfillCommand         : RESULT backfill job=drill-drill-2-limited outcome=STOPPED rowsCopiedTotal=591000 pagesTotal=591 rowsThisRun=591000 pagesThisRun=591 pageRetries=0 seconds=29 rowsPerSecond=19995 lastKey='lt-986562'
+-- bf-kill
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2 starting after key '' (0 rows and 0 pages already copied)
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2: 100000 rows copied (100000 this run, 19949 rows/s), last key 'lt-249970'
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2: 500000 rows copied (500000 this run, 19993 rows/s), last key 'lt-849905'
+-- bf-term
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2 starting after key 'lt-960958' (574000 rows and 574 pages already copied)
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2: 674000 rows copied (100000 this run, 19965 rows/s), last key 'usr-0074038'
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2: 1074000 rows copied (500000 this run, 19994 rows/s), last key 'usr-0474038'
+c.p.d.m.backfill.BackfillCommand         : SIGTERM: finishing the current page, then saving the checkpoint
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2 STOPPED on request after key 'usr-0550038' (1150000 rows copied); run it again to resume
+c.p.d.m.backfill.BackfillCommand         : RESULT backfill job=drill-drill-2 outcome=STOPPED rowsCopiedTotal=1150000 pagesTotal=1150 rowsThisRun=576000 pagesThisRun=576 pageRetries=0 seconds=28 rowsPerSecond=19992 lastKey='usr-0550038'
+-- bf-done
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2 starting after key 'usr-0550038' (1150000 rows and 1150 pages already copied)
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2: 1250000 rows copied (100000 this run, 19943 rows/s), last key 'usr-0650038'
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2: 1650000 rows copied (500000 this run, 19995 rows/s), last key 'usr-1050038'
+c.p.d.migration.backfill.BackfillJob     : backfill drill-drill-2 DONE: 5599962 rows in 5600 pages, last key 'usr-5000000'
+c.p.d.m.backfill.BackfillCommand         : RESULT backfill job=drill-drill-2 outcome=DONE rowsCopiedTotal=5599962 pagesTotal=5600 rowsThisRun=4449962 pagesThisRun=4450 pageRetries=0 seconds=222 rowsPerSecond=19997 lastKey='usr-5000000'
+-- verify
+c.p.d.m.backfill.BackfillVerifyCommand   : RESULT backfill-verify sourceRows=5599962 targetRows=5599962 sampled=11214 missing=0 different=0 verdict=EQUAL
