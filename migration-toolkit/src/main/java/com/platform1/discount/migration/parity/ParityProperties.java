@@ -25,13 +25,14 @@ public record ParityProperties(int pageSize, double rowsPerSecond, Duration rech
      * @param interval      one sampling round per interval
      * @param newShare      share of the keys drawn from ScyllaDB (the rest from PostgreSQL). Each side can only find
      *                      what the other lacks: missing in new is found from PostgreSQL, missing in old from ScyllaDB
+     * @param duration      stop after this long (drills, tests); 0 = run until stopped (SIGTERM)
      */
-    public record Sample(double keysPerSecond, Duration interval, double newShare) {
+    public record Sample(double keysPerSecond, Duration interval, double newShare, Duration duration) {
         public Sample {
             if (!(keysPerSecond > 0) || Double.isInfinite(keysPerSecond) || interval == null || interval.isNegative()
-                    || interval.isZero() || !(newShare >= 0 && newShare <= 1)) {
+                    || interval.isZero() || !(newShare >= 0 && newShare <= 1) || duration == null || duration.isNegative()) {
                 throw new IllegalArgumentException("invalid parity.sample: keys-per-second=" + keysPerSecond
-                        + " interval=" + interval + " new-share=" + newShare);
+                        + " interval=" + interval + " new-share=" + newShare + " duration=" + duration);
             }
         }
 

@@ -2673,6 +2673,13 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
   `@SpringBootTest`, Spring Boot turns metrics export off (unless `@AutoConfigureObservability`) and supplies a plain
   in-memory registry. Fix: `MetricsEndpoint` takes the Prometheus registry through an `ObjectProvider` and stays off
   without one; the commands count into the generic `MeterRegistry`, which always exists.
+- 2026-11-30, step 4, `mvn -B ... verify -Dit.test='ParitySamplerIT,ParityScanIT' ...`:
+  `ParitySamplerIT.aWriteThatLandsBeforeTheRecheckIsTransient:145 expected: 230L but was: 223L` (transients vs
+  suspects). A real bug, not a test bug: the sampler draws keys from BOTH stores in a round, so one key can be a
+  suspect twice. The recheck collected suspects into a map by key (`toMap(..., (a, b) -> a)`), so 7 duplicates got no
+  outcome at all: neither mismatch nor transient. Fix: `ParityTally.recheck` reads each key once and gives every
+  suspect an outcome (the keys counter also counts both draws, so the rate stays consistent). The scan uses the same
+  method.
 
 ---
 

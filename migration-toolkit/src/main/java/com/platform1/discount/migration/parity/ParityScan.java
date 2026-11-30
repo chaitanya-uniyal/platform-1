@@ -8,10 +8,8 @@ import com.platform1.discount.migration.parity.ParityComparer.Finding;
 import com.platform1.discount.migration.parity.RecheckQueue.Suspect;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
-import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -95,8 +93,7 @@ public final class ParityScan {
             }
             List<Suspect> due = queue.takeDue(pageSize);
             if (!due.isEmpty()) {
-                Map<String, Difference> first = due.stream().collect(Collectors.toMap(Suspect::userId, Suspect::first, (a, b) -> a));
-                comparer.recheck(first.keySet()).forEach(f -> tally.rechecked(first.get(f.userId()), f));
+                tally.recheck(comparer, due);
             }
         }
         Report report = new Report(tally.keysOld(), tally.keysNew(), tally.suspectsByClass(), tally.mismatchesByClass(),

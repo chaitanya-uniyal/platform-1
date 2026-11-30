@@ -27,12 +27,14 @@ public final class NewStoreScanner {
     private final CqlSession session;
     private final PreparedStatement all;
     private final PreparedStatement fromToken;
+    private final PreparedStatement beforeToken;
 
     public NewStoreScanner(CqlSession session, String keyspace) {
         this.session = session;
         String select = "SELECT " + OldStoreReader.COLUMNS + " FROM " + keyspace + ".entitlements";
         this.all = session.prepare(select);
         this.fromToken = session.prepare(select + " WHERE token(user_id) >= ? LIMIT ?");
+        this.beforeToken = session.prepare(select + " WHERE token(user_id) < ? LIMIT ?");
     }
 
     /** Hands every row to {@code page}, {@code pageSize} rows at a time, in token order. */
@@ -51,11 +53,19 @@ public final class NewStoreScanner {
         }
     }
 
-    /** Up to {@code n} rows from {@code token} on (fewer near the end of the ring). */
+    /**
+     * {@code n} rows from {@code token} on, continuing from the start of the ring when the end is reached (the token
+     * range is a ring), so a start near the end still gives {@code n} rows. Fewer only if the table has fewer.
+     */
     public List<EntitlementRow> sample(long token, int n) {
         List<EntitlementRow> rows = new ArrayList<>(n);
         for (Row row : session.execute(fromToken.bind(token, n))) {
             rows.add(ScyllaEntitlementStore.map(row));
+        }
+        if (rows.size() < n) {
+            for (Row row : session.execute(beforeToken.bind(token, n - rows.size()))) {
+                rows.add(ScyllaEntitlementStore.map(row));
+            }
         }
         return rows;
     }

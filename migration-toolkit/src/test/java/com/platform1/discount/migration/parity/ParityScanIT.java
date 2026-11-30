@@ -65,7 +65,7 @@ class ParityScanIT {
 
     ParityScan scan(int recheckLimit) {
         ParityProperties p = new ParityProperties(300, 1_000_000, Duration.ofSeconds(10), recheckLimit, 30,
-                new ParityProperties.Sample(100, Duration.ofSeconds(1), 0.5));
+                new ParityProperties.Sample(100, Duration.ofSeconds(1), 0.5, Duration.ZERO));
         return new ParityScan(new SourcePager(source, 30), new NewStoreScanner(cql, KS),
                 new ParityComparer(new OldStoreReader(source, 30), target), new RateLimiter(1_000_000), p,
                 new ParityTally(meters, "parity.scan"), clock::get, nanos -> {

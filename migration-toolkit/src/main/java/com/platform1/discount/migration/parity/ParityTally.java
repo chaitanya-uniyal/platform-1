@@ -4,7 +4,10 @@ import com.platform1.discount.migration.entitlement.RowComparison.Difference;
 import com.platform1.discount.migration.parity.ParityComparer.Finding;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import com.platform1.discount.migration.parity.RecheckQueue.Suspect;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
@@ -92,6 +95,18 @@ final class ParityTally {
         } else {
             transientCounters.get(first).increment();
             transients.incrementAndGet();
+        }
+    }
+
+    /**
+     * Rechecks these suspects (one read of each key, whatever the number of suspects for it) and gives EVERY suspect
+     * an outcome. A key can be a suspect twice: the sampler can draw it from both stores in one round.
+     */
+    void recheck(ParityComparer comparer, List<Suspect> due) {
+        Map<String, List<Difference>> firstLooks = due.stream().collect(Collectors.groupingBy(Suspect::userId,
+                LinkedHashMap::new, Collectors.mapping(Suspect::first, Collectors.toList())));
+        for (Finding now : comparer.recheck(firstLooks.keySet())) {
+            firstLooks.get(now.userId()).forEach(first -> rechecked(first, now));
         }
     }
 

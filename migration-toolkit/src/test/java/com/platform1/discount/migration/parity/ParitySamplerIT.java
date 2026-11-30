@@ -1,0 +1,188 @@
+package com.platform1.discount.migration.parity;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.datastax.oss.driver.api.core.CqlSession;
+import com.platform1.discount.migration.TestDatabase;
+import com.platform1.discount.migration.TestScylla;
+import com.platform1.discount.migration.entitlement.EntitlementRow;
+import com.platform1.discount.migration.scylla.CqlMigrator;
+import com.platform1.discount.migration.scylla.ScyllaEntitlementStore;
+import com.platform1.discount.migration.seed.EntitlementSeeder;
+import com.platform1.discount.migration.seed.PopulationParameters;
+import com.platform1.discount.migration.seed.SyntheticPopulation;
+import com.platform1.discount.migration.seed.SyntheticUser;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.SplittableRandom;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntPredicate;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+/**
+ * The sampling mode against real PostgreSQL and ScyllaDB (SYNTHETIC population), with simulated time: each "sleep"
+ * advances the clock, so 60 rounds take a few seconds. PostgreSQL's TABLESAMPLE is random on the server, so the
+ * assertions are about what must hold for ANY sample: no false positives on equal stores, every class found from the
+ * side that can see it, and nothing found that was not injected.
+ */
+class ParitySamplerIT {
+
+    static final String KS = "parity_sample_it";
+    static final int USERS = 5_000;
+    static final SyntheticPopulation POP = new SyntheticPopulation(new PopulationParameters(USERS, 1.0, 4.0, 0.1, 730,
+            20261130L, Instant.parse("2026-11-30T00:00:00Z")));
+    static final PostgreSQLContainer<?> postgres = TestDatabase.startMigrated();
+    static final DataSource source = TestDatabase.dataSource(postgres);
+    static final CqlSession cql = TestScylla.session(TestScylla.shared());
+    static ScyllaEntitlementStore target;
+
+    final AtomicLong clock = new AtomicLong();
+    final SimpleMeterRegistry meters = new SimpleMeterRegistry();
+    Runnable onSleep = () -> { };
+
+    @AfterAll
+    static void stop() {
+        cql.close();
+        postgres.stop();
+    }
+
+    @BeforeEach
+    void freshStores() throws Exception {
+        execute("TRUNCATE entitlements, known_users");
+        new EntitlementSeeder(source).seed(POP, false);
+        execute("ANALYZE entitlements");                                 // the sampler sizes its sample from reltuples
+        new CqlMigrator(cql, KS, 1, TestScylla.DATACENTER).migrate(CqlMigrator.load(CqlMigrator.DEFAULT_LOCATION, KS));
+        cql.execute("TRUNCATE " + KS + ".entitlements");
+        target = new ScyllaEntitlementStore(cql, KS);
+    }
+
+    ParitySampler sampler(DataSource db, int keysPerRound, Duration duration) {
+        ParityProperties p = new ParityProperties(500, 1_000_000, Duration.ofSeconds(10), 10_000, 30,
+                new ParityProperties.Sample(keysPerRound, Duration.ofSeconds(1), 0.5, duration));
+        OldStoreReader old = new OldStoreReader(db, 30);
+        return new ParitySampler(old, new NewStoreScanner(cql, KS), new ParityComparer(old, target), p,
+                new ParityTally(meters, "parity.sample"), meters, new SplittableRandom(7), clock::get, nanos -> {
+                    onSleep.run();
+                    clock.addAndGet(nanos);
+                });
+    }
+
+    void copyWhere(IntPredicate rank) {
+        for (SyntheticUser u : POP) {
+            if (rank.test(u.rank())) {
+                target.upsert(new EntitlementRow(u.userId(), u.firstOrderEligible(), u.repeatTier(), u.version(), u.updatedAt()));
+            }
+        }
+    }
+
+    @Test
+    void equalStoresGiveNoMismatchAndTheGaugesMove() {
+        copyWhere(r -> true);
+
+        ParitySampler.Report r = sampler(source, 200, Duration.ofSeconds(30)).run();
+
+        assertThat(r.rounds()).isEqualTo(30);
+        assertThat(r.failedRounds()).isZero();
+        assertThat(r.keysOld()).isPositive();
+        assertThat(r.keysNew()).isEqualTo(30 * 100);                       // ScyllaDB side: exactly 100 per round
+        assertThat(r.mismatchesTotal()).isZero();
+        assertThat(r.suspects()).isEqualTo("missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0");
+        // Rounds at 0, 1, ..., 29 s: the clock ends at 29 s with no mismatch since the start.
+        assertThat(meters.get("parity.sample.clean.seconds").gauge().value()).isEqualTo(29.0);
+        assertThat(meters.get("parity.sample.keys").tag("side", "new").counter().count()).isEqualTo(3000);
+    }
+
+    @Test
+    void findsEachKindFromTheSideThatCanSeeItAndNothingElse() {
+        copyWhere(r -> r % 10 != 0);                                       // 10% missing in new (500 users)
+        for (int i = 0; i < 500; i++) {                                    // 500 missing in old
+            target.upsert(new EntitlementRow("stray-" + i, false, "NONE", 1, Instant.parse("2026-11-30T12:00:00Z")));
+        }
+
+        ParitySampler.Report r = sampler(source, 200, Duration.ofSeconds(60)).run();
+
+        assertThat(r.mismatchesTotal()).isPositive();
+        long missingInNew = meters.get("parity.sample.mismatches").tag("class", "missing_in_new").counter().count() > 0 ? 1 : 0;
+        long missingInOld = meters.get("parity.sample.mismatches").tag("class", "missing_in_old").counter().count() > 0 ? 1 : 0;
+        assertThat(missingInNew + missingInOld).isEqualTo(2);
+        // Nothing that was not injected: stale, newer and conflicting rows do not exist here.
+        assertThat(r.mismatches()).contains("stale_in_new=0", "newer_in_new=0", "same_version_different=0");
+        assertThat(r.transients()).isZero();
+        // About 10% of the PostgreSQL side and 500/5,000 of the ScyllaDB side are bad: wide bounds, any sample passes.
+        double rate = (double) r.mismatchesTotal() / (r.keysOld() + r.keysNew());
+        assertThat(rate).isBetween(0.03, 0.25);
+        assertThat(meters.get("parity.sample.clean.seconds").gauge().value()).isLessThan(15.0);
+    }
+
+    @Test
+    void aWriteThatLandsBeforeTheRecheckIsTransient() throws Exception {
+        copyWhere(r -> true);
+        execute("UPDATE entitlements SET version = version + 1 WHERE user_id <= '" + POP.userId(1_000) + "'");
+        // The dual write of those 1,000 users is in flight: it reaches ScyllaDB before any recheck is due.
+        onSleep = () -> {
+            for (SyntheticUser u : POP) {
+                if (u.userId().compareTo(POP.userId(1_000)) <= 0) {
+                    target.upsert(new EntitlementRow(u.userId(), u.firstOrderEligible(), u.repeatTier(), u.version() + 1,
+                            u.updatedAt()));
+                }
+            }
+        };
+
+        ParitySampler.Report r = sampler(source, 400, Duration.ofSeconds(1)).run();
+
+        assertThat(r.rounds()).isEqualTo(1);
+        long suspects = (long) meters.get("parity.sample.suspects").tag("class", "stale_in_new").counter().count();
+        assertThat(suspects).isPositive();                                 // the ScyllaDB side alone draws ~40 of them
+        assertThat(r.transients()).isEqualTo(suspects);
+        assertThat(r.mismatchesTotal()).isZero();
+    }
+
+    @Test
+    void aStoreOutageIsCountedAndTheLoopGoesOn() {
+        copyWhere(r -> true);
+        PGSimpleDataSource down = new PGSimpleDataSource();
+        down.setUrl("jdbc:postgresql://127.0.0.1:1/none?connectTimeout=1");
+
+        ParitySampler.Report r = sampler(down, 200, Duration.ofSeconds(5)).run();
+
+        assertThat(r.rounds()).isEqualTo(5);
+        assertThat(r.failedRounds()).isEqualTo(5);
+        assertThat(meters.get("parity.sample.errors").counter().count()).isEqualTo(5);
+        assertThat(r.mismatchesTotal()).isZero();
+    }
+
+    @Test
+    void stopsWhenAskedAndRechecksWhatIsWaiting() throws Exception {
+        copyWhere(r -> r % 2 == 0);                                        // half missing in new: suspects every round
+        ParitySampler s = sampler(source, 200, Duration.ZERO);             // no end: only a stop ends it
+        onSleep = () -> {
+            if (clock.get() >= Duration.ofSeconds(3).toNanos()) {
+                s.requestStop();
+            }
+        };
+
+        ParitySampler.Report r = s.run();
+
+        assertThat(s.awaitFinished(Duration.ofSeconds(1))).isTrue();
+        assertThat(r.rounds()).isBetween(4L, 5L);
+        assertThat(meters.get("parity.sample.recheck.pending").gauge().value()).isZero();   // every suspect rechecked
+        assertThat(r.mismatchesTotal() + r.unchecked()).isEqualTo(
+                (long) meters.get("parity.sample.suspects").tag("class", "missing_in_new").counter().count()
+                        + (long) meters.get("parity.sample.suspects").tag("class", "missing_in_old").counter().count());
+    }
+
+    static void execute(String sql) throws SQLException {
+        try (Connection c = source.getConnection(); Statement s = c.createStatement()) {
+            s.execute(sql);
+        }
+    }
+}
