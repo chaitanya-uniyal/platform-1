@@ -1,0 +1,25 @@
+# Initiative 2, Phase 2: consistency levels on a 3-node ScyllaDB 2026.3.6 cluster (Testcontainers, RF=3, hinted handoff OFF)
+# 2026-11-30 14:50-14:51 IST, commit fa8361a + ConsistencyExperiment (committed with this file). Apple M4, 16 GB, Docker Desktop (8 GB VM).
+# Command (from migration-toolkit/): caffeinate -i mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=ConsistencyExperiment -Djacoco.skip=true
+# Each query: cqlsh inside the named node (that node coordinates). JUnit ran the availability test first. Result: Tests run: 2, Failures: 0.
+
+RESULT node1 started at 2026-11-30T09:20:27.211409Z
+RESULT node2 started at 2026-11-30T09:20:31.625744Z
+RESULT node3 started at 2026-11-30T09:20:37.097939Z
+RESULT nodetool status:
+UN 172.19.0.2 224.94 KB 256    ?    1b805ed2-a337-42f3-a1ae-4eb2935403b7 rack1
+UN 172.19.0.3 341.13 KB 256    ?    b647ae8c-8ac1-443f-9f59-dd0f94fec717 rack1
+UN 172.19.0.4 ?         256    ?    3ae917dd-7acb-4df4-bfb5-965c91b59200 rack1
+RESULT node1 sees node3 as DN after 23335 ms
+RESULT 1 of 3 down: QUORUM write -> ok; QUORUM read -> ok
+RESULT node1 sees node2 as DN after 23229 ms
+RESULT 2 of 3 down: QUORUM write -> FAILED: <stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 172.19.0.2:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level for cl QUORUM. Requires 2, alive 1" info={\'consistency\': \'QUORUM\', \'required_replicas\': 2, \'alive_replicas\': 1}')}); QUORUM read -> FAILED: <stdin>:1:NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 172.19.0.2:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level for cl QUORUM. Requires 2, alive 1" info={\'consistency\': \'QUORUM\', \'required_replicas\': 2, \'alive_replicas\': 1}')}); ONE write -> ok; ONE read -> ok
+RESULT node1 sees node2 as UN after 128 ms
+RESULT node1 sees node3 as UN after 119 ms
+RESULT wrote v1 at ALL through node1; ONE reads: node1=1 node2=1 node3=1
+RESULT node1 sees node3 as DN after 23273 ms
+RESULT node3 paused and seen DOWN; wrote v2 at ONE through node1
+RESULT node1 sees node3 as UN after 119 ms
+RESULT node3 back; read at ONE through node3 -> v1  (STALE: node3 missed v2)
+RESULT read at QUORUM through node3 -> v2  (2 of 3 replicas: at least one has v2; newest timestamp wins)
+RESULT read at ONE through node3 again -> v2  (the QUORUM read repaired node3)
