@@ -1,0 +1,19 @@
+# Open-issue sweep #35: re-measuring the parity sampler's PostgreSQL-side excess (40 confirmed vs 25.4 expected over
+# drills 2 and 3, docs/data/i2-phase-5-parity-drills-2026-11-30.txt) with 20x the keys. SYNTHETIC data, 5,599,962 rows.
+# Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB VM); local stack (postgres 16, ScyllaDB 2026.3.6 --smp 2); quiet stores.
+# 2026-11-30 23:18-23:27 IST, toolkit jar built in a clean worktree of 33b16a5.
+# Steps: UPDATE entitlements SET version = version + 1 WHERE abs(hashtext(user_id)) % 1000 = 0 (4,989 rows, 0.0891%)
+#        java -jar migration-toolkit.jar parity-sample --spring.profiles.active=local --parity.sample.keys-per-second=2000 --parity.sample.duration=300s
+#        counters by side: the last scrape of 127.0.0.1:9464/metrics before exit (every 2 s)
+#        reconcile --reconcile.repair=true, then parity-scan (unlimited)
+# Expected per side: 300,000 x 0.000891 = 267.3 (Poisson sd ~16).
+start 23:18:15 code 33b16a5
+stale rows: 4989
+RESULT parity-sample rounds=300 failedRounds=0 keysOld=300000 keysNew=300000 mismatches=525 [missing_in_new=0 stale_in_new=525 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=525 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=307
+parity_sample_keys_total{application="migration-toolkit",side="new"} 300000.0
+parity_sample_keys_total{application="migration-toolkit",side="old"} 300000.0
+parity_sample_mismatches_total{application="migration-toolkit",class="stale_in_new",side="new"} 267.0
+parity_sample_mismatches_total{application="migration-toolkit",class="stale_in_new",side="old"} 258.0
+RESULT reconcile scanned=5599962 equal=5594973 missingInNew=0 staleInNew=4989 newerInNew=0 sameVersionDifferent=0 repairedNew=4989 repairedOld=0 unrepairable=0 dryRun=false
+RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0
+end 23:26:59
