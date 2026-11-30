@@ -61,6 +61,27 @@ class ProcessedEventsJanitorIT {
     }
 
     @Test
+    void theJanitorRunsOnItsOwnScheduleAndStops() throws Exception {
+        EventsProperties props = new EventsProperties("orders.placed", 3, 4, 5000, Duration.ofDays(7), Duration.ofDays(8),
+                Duration.ofMillis(200), 10);
+        ProcessedEventsJanitor scheduled = new ProcessedEventsJanitor(jdbc, props, Clock.fixed(NOW, ZoneOffset.UTC),
+                new SimpleMeterRegistry());
+        insert("jan-sched-", 3, Duration.ofDays(20));
+        scheduled.start();
+        try {
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (count("jan-sched-") > 0 && System.nanoTime() < deadline) {
+                Thread.sleep(50);
+            }
+            assertThat(count("jan-sched-")).isZero();
+            assertThat(scheduled.isRunning()).isTrue();
+        } finally {
+            scheduled.stop();
+        }
+        assertThat(scheduled.isRunning()).isFalse();
+    }
+
+    @Test
     void onlyTheInstanceHoldingTheLockPurges() throws Exception {
         insert("jan-lock-", 4, Duration.ofDays(30));
         try (Connection other = dataSource.getConnection(); Statement s = other.createStatement()) {

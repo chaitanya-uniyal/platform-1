@@ -87,6 +87,39 @@ class BudgetSafetyIT {
     }
 
     @Test
+    void aTruncateOfCampaignsInvalidatesEveryLoadedCampaign() {
+        String c = campaigns.create("10.00", "10.00");
+        ledger.reserve(c, "u1", new BigDecimal("1.00"));
+        // What the V11 statement trigger records for TRUNCATE campaigns (written directly: truncating the shared table
+        // would break the other tests' campaigns).
+        jdbc.sql("INSERT INTO config_audit (table_name, operation) VALUES ('campaigns', 'TRUNCATE')").update();
+
+        guard.check();
+
+        assertThat(ledger.isLoaded(c)).isFalse();
+    }
+
+    @Test
+    void theGuardRunsOnItsOwnScheduleAndStops() throws Exception {
+        RedisBudgetGuard scheduled = new RedisBudgetGuard(redis, jdbc, ledger, new SimpleMeterRegistry());
+        scheduled.start();                                   // runs a first check at once, then every second
+        try {
+            assertThat(scheduled.isRunning()).isTrue();
+            String c = campaigns.create("10.00", "10.00");
+            ledger.reserve(c, "u1", new BigDecimal("1.00"));
+            campaigns.setStatus(c, "PAUSED");
+            long deadline = System.nanoTime() + java.time.Duration.ofSeconds(5).toNanos();
+            while (ledger.isLoaded(c) && System.nanoTime() < deadline) {
+                Thread.sleep(100);
+            }
+            assertThat(ledger.isLoaded(c)).isFalse();         // the scheduled check followed the pause
+        } finally {
+            scheduled.stop();
+        }
+        assertThat(scheduled.isRunning()).isFalse();
+    }
+
+    @Test
     void aLargeCampaignIsLoadedInBatches() {
         String c = campaigns.create("100000.00", "50.00");
         int users = RedisBudgetLedger.USER_BATCH * 2 + 500;   // three batches
