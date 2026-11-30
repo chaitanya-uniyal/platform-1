@@ -39,17 +39,20 @@ class BenchCommandsIT {
     static int run(String... commandAndArgs) {
         List<String> args = new ArrayList<>(List.of(commandAndArgs));
         String cql = scylla.getContactPoint().getHostString() + ":" + scylla.getContactPoint().getPort();
-        args.addAll(List.of(
+        // A default the caller also passed is dropped: Spring joins duplicate options into "a,b".
+        java.util.function.Predicate<String> notGiven = d -> args.stream().noneMatch(a -> a.startsWith(d.substring(0, d.indexOf('=') + 1)));
+        args.addAll(java.util.stream.Stream.of(
                 "--spring.datasource.url=" + postgres.getJdbcUrl(),
                 "--spring.datasource.username=" + postgres.getUsername(),
                 "--spring.datasource.password=" + postgres.getPassword(),
                 "--spring.cassandra.contact-points=" + cql,
                 "--scylla.keyspace=cmd_it",
-                "--bench.keyspace=cmd_it",
+                "--bench.keyspace=cmd_bench_it",
                 "--bench.cql-contact-point=" + cql,
                 "--seed.users=1000",
                 "--seed.as-of=2026-11-30T00:00:00Z",
-                "--bench.rate=200", "--bench.warmup=0s", "--bench.duration=1s", "--bench.workers=4"));
+                "--bench.rate=200", "--bench.warmup=0s", "--bench.duration=1s", "--bench.workers=4")
+                .filter(notGiven).toList());
         ConfigurableApplicationContext ctx = SpringApplication.run(MigrationToolkitApplication.class, args.toArray(String[]::new));
         return SpringApplication.exit(ctx);
     }
@@ -62,6 +65,12 @@ class BenchCommandsIT {
         for (String store : List.of("scylla", "scylla-lwt", "postgres")) {
             assertThat(run("bench", "--bench.store=" + store)).as(store).isEqualTo(ToolkitCommand.OK);
         }
+    }
+
+    @Test
+    void theBenchmarkRefusesTheMigrationsKeyspace() {
+        assertThat(run("bench-load", "--bench.keyspace=cmd_it")).isEqualTo(ToolkitCommand.REFUSED);
+        assertThat(run("bench", "--bench.store=scylla-lwt", "--bench.keyspace=cmd_it")).isEqualTo(ToolkitCommand.REFUSED);
     }
 
     @Test

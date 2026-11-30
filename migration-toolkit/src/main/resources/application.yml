@@ -85,7 +85,7 @@ bench:
   seed: 1                              # key and read/write choices
   cql-contact-point: localhost:9042    # ScyllaDB; Cassandra is published on 9043
   cql-datacenter: datacenter1
-  keyspace: discount
+  keyspace: bench                      # never the migration's keyspace (scylla.keyspace): the bench writes synthetic rows
   load-in-flight: 256                  # bench-load: asynchronous writes in flight at most
 
 logging:

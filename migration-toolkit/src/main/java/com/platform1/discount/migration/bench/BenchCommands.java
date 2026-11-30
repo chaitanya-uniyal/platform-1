@@ -26,9 +26,26 @@ class BenchCommands {
 
     private static final Logger log = LoggerFactory.getLogger(BenchCommands.class);
 
+    /**
+     * The benchmark writes SYNTHETIC rows (bench-load) and, in scylla-lwt mode, rows WITHOUT {@code USING TIMESTAMP}
+     * (a server-clock timestamp that beats every real version forever). It must never touch the migration's keyspace,
+     * which holds the backfilled entitlements (open-issue sweep; the default bench keyspace used to be the same one).
+     */
+    static boolean refusedOnTheMigrationKeyspace(BenchProperties bench, ScyllaProperties scylla) {
+        if (bench.keyspace().equals(scylla.keyspace())) {
+            log.error("refused: bench.keyspace ({}) is the migration's keyspace (scylla.keyspace); the benchmark writes "
+                    + "synthetic and unversioned rows. Use another keyspace, e.g. --bench.keyspace=bench", bench.keyspace());
+            return true;
+        }
+        return false;
+    }
+
     @Bean
-    ToolkitCommand benchLoadCommand(BenchProperties bench, SeedProperties seed, Clock clock) {
+    ToolkitCommand benchLoadCommand(BenchProperties bench, SeedProperties seed, Clock clock, ScyllaProperties scylla) {
         return command("bench-load", "load the synthetic population into a CQL store (Cassandra or ScyllaDB)", () -> {
+            if (refusedOnTheMigrationKeyspace(bench, scylla)) {
+                return ToolkitCommand.REFUSED;
+            }
             SyntheticPopulation population = new SyntheticPopulation(seed.toParameters(clock));
             try (CqlSession session = CqlStoreClient.session(bench.contactPoint(), bench.cqlDatacenter())) {
                 new CqlMigrator(session, bench.keyspace(), 1, bench.cqlDatacenter())
@@ -44,8 +61,12 @@ class BenchCommands {
     }
 
     @Bean
-    ToolkitCommand benchCommand(BenchProperties bench, SeedProperties seed, Clock clock, DataSourceProperties datasource) {
+    ToolkitCommand benchCommand(BenchProperties bench, SeedProperties seed, Clock clock, DataSourceProperties datasource,
+                                ScyllaProperties scylla) {
         return command("bench", "one open-model benchmark run; --bench.store=postgres|cassandra|scylla|scylla-lwt", () -> {
+            if (!bench.store().equals("postgres") && refusedOnTheMigrationKeyspace(bench, scylla)) {
+                return ToolkitCommand.REFUSED;
+            }
             SyntheticPopulation population = new SyntheticPopulation(seed.toParameters(clock));
             ZipfKeys keys = new ZipfKeys(population);
             try (StoreClient client = client(bench, datasource)) {
