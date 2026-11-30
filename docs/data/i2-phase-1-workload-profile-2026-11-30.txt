@@ -1,0 +1,95 @@
+# Initiative 2, Phase 1: workload profile of the SYNTHETIC entitlement data
+# Date: 2026-11-30 14:20:05 IST. Code: 8d093b0 + migration-toolkit/sql/workload-profile.sql (section 8 fixed, committed with this file).
+# Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop (8 GB VM); postgres:16-alpine (16.16), collation en_US.utf8.
+# Data: migration-toolkit seed --spring.profiles.active=local --seed.as-of=2026-11-30T00:00:00Z (defaults: 5,000,000 users, s=1.0,
+#   4 orders per user, 10% cancelled, 730 days, seed 20261130), then the same with --seed.replace=true (identical fingerprint),
+#   then VACUUM (FULL, ANALYZE) entitlements, known_users (the replace had doubled both tables: 1021 MB -> 532 MB, 799 MB -> 399 MB).
+# The 599,962 lt- rows are the Phase 8 load-test seed (infra/load/seed.sql, n=1,000,000), left in place.
+# Command: docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -v n=5000000 -f - < migration-toolkit/sql/workload-profile.sql
+
+Timing is off.
+== 1. Rows by key prefix (usr- = Initiative 2 seed, lt- = Phase 8 load-test seed)
+ prefix | entitlements 
+--------+--------------
+ usr    |      5000000
+ lt     |       599962
+
+ prefix | known_users 
+--------+-------------
+ usr    |     5000000
+
+== 2. Storage: heap, indexes, total (whole tables, all prefixes)
+   relname    |  heap  | indexes | total  | total_bytes_per_row 
+--------------+--------+---------+--------+---------------------
+ entitlements | 364 MB | 168 MB  | 532 MB |                99.6
+ known_users  | 249 MB | 150 MB  | 399 MB |                83.7
+
+== 3. Value size of one entitlement (usr- rows): the whole row as stored, and per column
+ avg_row_bytes | user_id | eligible | tier | version | updated_at 
+---------------+---------+----------+------+---------+------------
+          64.0 |    12.0 |      1.0 |  6.9 |     8.0 |        8.0
+
+== 4. Entitlement state (usr- rows): tier and first-order eligibility
+ repeat_tier | first_order_eligible |  users  | pct_users 
+-------------+----------------------+---------+-----------
+ BRONZE      | f                    | 4181705 |     83.63
+ GOLD        | f                    |   97811 |      1.96
+ NONE        | t                    |  248988 |      4.98
+ SILVER      | f                    |  471496 |      9.43
+
+== 5. Write skew: version = order state changes so far = writes this row has received
+ p50 | p90 | p99 | p999 |   max   | total_writes 
+-----+-----+-----+------+---------+--------------
+   2 |   3 |  22 |  207 | 1031112 |     21999515
+
+ top_pct_of_users | pct_of_all_writes 
+------------------+-------------------
+              0.1 |             42.65
+                1 |             53.67
+               10 |             66.92
+               20 |             73.74
+               50 |             87.47
+
+== 6. Read skew of the MODEL (Zipf s = 1.0 over :n users; the share of reads the top users get). Computed, not measured traffic
+ top_pct_of_users | pct_of_all_reads 
+------------------+------------------
+              0.1 |            56.83
+                1 |            71.22
+               10 |            85.61
+               20 |            89.94
+               50 |            95.67
+
+== 7. Recency: share of usr- rows last written within each window before as-of (max updated_at)
+ window_days | pct_rows 
+-------------+----------
+           1 |     0.38
+           7 |     2.28
+          30 |     8.61
+         365 |    75.07
+         730 |   100.00
+
+== 8. Hot rows are scattered: the heap pages holding the 1% most-written usr- rows, against the pages holding any usr- row
+ pages_with_hot_rows | pages_with_usr_rows | max_hot_rows_on_one_page | hot_rows 
+---------------------+---------------------+--------------------------+----------
+               28707 |               41668 |                        3 |    50000
+
+== 9. The hottest five users (most writes)
+   user_id   | version | repeat_tier |         updated_at         
+-------------+---------+-------------+----------------------------
+ usr-0000001 | 1031112 | GOLD        | 2026-11-29 23:59:43.014+00
+ usr-3090172 |  515556 | GOLD        | 2026-11-29 23:59:59.218+00
+ usr-1180343 |  343704 | GOLD        | 2026-11-29 23:59:37.278+00
+ usr-4270514 |  257778 | GOLD        | 2026-11-29 23:59:04.445+00
+ usr-2360685 |  206223 | GOLD        | 2026-11-29 23:57:17.419+00
+
+
+== 10. Every SQL statement that touches entitlements (command: grep -rnE '(FROM|INTO|UPDATE|JOIN|TABLE) entitlements' discount-service/src/main/java discount-service/src/main/resources/db/migration)
+discount-service/src/main/java/com/platform1/discount/entitlement/EntitlementRepository.java:19:            INSERT INTO entitlements (user_id, first_order_eligible, repeat_tier, version, updated_at)
+discount-service/src/main/java/com/platform1/discount/entitlement/EntitlementRepository.java:38:                        + "FROM entitlements WHERE user_id = :userId")
+discount-service/src/main/resources/db/migration/V1__initial_schema.sql:4:CREATE TABLE entitlements (
+-> two query shapes, both by primary key: a point read (SELECT ... WHERE user_id = ?) and a conditional upsert
+   (INSERT ... ON CONFLICT (user_id) DO UPDATE ... WHERE entitlements.version < EXCLUDED.version). No joins, no range scans,
+   no secondary indexes; each transaction touches ONE entitlement row. But the upsert is not alone in its transaction:
+   EntitlementEventProcessor.process (@Transactional, discount-service/.../consumer/EntitlementEventProcessor.java:48) also
+   reads known_users and inserts the processed_events dedupe row, and both commit together. A store without multi-table
+   transactions (ScyllaDB) cannot keep that atomicity; the dual-write phase (Initiative 2, Phase 4) has to replace it.
