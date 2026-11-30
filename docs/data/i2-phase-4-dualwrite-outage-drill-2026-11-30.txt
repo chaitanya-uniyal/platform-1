@@ -1,0 +1,39 @@
+# Initiative 2, Phase 4: dual-write outage drill on the local stack (SYNTHETIC data)
+# 2026-11-30 18:32-18:39 IST, code 2577dc2 built in a separate git worktree (VS Code's compiler kept writing broken
+# classes into the main checkout's target/; HANDBOOK, I2 Phase 4, Errors). Apple M4, 16 GB, Docker Desktop (8 GB VM).
+# discount-service on the host (profile local), strategy DUAL_OLD_PRIMARY; PostgreSQL 16 (cores 1-2), ScyllaDB 2026.3.6
+# single node RF=1 (cores 5-6, commitlog_sync periodic 10000 ms), Kafka 3.8.1. Events: 2 batches x 5,000, one per user
+# (usr-0000001..0005000, usr-0100001..0105000), versions 50,000,000+ (newer than anything stored).
+# Command: infra/dualwrite/outage_drill.sh drill-1 5000. The final reconcile in the script was cut off by an editor
+# reload; it was run afterwards by hand (same jar), then the repair and a verification run.
+# The "applied=0" in the metrics line is a broken metric lookup in the script (processed_events proves 5,000/batch);
+# the strategy gauge read 0 because the switch loads on the first event, not at start.
+
+== drill.txt
+DRILL 18:32:26 code 2577dc2 harness_dirty=0 events/batch=5000
+DRILL 18:32:35 discount-service ready (pid 63335), strategy DUAL_OLD_PRIMARY, gauge=0
+DRILL 18:32:43 batch A (5000 events) processed in 5 s with ScyllaDB up; outbox pending=0
+DRILL 18:32:46 ScyllaDB STOPPED
+DRILL 18:32:52 batch B (5000 events) processed in 4 s with ScyllaDB down; outbox pending=5000
+DRILL 18:32:52 metrics: outbox_pending=4516 oldest_age_s=3.38215 applied=0 store_connected=1
+DRILL 18:32:52 dead-lettered drill events: 0 log lines mention drill events (expect 0)
+DRILL 18:32:58 ScyllaDB STARTED (healthy)
+DRILL 18:33:03 outbox drained in 5 s after ScyllaDB was healthy; pending=0
+c.p.discount.dualwrite.OutboxRelay       : outbox relay delivered 117 ScyllaDB writes; 25 still owed
+c.p.discount.dualwrite.OutboxRelay       : outbox relay delivered 5000 ScyllaDB writes; 0 still owed
+DRILL 18:33:06 strategy back to OLD_ONLY, app stopped
+
+== reconcile after the drill (dry run), 18:35:03-18:36:11 IST
+RESULT reconcile scanned=5599962 equal=5599737 missingInNew=0 staleInNew=225 newerInNew=0 sameVersionDifferent=0 repairedNew=0 repairedOld=0 dryRun=true
+   The 225 stale rows: all batch A, the last events before the stop (PostgreSQL versions 50,004,717..50,004,999,
+   written 13:02:42.70 UTC); ScyllaDB still held their old versions (1, 2, ...). Their outbox rows had been deleted,
+   i.e. ScyllaDB had ACKNOWLEDGED them. ScyllaDB's log: SIGTERM 13:02:43.597, last shutdown line 13:02:44.618
+   "Shutting down local storage" (no completion, no memtable flush), restart 13:02:54.714, commit log replay:
+   "Corrupted file: .../SchemaLog-4-79355298.log. 4096 bytes skipped". Config: commitlog_sync periodic,
+   commitlog_sync_period_in_ms 10000. Reading: acknowledged writes still in the unsynced commit-log tail were lost by the
+   unclean stop of a single replica. [UNVERIFIED in detail: which buffer held them was not inspected.]
+   Found by: cqlsh COPY of (user_id, version) from both stores, compared in Python.
+
+== repair, then verification
+reconcile-repair.log:RESULT reconcile scanned=5599962 equal=5599737 missingInNew=0 staleInNew=225 newerInNew=0 sameVersionDifferent=0 repairedNew=225 repairedOld=0 dryRun=false
+reconcile-after.log:RESULT reconcile scanned=5599962 equal=5599962 missingInNew=0 staleInNew=0 newerInNew=0 sameVersionDifferent=0 repairedNew=0 repairedOld=0 dryRun=true

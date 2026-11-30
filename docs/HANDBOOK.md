@@ -2503,6 +2503,15 @@ library module, `migration-core`, and the dual-write repository lives in discoun
   cannot load the Spring context at all. Fixes: drills and the final verification build in a separate git worktree
   outside the VS Code workspace (the editor does not compile there), the guard uses `grep -a`, and the user is told
   how to refresh the editor's Java project (it lacks the new `migration-core` dependency on its classpath).
+- 2026-11-30, step 5, drill-1 (worktree build of 2577dc2): an editor reload ended my session during the script's last
+  step (the full reconcile); everything before it had finished. Run by hand afterwards:
+  `RESULT reconcile scanned=5599962 equal=5599737 missingInNew=0 staleInNew=225 ...` (exit 1). Wrong assumption: an
+  acknowledged ScyllaDB write is durable. The 225 rows were the tail of batch A, written about 1 s before ScyllaDB got
+  SIGTERM; their outbox rows were deleted, so ScyllaDB had acknowledged them. Its shutdown never completed (last line
+  "Shutting down local storage", no flush), the commit log is `periodic` (10 s), and the replay skipped a corrupted
+  4 KB block. On one replica (RF 1) an acknowledged write in the unsynced tail is lost. The outbox's guarantee ends at
+  the acknowledgement; the reconciliation sweep caught it. `reconcile --reconcile.repair=true` repaired 225, the
+  verification run found all 5,599,962 equal (exit 0).
 
 ---
 
