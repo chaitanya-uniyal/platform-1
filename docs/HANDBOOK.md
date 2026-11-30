@@ -1841,6 +1841,14 @@ local stack and characterise the workload; (5) finish this section.
   Expecting code to raise a throwable.` The input was `usr-+001`: `rankOf` parsed the digits with `Long.parseLong`,
   which accepts a leading `+`, so a second spelling of `usr-0001` was taken as the same user. Fix: accept ASCII digits
   only, then parse.
+- 2026-11-30, step 3: every seeder test passed on the first run, so the atomicity test was checked by breaking the
+  code on purpose. First attempt (wrong, too crude): `setAutoCommit(true)`. Five tests errored with
+  `IllegalState seed failed and was rolled back: Cannot commit when autoCommit is enabled.` That only shows that pgjdbc
+  refuses `commit()` in autocommit mode, not that the test detects a non-atomic seed. Second attempt (the realistic
+  bug): a `c.commit()` right after the delete. Exactly one test failed, as it should:
+  `EntitlementSeederIT.aFailurePartWayRollsBackEverythingIncludingTheDelete:113->assertMatches:180 Expected size: 20000
+  but was: 0` (the old population was lost). Command: `mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false
+  -Dit.test=EntitlementSeederIT -Djacoco.skip=true` (from migration-toolkit/). The code was restored afterwards.
 
 ---
 

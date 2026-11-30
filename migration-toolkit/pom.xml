@@ -17,8 +17,8 @@
 
   <properties>
     <!-- Coverage floor, set just below the value measured at the end of each phase (HANDBOOK, Initiative 2). -->
-    <coverage.line.minimum>0.90</coverage.line.minimum>
-    <coverage.branch.minimum>0.80</coverage.branch.minimum>
+    <coverage.line.minimum>0.94</coverage.line.minimum>
+    <coverage.branch.minimum>0.95</coverage.branch.minimum>
   </properties>
 
   <dependencies>
@@ -30,11 +30,6 @@
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-jdbc</artifactId>
-    </dependency>
-    <!-- Bean Validation of the command parameters: a bad parameter fails at start, before any data is touched. -->
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-validation</artifactId>
     </dependency>
     <!-- Compile scope (discount-service has it at runtime only): the seeder uses pgjdbc's CopyManager, the client
          side of PostgreSQL's COPY protocol. -->
