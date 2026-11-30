@@ -1,0 +1,92 @@
+# Initiative 2, Phase 2: proof-of-concept benchmark, PostgreSQL vs Cassandra vs ScyllaDB (SYNTHETIC data and workload)
+# 2026-11-30, 15:45-16:40 IST. Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB VM, 10 vCPUs), Low Power Mode off.
+# Stores (one at a time, infra/bench/bench.override.yml): cores 1-2, 2 GB limit each.
+#   postgres:16-alpine 16.16 (shared_buffers 128MB, max_connections 100; 5,599,962 rows incl. 599,962 lt-*, table + index 532 MB)
+#   cassandra:5.0.9 (1 GB heap, G1), scylladb/scylla:2026.3.6 (--smp 2 --memory 1536M, developer mode); V1 table, RF 1.
+# Client: migration-toolkit `bench` in eclipse-temurin:21.0.8_9-jre-noble on the Compose network, cores 5-9, 1 GB heap;
+#   open model, Zipf s=1.0 over 5,000,000 users, 95% point reads / 5% "upsert if newer" (read share is an ASSUMPTION),
+#   64 workers (= PostgreSQL pool), CQL at LOCAL_QUORUM; 20 s warm-up, 40 s measured; latency from the SCHEDULED start.
+# Commands: infra/bench/poc.sh <run> <store> 2000 5000 10000 20000 40000  (scylla-lwt: up to 20000)
+# poc-1: code 589e2fb (harness_dirty=0). Its "saturated" flags and maxBacklog are INVALID (pool opened lazily, warm-up
+#   backlog counted; fixed in a766b71); its latencies are valid (recorded after the warm-up only).
+# poc-2: code a766b71 (harness_dirty=0), all valid.
+# Each configuration ran twice (poc-1, poc-2): read the two numbers as the noise. Single runs, one laptop: a difference
+# smaller than the gap between a store's own two runs is not a finding.
+
+== Load (bench-load, 256 writes in flight, USING TIMESTAMP = version) and size on disk after flush + major compaction
+scylla     5,000,000 rows in 29,508 ms (169,445 rows/s); nodetool tablestats: Space used (live) 159,997,553 bytes (32.0 B/row), 32 SSTables
+cassandra  5,000,000 rows in 47,730 ms (104,755 rows/s; 67,591/s in the first million while the JIT warmed); Space used (live)
+           197,266,699 bytes (39.5 B/row), compression ratio 0.355, 1 SSTable; healthy 59 s after start (scylla: 7 s)
+postgres   (Phase 1 seed, COPY) 18.9 s for 5,000,000 rows + 5,000,000 known_users; entitlements heap + index 532 MB for 5,599,962
+           rows = 99.6 B/row (no compression; the index alone is 168 MB)
+
+== Two-run summary (us = microseconds)
+store       rate   | read p50      | read p99          | read p99.9        | write p50       | write p99         | store CPU (of 200%) | saturated (poc-2)
+                   | poc-1 / poc-2 | poc-1 / poc-2     | poc-1 / poc-2     | poc-1 / poc-2   | poc-1 / poc-2     | poc-1 / poc-2       |
+postgres      2000 | 345us / 385us | 605us / 748us     | 1.5ms / 5.4ms     | 879us / 990us   | 3.6ms / 2.7ms     | 28% / 35%           | false
+postgres      5000 | 143us / 144us | 190us / 195us     | 406us / 411us     | 254us / 237us   | 1.4ms / 548us     | 17% / 17%           | false
+postgres     10000 | 118us / 120us | 151us / 154us     | 453us / 472us     | 212us / 206us   | 1.3ms / 514us     | 30% / 28%           | false
+postgres     20000 | 108us / 121us | 191us / 313.6ms   | 880us / 386.0ms   | 209us / 232us   | 1.5ms / 321.3ms   | 68% / 84%           | true
+postgres     40000 | 114us / 120us | 17.9ms / 58.6ms   | 119.6ms / 106.8ms | 259us / 287us   | 34.5ms / 65.4ms   | 126% / 138%         | true
+cassandra     2000 | 302us / 286us | 1.3ms / 780us     | 24.2ms / 41.5ms   | 315us / 317us   | 1.8ms / 2.3ms     | 27% / 27%           | false
+cassandra     5000 | 235us / 239us | 369us / 465us     | 2.6ms / 8.9ms     | 233us / 235us   | 381us / 520us     | 37% / 41%           | false
+cassandra    10000 | 229us / 227us | 537us / 419us     | 4.6ms / 6.3ms     | 236us / 232us   | 593us / 443us     | 63% / 64%           | false
+cassandra    20000 | 209us / 209us | 3.9ms / 1.3ms     | 24.3ms / 8.7ms    | 218us / 213us   | 4.2ms / 1.4ms     | 86% / 90%           | false
+cassandra    40000 | 232us / 234us | 12.0ms / 6.0ms    | 26.8ms / 12.8ms   | 260us / 253us   | 12.4ms / 6.3ms    | 118% / 116%         | false
+scylla        2000 | 308us / 308us | 986us / 1.3ms     | 3.8ms / 7.6ms     | 298us / 312us   | 722us / 938us     | 27% / 23%           | false
+scylla        5000 | 171us / 172us | 460us / 419us     | 7.4ms / 4.2ms     | 167us / 166us   | 470us / 369us     | 24% / 20%           | false
+scylla       10000 | 151us / 157us | 568us / 568us     | 7.7ms / 8.8ms     | 148us / 154us   | 424us / 488us     | 40% / 41%           | false
+scylla       20000 | 148us / 147us | 1.4ms / 1.5ms     | 14.8ms / 25.5ms   | 143us / 140us   | 1.4ms / 1.6ms     | 67% / 65%           | false
+scylla       40000 | 156us / 164us | 2.7ms / 6.6ms     | 23.5ms / 32.0ms   | 153us / 159us   | 2.8ms / 6.4ms     | 102% / 107%         | false
+scylla-lwt    2000 | 304us / 293us | 686us / 522us     | 3.9ms / 2.2ms     | 1.3ms / 1.4ms   | 4.9ms / 3.7ms     | 22% / 23%           | false
+scylla-lwt    5000 | 145us / 148us | 199us / 235us     | 793us / 4.1ms     | 585us / 643us   | 1.3ms / 1.8ms     | 22% / 24%           | false
+scylla-lwt   10000 | 125us / 128us | 261us / 956us     | 2.7ms / 18.9ms    | 482us / 655us   | 2.1ms / 8.3ms     | 34% / 37%           | false
+scylla-lwt   20000 | 123us / 122us | 1.1ms / 1.0ms     | 34.3ms / 4.7ms    | 678us / 753us   | 9.1ms / 7.4ms     | 72% / 63%           | false
+
+== PostgreSQL at 20,000/s in poc-2: read p99 313.6 ms, saturated (poc-1: 191 us). The PostgreSQL log shows a timed
+   checkpoint from 10:45:08 to 10:46:21 UTC; the measured window was 10:45:22-10:46:02 UTC:
+   "checkpoint complete: wrote 694 buffers (4.2%); ... write=73.409 s ... distance=428691 kB"
+   No autovacuum ran on entitlements (last_autovacuum 2026-11-25). Cause of the stall [UNVERIFIED]: the checkpoint and the
+   full-page writes after it (5% random updates over 5,000,000 rows) are the likely one; the overlap is a correlation.
+
+== Afterwards: PostgreSQL restored with `seed --seed.replace=true` + VACUUM FULL: fingerprint -14276566443153659505031 (= Phase 1).
+
+== Raw lines
+RESULT store=scylla target=2000/s achieved=2000/s saturated=false errors=0 maxBacklog=27 clientCpu=4% read[n=76013 p50=308us p99=986us p99.9=3807us max=9855us] write[n=3987 p50=298us p99=722us p99.9=3413us max=10519us] storeCpu=27% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T15:47:16+0530
+RESULT store=scylla target=5000/s achieved=5000/s saturated=false errors=0 maxBacklog=86 clientCpu=5% read[n=189953 p50=171us p99=460us p99.9=7411us max=23535us] write[n=10047 p50=167us p99=470us p99.9=11999us max=23455us] storeCpu=24% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T15:48:19+0530
+RESULT store=scylla target=10000/s achieved=10000/s saturated=false errors=0 maxBacklog=133 clientCpu=9% read[n=379784 p50=151us p99=568us p99.9=7711us max=18383us] write[n=20216 p50=148us p99=424us p99.9=5675us max=13135us] storeCpu=40% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T15:49:23+0530
+RESULT store=scylla target=20000/s achieved=20000/s saturated=false errors=0 maxBacklog=903 clientCpu=17% read[n=759798 p50=148us p99=1435us p99.9=14759us max=28815us] write[n=40202 p50=143us p99=1431us p99.9=13455us max=27759us] storeCpu=67% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T15:50:27+0530
+RESULT store=scylla target=40000/s achieved=40000/s saturated=false errors=0 maxBacklog=3273 clientCpu=28% read[n=1519864 p50=156us p99=2733us p99.9=23487us max=30591us] write[n=80136 p50=153us p99=2791us p99.9=23791us max=29167us] storeCpu=102% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T15:51:31+0530
+RESULT store=scylla-lwt target=2000/s achieved=2000/s saturated=false errors=0 maxBacklog=26 clientCpu=4% read[n=76013 p50=304us p99=686us p99.9=3893us max=12543us] write[n=3987 p50=1302us p99=4867us p99.9=12255us max=14159us] storeCpu=22% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T15:52:50+0530
+RESULT store=scylla-lwt target=5000/s achieved=5000/s saturated=false errors=0 maxBacklog=51 clientCpu=4% read[n=189953 p50=145us p99=199us p99.9=793us max=10631us] write[n=10047 p50=585us p99=1276us p99.9=4575us max=8839us] storeCpu=22% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T15:53:53+0530
+RESULT store=scylla-lwt target=10000/s achieved=10000/s saturated=false errors=0 maxBacklog=133 clientCpu=7% read[n=379784 p50=125us p99=261us p99.9=2727us max=12151us] write[n=20216 p50=482us p99=2137us p99.9=10135us max=14663us] storeCpu=34% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T15:54:57+0530
+RESULT store=scylla-lwt target=20000/s achieved=20000/s saturated=false errors=0 maxBacklog=1163 clientCpu=14% read[n=759798 p50=123us p99=1150us p99.9=34335us max=52799us] write[n=40202 p50=678us p99=9063us p99.9=37727us max=66495us] storeCpu=72% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T15:56:01+0530
+RESULT store=cassandra target=2000/s achieved=2000/s saturated=false errors=0 maxBacklog=47 clientCpu=3% read[n=76013 p50=302us p99=1257us p99.9=24223us max=45407us] write[n=3987 p50=315us p99=1754us p99.9=28607us max=35775us] storeCpu=27% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T15:59:35+0530
+RESULT store=cassandra target=5000/s achieved=5000/s saturated=false errors=0 maxBacklog=29 clientCpu=5% read[n=189953 p50=235us p99=369us p99.9=2553us max=14519us] write[n=10047 p50=233us p99=381us p99.9=2211us max=6551us] storeCpu=37% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T16:00:39+0530
+RESULT store=cassandra target=10000/s achieved=10000/s saturated=false errors=0 maxBacklog=165 clientCpu=9% read[n=379784 p50=229us p99=537us p99.9=4559us max=9159us] write[n=20216 p50=236us p99=593us p99.9=5003us max=8487us] storeCpu=63% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T16:01:43+0530
+RESULT store=cassandra target=20000/s achieved=20000/s saturated=false errors=0 maxBacklog=819 clientCpu=14% read[n=759798 p50=209us p99=3923us p99.9=24271us max=37311us] write[n=40202 p50=218us p99=4235us p99.9=23439us max=34495us] storeCpu=86% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T16:02:47+0530
+RESULT store=cassandra target=40000/s achieved=40000/s saturated=true errors=0 maxBacklog=5875 clientCpu=22% read[n=1519864 p50=232us p99=12023us p99.9=26783us max=42431us] write[n=80136 p50=260us p99=12359us p99.9=26863us max=35327us] storeCpu=118% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T16:03:51+0530
+RESULT store=postgres target=2000/s achieved=2000/s saturated=true errors=0 maxBacklog=228 clientCpu=4% read[n=76013 p50=345us p99=605us p99.9=1530us max=5979us] write[n=3987 p50=879us p99=3607us p99.9=6307us max=9695us] storeCpu=28% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T16:05:08+0530
+RESULT store=postgres target=5000/s achieved=5000/s saturated=true errors=0 maxBacklog=610 clientCpu=2% read[n=189953 p50=143us p99=190us p99.9=406us max=5179us] write[n=10047 p50=254us p99=1427us p99.9=2947us max=5799us] storeCpu=17% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T16:06:10+0530
+RESULT store=postgres target=10000/s achieved=10000/s saturated=true errors=0 maxBacklog=1291 clientCpu=4% read[n=379784 p50=118us p99=151us p99.9=453us max=4375us] write[n=20216 p50=212us p99=1316us p99.9=2903us max=7567us] storeCpu=30% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T16:07:11+0530
+RESULT store=postgres target=20000/s achieved=20000/s saturated=true errors=0 maxBacklog=2646 clientCpu=9% read[n=759798 p50=108us p99=191us p99.9=880us max=8991us] write[n=40202 p50=209us p99=1456us p99.9=4531us max=16895us] storeCpu=68% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T16:08:12+0530
+RESULT store=postgres target=40000/s achieved=40000/s saturated=true errors=0 maxBacklog=9265 clientCpu=19% read[n=1519864 p50=114us p99=17919us p99.9=119551us max=135679us] write[n=80136 p50=259us p99=34495us p99.9=137215us max=277759us] storeCpu=126% (200% = both cores) code=589e2fb harness_dirty=0 at=2026-11-30T16:09:14+0530
+RESULT store=postgres target=2000/s achieved=2000/s saturated=false errors=0 maxBacklog=26 clientCpu=5% read[n=76013 p50=385us p99=748us p99.9=5399us max=14559us] write[n=3987 p50=990us p99=2747us p99.9=12079us max=15047us] storeCpu=35% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:12:59+0530
+RESULT store=postgres target=5000/s achieved=5000/s saturated=false errors=0 maxBacklog=27 clientCpu=2% read[n=189953 p50=144us p99=195us p99.9=411us max=6491us] write[n=10047 p50=237us p99=548us p99.9=2647us max=5751us] storeCpu=17% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:14:00+0530
+RESULT store=postgres target=10000/s achieved=10000/s saturated=false errors=0 maxBacklog=54 clientCpu=4% read[n=379784 p50=120us p99=154us p99.9=472us max=8399us] write[n=20216 p50=206us p99=514us p99.9=3481us max=6019us] storeCpu=28% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:15:01+0530
+RESULT store=postgres target=20000/s achieved=20000/s saturated=true errors=0 maxBacklog=7717 clientCpu=11% read[n=759798 p50=121us p99=313599us p99.9=386047us max=770559us] write[n=40202 p50=232us p99=321279us p99.9=398335us max=466687us] storeCpu=84% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:16:02+0530
+RESULT store=postgres target=40000/s achieved=40000/s saturated=true errors=0 maxBacklog=4267 clientCpu=20% read[n=1519864 p50=120us p99=58591us p99.9=106751us max=229631us] write[n=80136 p50=287us p99=65439us p99.9=112447us max=131583us] storeCpu=138% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:17:04+0530
+RESULT store=scylla target=2000/s achieved=2000/s saturated=false errors=0 maxBacklog=34 clientCpu=4% read[n=76013 p50=308us p99=1262us p99.9=7607us max=19519us] write[n=3987 p50=312us p99=938us p99.9=7775us max=13559us] storeCpu=23% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:18:14+0530
+RESULT store=scylla target=5000/s achieved=5000/s saturated=false errors=0 maxBacklog=52 clientCpu=5% read[n=189953 p50=172us p99=419us p99.9=4223us max=12167us] write[n=10047 p50=166us p99=369us p99.9=3183us max=6195us] storeCpu=20% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:19:18+0530
+RESULT store=scylla target=10000/s achieved=10000/s saturated=false errors=0 maxBacklog=131 clientCpu=10% read[n=379784 p50=157us p99=568us p99.9=8759us max=17727us] write[n=20216 p50=154us p99=488us p99.9=8775us max=14479us] storeCpu=41% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:20:22+0530
+RESULT store=scylla target=20000/s achieved=20000/s saturated=false errors=0 maxBacklog=855 clientCpu=16% read[n=759798 p50=147us p99=1533us p99.9=25471us max=46207us] write[n=40202 p50=140us p99=1634us p99.9=25295us max=45215us] storeCpu=65% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:21:26+0530
+RESULT store=scylla target=40000/s achieved=40000/s saturated=false errors=0 maxBacklog=1775 clientCpu=30% read[n=1519864 p50=164us p99=6571us p99.9=31999us max=47615us] write[n=80136 p50=159us p99=6351us p99.9=31519us max=45951us] storeCpu=107% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:22:29+0530
+RESULT store=scylla-lwt target=2000/s achieved=2000/s saturated=false errors=0 maxBacklog=20 clientCpu=4% read[n=76013 p50=293us p99=522us p99.9=2237us max=12119us] write[n=3987 p50=1443us p99=3719us p99.9=8687us max=10303us] storeCpu=23% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:23:33+0530
+RESULT store=scylla-lwt target=5000/s achieved=5000/s saturated=false errors=0 maxBacklog=88 clientCpu=4% read[n=189953 p50=148us p99=235us p99.9=4139us max=17967us] write[n=10047 p50=643us p99=1840us p99.9=8879us max=16063us] storeCpu=24% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:24:37+0530
+RESULT store=scylla-lwt target=10000/s achieved=10000/s saturated=false errors=0 maxBacklog=291 clientCpu=8% read[n=379784 p50=128us p99=956us p99.9=18943us max=32575us] write[n=20216 p50=655us p99=8255us p99.9=25679us max=56927us] storeCpu=37% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:25:41+0530
+RESULT store=scylla-lwt target=20000/s achieved=20000/s saturated=false errors=0 maxBacklog=260 clientCpu=14% read[n=759798 p50=122us p99=1047us p99.9=4715us max=17167us] write[n=40202 p50=753us p99=7423us p99.9=12887us max=23087us] storeCpu=63% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:26:44+0530
+RESULT store=cassandra target=2000/s achieved=2000/s saturated=false errors=0 maxBacklog=59 clientCpu=3% read[n=76013 p50=286us p99=780us p99.9=41535us max=67391us] write[n=3987 p50=317us p99=2267us p99.9=53823us max=62623us] storeCpu=27% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:28:09+0530
+RESULT store=cassandra target=5000/s achieved=5000/s saturated=false errors=0 maxBacklog=71 clientCpu=5% read[n=189953 p50=239us p99=465us p99.9=8863us max=27519us] write[n=10047 p50=235us p99=520us p99.9=9423us max=24879us] storeCpu=41% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:29:13+0530
+RESULT store=cassandra target=10000/s achieved=10000/s saturated=false errors=0 maxBacklog=88 clientCpu=9% read[n=379784 p50=227us p99=419us p99.9=6263us max=16119us] write[n=20216 p50=232us p99=443us p99.9=6255us max=14607us] storeCpu=64% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:30:17+0530
+RESULT store=cassandra target=20000/s achieved=20000/s saturated=false errors=0 maxBacklog=232 clientCpu=14% read[n=759798 p50=209us p99=1275us p99.9=8711us max=24223us] write[n=40202 p50=213us p99=1375us p99.9=8319us max=14399us] storeCpu=90% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:31:21+0530
+RESULT store=cassandra target=40000/s achieved=40000/s saturated=false errors=0 maxBacklog=694 clientCpu=23% read[n=1519864 p50=234us p99=6031us p99.9=12783us max=24175us] write[n=80136 p50=253us p99=6279us p99.9=13423us max=19455us] storeCpu=116% (200% = both cores) code=a766b71 harness_dirty=0 at=2026-11-30T16:32:25+0530
