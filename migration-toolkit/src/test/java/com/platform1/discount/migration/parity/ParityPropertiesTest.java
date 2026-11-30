@@ -43,10 +43,10 @@ class ParityPropertiesTest {
         AtomicLong now = new AtomicLong();
         RecheckQueue q = new RecheckQueue(2, Duration.ofNanos(100), now::get);
         assertThat(q.nanosUntilNextDue()).isEqualTo(-1);
-        assertThat(q.offer("a", Difference.MISSING_IN_NEW)).isTrue();
+        assertThat(q.offer("a", Difference.MISSING_IN_NEW, true)).isTrue();
         now.set(40);
-        assertThat(q.offer("b", Difference.STALE_IN_NEW)).isTrue();
-        assertThat(q.offer("c", Difference.STALE_IN_NEW)).isFalse();              // full
+        assertThat(q.offer("b", Difference.STALE_IN_NEW, false)).isTrue();
+        assertThat(q.offer("c", Difference.STALE_IN_NEW, true)).isFalse();              // full
         assertThat(q.nanosUntilNextDue()).isEqualTo(60);
         assertThat(q.takeDue(10)).isEmpty();
         now.set(100);

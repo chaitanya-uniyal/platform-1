@@ -18,22 +18,21 @@ import javax.sql.DataSource;
  * The parity checker's reads of PostgreSQL (the old store), each one short and bounded:
  * <ul>
  *   <li>{@link #find}: a batch of keys in one statement ({@code user_id = ANY(?)}, primary-key index lookups);</li>
- *   <li>{@link #sample}: a random sample with {@code TABLESAMPLE SYSTEM}, which picks whole 8 kB pages at random and
- *       reads only those, so the cost follows the sample size, not the table size. {@code BERNOULLI} (used once by
- *       {@code backfill-verify}) picks single rows but reads every page: a full table scan every round, which a
- *       checker running all day must not do to the live source;</li>
- *   <li>{@link #estimatedRows}: the planner's row estimate ({@code pg_class.reltuples}), to turn a wanted number of
- *       keys into a sampling percentage without counting the table.</li>
+ *   <li>{@link #sample}: the next n keys after a random point in HASH order ({@code hashtextextended(user_id, 0)},
+ *       index {@code entitlements_user_hash_idx}, Flyway V9): an index range scan of n entries. Hash order is
+ *       unrelated to when a row was written, so recently written rows (the likeliest to differ) are sampled like any
+ *       other: the same method as {@link NewStoreScanner#sample} on ScyllaDB's token ring. The first version used
+ *       {@code TABLESAMPLE SYSTEM}, which picks whole pages; updated rows cluster in a few pages, and it saw almost
+ *       none of them (HANDBOOK, I2 Phase 5, Wrong assumptions).</li>
  * </ul>
  */
 public final class OldStoreReader {
 
     static final String COLUMNS = "user_id, first_order_eligible, repeat_tier, version, updated_at";
+    static final String HASH = "hashtextextended(user_id, 0)";
     static final String FIND = "SELECT " + COLUMNS + " FROM entitlements WHERE user_id = ANY(?)";
-    static final String SAMPLE = "SELECT " + COLUMNS + " FROM entitlements TABLESAMPLE SYSTEM (?)";
-    /** -1 until the table was first analyzed (PostgreSQL 14+). */
-    static final String ESTIMATE = "SELECT reltuples::bigint FROM pg_class WHERE oid = 'entitlements'::regclass";
-    static final String COUNT = "SELECT count(*) FROM entitlements";
+    static final String FROM_POINT = "SELECT " + COLUMNS + " FROM entitlements WHERE " + HASH + " >= ? ORDER BY " + HASH + " LIMIT ?";
+    static final String BEFORE_POINT = "SELECT " + COLUMNS + " FROM entitlements WHERE " + HASH + " < ? ORDER BY " + HASH + " LIMIT ?";
 
     private final DataSource dataSource;
     private final int queryTimeoutSeconds;
@@ -65,19 +64,16 @@ public final class OldStoreReader {
         }
     }
 
-    /** About {@code percent}% of the rows, in whole pages chosen at random. */
-    public List<EntitlementRow> sample(double percent) {
-        if (!(percent > 0) || percent > 100) {
-            throw new IllegalArgumentException("percent must be in (0, 100], was " + percent);
-        }
-        try (Connection c = dataSource.getConnection(); PreparedStatement s = c.prepareStatement(SAMPLE)) {
-            s.setQueryTimeout(queryTimeoutSeconds);
-            s.setDouble(1, percent);
-            List<EntitlementRow> rows = new ArrayList<>();
-            try (ResultSet rs = s.executeQuery()) {
-                while (rs.next()) {
-                    rows.add(SourcePager.map(rs));
-                }
+    /**
+     * {@code n} rows in hash order from {@code point} on, continuing from the lowest hash when the end is reached, so a
+     * point near the end still gives {@code n} rows. Fewer only if the table has fewer.
+     */
+    public List<EntitlementRow> sample(long point, int n) {
+        try (Connection c = dataSource.getConnection()) {
+            List<EntitlementRow> rows = new ArrayList<>(n);
+            read(c, FROM_POINT, point, n, rows);
+            if (rows.size() < n) {
+                read(c, BEFORE_POINT, point, n - rows.size(), rows);
             }
             return rows;
         } catch (SQLException e) {
@@ -85,21 +81,16 @@ public final class OldStoreReader {
         }
     }
 
-    /** The planner's estimate; counts the table once if it was never analyzed. */
-    public long estimatedRows() {
-        long estimate = single(ESTIMATE);
-        return estimate >= 0 ? estimate : single(COUNT);
-    }
-
-    private long single(String sql) {
-        try (Connection c = dataSource.getConnection(); PreparedStatement s = c.prepareStatement(sql)) {
+    private void read(Connection c, String sql, long point, int n, List<EntitlementRow> into) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement(sql)) {
             s.setQueryTimeout(queryTimeoutSeconds);
+            s.setLong(1, point);
+            s.setInt(2, n);
             try (ResultSet rs = s.executeQuery()) {
-                rs.next();
-                return rs.getLong(1);
+                while (rs.next()) {
+                    into.add(SourcePager.map(rs));
+                }
             }
-        } catch (SQLException e) {
-            throw new IllegalStateException("estimating the PostgreSQL row count failed: " + e.getMessage(), e);
         }
     }
 }

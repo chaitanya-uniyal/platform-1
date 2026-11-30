@@ -134,8 +134,8 @@ class ParityScanIT {
         assertThat(r.transients()).isEqualTo(1);
         assertThat(r.unchecked()).isZero();
         assertThat(sleeps).isEqualTo(1);                                          // one wait: every suspect due together
-        assertThat(meters.get("parity.scan.mismatches").tag("class", "missing_in_old").counter().count()).isEqualTo(2);
-        assertThat(meters.get("parity.scan.transient").tag("class", "stale_in_new").counter().count()).isEqualTo(1);
+        assertThat(meters.get("parity.scan.mismatches").tag("class", "missing_in_old").tag("side", "new").counter().count()).isEqualTo(2);
+        assertThat(meters.get("parity.scan.transient").tag("class", "stale_in_new").tag("side", "old").counter().count()).isEqualTo(1);
         assertThat(meters.get("parity.scan.keys").tag("side", "new").counter().count()).isEqualTo(USERS - 1);
         assertThat(meters.find("parity.scan.mismatches").tag("class", "equal").meters()).isEmpty();   // EQUAL is no class
     }

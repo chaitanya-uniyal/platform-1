@@ -15,7 +15,8 @@ import java.util.function.LongSupplier;
  */
 final class RecheckQueue {
 
-    record Suspect(String userId, Difference first, long dueNanos) {
+    /** @param fromOld the key was drawn from PostgreSQL (false: from ScyllaDB) */
+    record Suspect(String userId, Difference first, boolean fromOld, long dueNanos) {
     }
 
     private final ArrayDeque<Suspect> queue = new ArrayDeque<>();
@@ -30,11 +31,11 @@ final class RecheckQueue {
     }
 
     /** @return false if the queue is full (the suspect is not kept) */
-    boolean offer(String userId, Difference first) {
+    boolean offer(String userId, Difference first, boolean fromOld) {
         if (queue.size() >= limit) {
             return false;
         }
-        queue.addLast(new Suspect(userId, first, nanoClock.getAsLong() + delayNanos));
+        queue.addLast(new Suspect(userId, first, fromOld, nanoClock.getAsLong() + delayNanos));
         return true;
     }
 

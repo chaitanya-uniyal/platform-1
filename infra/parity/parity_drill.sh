@@ -9,7 +9,8 @@
 #                parity-scan must find exactly those 12
 #   5. cleanup:  repair, delete the strays, parity-scan PASS
 # usage: JAR=<migration-toolkit jar> infra/parity/parity_drill.sh <run-name>
-# Needs: postgres, scylla, prometheus healthy; the stores equal (Phase 4 end state); nothing on 9464/9465.
+# Needs: postgres, scylla, prometheus healthy; the stores equal (Phase 4 end state); Flyway V9 applied (start
+# discount-service once); nothing on 9464/9465.
 # Phase lengths: BASE_S (180), FREQ_S (300), RARE_S (600). Output: infra/parity/results/<run-name>/ (git-ignored).
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -29,8 +30,11 @@ toolkit() { "$JAVA_HOME/bin/java" -jar "$JAR" "$@" --spring.profiles.active=loca
 snap() { curl -sf 127.0.0.1:9464/metrics | grep -E '^parity_sample_' > "$OUT/metrics-$1.txt"; }
 total() { awk -v m="$2" '$1 ~ "^"m"({|$)" {s+=$2} END {printf "%d", s}' "$OUT/metrics-$1.txt"; }
 delta() { echo $(( $(total "$2" "$3") - $(total "$1" "$3") )); }
-promq() { curl -s --data-urlencode "query=$1" 127.0.0.1:9090/api/v1/query \
-  | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(" ".join(f"{x[\"metric\"].get(\"class\",\"all\")}={float(x[\"value\"][1]):.6f}" for x in r) or "none")'; }
+promq() {   # python3 on macOS is 3.9: no backslashes inside f-string expressions
+  curl -s --data-urlencode "query=$1" 127.0.0.1:9090/api/v1/query | python3 -c '
+import json, sys
+r = json.load(sys.stdin)["data"]["result"]
+print(" ".join("%s=%.6f" % (x["metric"].get("class", "all"), float(x["value"][1])) for x in r) or "none")'; }
 scan() {   # scan <name>: full scan, no rate limit; prints the RESULT line, returns the exit code
   local rc=0; toolkit parity-scan --parity.rows-per-second=1000000 --toolkit.metrics.port=9465 > "$OUT/$1.log" 2>&1 || rc=$?
   grep -o 'RESULT parity-scan.*' "$OUT/$1.log" | tee -a "$OUT/drill.txt"; return $rc; }
@@ -42,6 +46,8 @@ repair() {
 say "code $(git -C "$REPO" rev-parse --short HEAD) harness_dirty=$(git -C "$REPO" status --porcelain -- migration-core migration-toolkit infra | wc -l | tr -d ' ') jar=$JAR"
 say "rows: postgres=$(psql 'SELECT count(*) FROM entitlements') frequent-set=$(psql "SELECT count(*) FROM entitlements WHERE $FREQUENT") rare-set=$(psql "SELECT count(*) FROM entitlements WHERE $RARE")"
 psql "SELECT user_id FROM entitlements WHERE $RARE ORDER BY user_id" > "$OUT/rare-users.txt"
+[ "$(psql "SELECT count(*) FROM pg_indexes WHERE indexname = 'entitlements_user_hash_idx'")" = 1 ] \
+  || { say "index entitlements_user_hash_idx missing: start discount-service once (Flyway V9)"; exit 1; }
 
 say "0. gate: full scan before anything is injected"
 T0=$(date +%s)
@@ -86,6 +92,7 @@ say "5. cleanup"; repair reconcile-2
 cql "DELETE FROM discount.entitlements WHERE user_id IN ($STRAYS)"
 T0=$(date +%s)
 if scan scan-2-final; then say "final PASS in $(( $(date +%s) - T0 )) s"; else say "final scan FAILED"; fi
-kill -TERM $SAMPLER; wait $SAMPLER 2>/dev/null || true; trap - EXIT
+kill -TERM "$SAMPLER" 2>/dev/null || true   # it may have reached --parity.sample.duration already
+wait "$SAMPLER" 2>/dev/null || true; trap - EXIT
 grep -o 'RESULT parity-sample.*' "$OUT/sample.log" | tee -a "$OUT/drill.txt"
 say "done"

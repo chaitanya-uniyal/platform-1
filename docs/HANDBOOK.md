@@ -2680,6 +2680,29 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
   outcome at all: neither mismatch nor transient. Fix: `ParityTally.recheck` reads each key once and gives every
   suspect an outcome (the keys counter also counts both draws, so the rate stays consistent). The scan uses the same
   method.
+- 2026-11-30, step 6, `JAR=... infra/parity/parity_drill.sh drill-1` (code 25ad919): the Prometheus query helper failed
+  with `SyntaxError: f-string expression part cannot include a backslash`: macOS's `python3` is 3.9.6, which does
+  not allow `\"` inside an f-string expression (3.12 does). The recording rule was read afterwards with the API's
+  `time=` parameter: 0.000357 at 19:34:00.
+- Same run, last line: `kill: (82212) - No such process` and exit 1: the sampler's `--parity.sample.duration`
+  (1,480 s) had ended before the final scan finished. The script now waits instead of killing a process that is gone.
+- Same run, WRONG ASSUMPTION: "`TABLESAMPLE SYSTEM` is unbiased, so the sampled mismatch ratio estimates the real
+  one". Injected 4,989 stale rows (0.0891%); the sampler measured 11 in 29,992 keys (0.0367%). `SELECT count(DISTINCT
+  (ctid::text::point)[0]) ...` showed why: the 4,989 updated rows sit in **52 of 46,599 pages**, mostly at the end of
+  the table, because an UPDATE writes the new row version to a page with free space, and the seeded pages were full.
+  SYSTEM picks whole pages, about 131 in that phase, so the chance of picking one of the 52 was about 0.15: the
+  PostgreSQL side almost surely saw none of them, and the ScyllaDB side (about 14,250 keys, expected 12.7) found the
+  11. Page sampling is unbiased on average, but its variance is enormous for exactly the divergence that matters:
+  recent writes are physically clustered. Fix: sample PostgreSQL like ScyllaDB, the next n keys after a random point
+  in HASH order (`hashtextextended(user_id, 0)`), through a new expression index (Flyway V9).
+- 2026-11-30, step 6, `mvn -B ... verify -Dit.test='ParitySamplerIT,ParityScanIT' ...` after adding V9 (`CREATE INDEX
+  CONCURRENTLY`): the build hung (moved to the background after 600 s). `pg_stat_activity` in the test container:
+  Flyway's connection `idle in transaction` for 13 min, the V9 statement `active`, waiting on `Lock / virtualxid`.
+  Flyway 11 on PostgreSQL takes a TRANSACTIONAL advisory lock in an open transaction for the whole migration run;
+  CREATE INDEX CONCURRENTLY waits until every transaction older than it has ended, including Flyway's own: a
+  deadlock nobody detects (one side waits on a client). Fix: `spring.flyway.postgresql.transactional-lock: false`
+  (and the same in the toolkit's test Flyway): Flyway then uses a session-level advisory lock, which still stops two
+  instances from migrating at once.
 
 ---
 

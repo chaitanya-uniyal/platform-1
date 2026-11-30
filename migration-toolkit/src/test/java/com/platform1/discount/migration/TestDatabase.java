@@ -24,6 +24,8 @@ public final class TestDatabase {
         Flyway.configure()
                 .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
                 .locations(MIGRATIONS)
+                // As discount-service's application.yml: a transactional lock deadlocks CREATE INDEX CONCURRENTLY (V9).
+                .configuration(java.util.Map.of("flyway.postgresql.transactional.lock", "false"))
                 .failOnMissingLocations(true)
                 .load()
                 .migrate();

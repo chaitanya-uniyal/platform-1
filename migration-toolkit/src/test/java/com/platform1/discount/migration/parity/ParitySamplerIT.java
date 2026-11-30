@@ -30,8 +30,8 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 /**
  * The sampling mode against real PostgreSQL and ScyllaDB (SYNTHETIC population), with simulated time: each "sleep"
- * advances the clock, so 60 rounds take a few seconds. PostgreSQL's TABLESAMPLE is random on the server, so the
- * assertions are about what must hold for ANY sample: no false positives on equal stores, every class found from the
+ * advances the clock, so 60 rounds take a few seconds. The random points are seeded, but the data's hash order and
+ * the order of the stores' answers are not part of the test, so the assertions are about what must hold for ANY sample: no false positives on equal stores, every class found from the
  * side that can see it, and nothing found that was not injected.
  */
 class ParitySamplerIT {
@@ -59,15 +59,18 @@ class ParitySamplerIT {
     void freshStores() throws Exception {
         execute("TRUNCATE entitlements, known_users");
         new EntitlementSeeder(source).seed(POP, false);
-        execute("ANALYZE entitlements");                                 // the sampler sizes its sample from reltuples
         new CqlMigrator(cql, KS, 1, TestScylla.DATACENTER).migrate(CqlMigrator.load(CqlMigrator.DEFAULT_LOCATION, KS));
         cql.execute("TRUNCATE " + KS + ".entitlements");
         target = new ScyllaEntitlementStore(cql, KS);
     }
 
     ParitySampler sampler(DataSource db, int keysPerRound, Duration duration) {
+        return sampler(db, keysPerRound, duration, 0.5);
+    }
+
+    ParitySampler sampler(DataSource db, int keysPerRound, Duration duration, double newShare) {
         ParityProperties p = new ParityProperties(500, 1_000_000, Duration.ofSeconds(10), 10_000, 30,
-                new ParityProperties.Sample(keysPerRound, Duration.ofSeconds(1), 0.5, duration));
+                new ParityProperties.Sample(keysPerRound, Duration.ofSeconds(1), newShare, duration));
         OldStoreReader old = new OldStoreReader(db, 30);
         return new ParitySampler(old, new NewStoreScanner(cql, KS), new ParityComparer(old, target), p,
                 new ParityTally(meters, "parity.sample"), meters, new SplittableRandom(7), clock::get, nanos -> {
@@ -111,9 +114,11 @@ class ParitySamplerIT {
         ParitySampler.Report r = sampler(source, 200, Duration.ofSeconds(60)).run();
 
         assertThat(r.mismatchesTotal()).isPositive();
-        long missingInNew = meters.get("parity.sample.mismatches").tag("class", "missing_in_new").counter().count() > 0 ? 1 : 0;
-        long missingInOld = meters.get("parity.sample.mismatches").tag("class", "missing_in_old").counter().count() > 0 ? 1 : 0;
-        assertThat(missingInNew + missingInOld).isEqualTo(2);
+        // Each class is found, and only from the side that can see it.
+        assertThat(count("parity.sample.mismatches", "missing_in_new", "old")).isPositive();
+        assertThat(count("parity.sample.mismatches", "missing_in_new", "new")).isZero();
+        assertThat(count("parity.sample.mismatches", "missing_in_old", "new")).isPositive();
+        assertThat(count("parity.sample.mismatches", "missing_in_old", "old")).isZero();
         // Nothing that was not injected: stale, newer and conflicting rows do not exist here.
         assertThat(r.mismatches()).contains("stale_in_new=0", "newer_in_new=0", "same_version_different=0");
         assertThat(r.transients()).isZero();
@@ -140,7 +145,7 @@ class ParitySamplerIT {
         ParitySampler.Report r = sampler(source, 400, Duration.ofSeconds(1)).run();
 
         assertThat(r.rounds()).isEqualTo(1);
-        long suspects = (long) meters.get("parity.sample.suspects").tag("class", "stale_in_new").counter().count();
+        long suspects = count("parity.sample.suspects", "stale_in_new", null);
         assertThat(suspects).isPositive();                                 // the ScyllaDB side alone draws ~40 of them
         assertThat(r.transients()).isEqualTo(suspects);
         assertThat(r.mismatchesTotal()).isZero();
@@ -176,8 +181,46 @@ class ParitySamplerIT {
         assertThat(r.rounds()).isBetween(4L, 5L);
         assertThat(meters.get("parity.sample.recheck.pending").gauge().value()).isZero();   // every suspect rechecked
         assertThat(r.mismatchesTotal() + r.unchecked()).isEqualTo(
-                (long) meters.get("parity.sample.suspects").tag("class", "missing_in_new").counter().count()
-                        + (long) meters.get("parity.sample.suspects").tag("class", "missing_in_old").counter().count());
+                count("parity.sample.suspects", "missing_in_new", null) + count("parity.sample.suspects", "missing_in_old", null));
+    }
+
+    @Test
+    void recentlyUpdatedRowsAreSampledAsOftenAsTheRest() throws Exception {
+        copyWhere(r -> true);
+        // 10% of the users get a newer version in PostgreSQL only (a lost dual write). The new row versions are
+        // written to the pages with free space at the end of the table: physically clustered, as in production.
+        double share = (double) update("UPDATE entitlements SET version = version + 1 WHERE abs(hashtext(user_id)) % 10 = 0") / USERS;
+
+        ParitySampler.Report r = sampler(source, 100, Duration.ofSeconds(60), 0.0).run();   // PostgreSQL side only
+
+        assertThat(r.keysNew()).isZero();
+        assertThat(r.keysOld()).isEqualTo(6_000);                          // exactly n per round, whatever the pages
+        double rate = (double) r.mismatchesTotal() / r.keysOld();
+        assertThat(share).isBetween(0.08, 0.12);
+        assertThat(rate).isBetween(share - 0.03, share + 0.03);            // 6,000 keys: one standard error is ~0.004
+    }
+
+    @Test
+    void theHashOrderedSampleWrapsAroundAndRepeatsNothing() {
+        OldStoreReader old = new OldStoreReader(source, 30);
+
+        assertThat(old.sample(Long.MAX_VALUE, 50)).hasSize(50).extracting(EntitlementRow::userId).doesNotHaveDuplicates();
+        assertThat(old.sample(Long.MIN_VALUE, 50)).hasSize(50);
+        assertThat(old.sample(0, USERS + 10)).hasSize(USERS).extracting(EntitlementRow::userId).doesNotHaveDuplicates();
+    }
+
+    long count(String name, String cls, String side) {
+        var search = meters.find(name).tag("class", cls);
+        if (side != null) {
+            search = search.tag("side", side);
+        }
+        return (long) search.counters().stream().mapToDouble(c -> c.count()).sum();
+    }
+
+    static int update(String sql) throws SQLException {
+        try (Connection c = source.getConnection(); Statement s = c.createStatement()) {
+            return s.executeUpdate(sql);
+        }
     }
 
     static void execute(String sql) throws SQLException {

@@ -12,6 +12,11 @@ spring:
         socketTimeout: 30        # pgjdbc, seconds: backstop so a silent network partition cannot block a thread forever
   flyway:
     enabled: true
+    # Flyway's default lock on PostgreSQL is a TRANSACTIONAL advisory lock held in an open transaction for the whole
+    # run. CREATE INDEX CONCURRENTLY (V9) waits for every open transaction to end, including that one, so the migration
+    # waited forever (I2 Phase 5, Errors). The session-level advisory lock still keeps two instances from migrating at once.
+    postgresql:
+      transactional-lock: false
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     consumer:

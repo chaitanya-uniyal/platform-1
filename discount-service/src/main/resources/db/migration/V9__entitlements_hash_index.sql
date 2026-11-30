@@ -1,0 +1,14 @@
+-- Initiative 2, Phase 5: an index for the parity checker's random sample of PostgreSQL keys.
+--
+-- The sampler reads "the next n keys after a random point in hash order", the same way it samples ScyllaDB (whose
+-- partition token is a hash of user_id). Hash order is unrelated to when or where a row was written, so recently
+-- updated rows (the ones most likely to differ) are sampled at the same rate as the rest. TABLESAMPLE SYSTEM, the
+-- first attempt, picks whole 8 kB pages, and updated rows cluster in a few pages at the end of the table: it measured
+-- 0.037% stale rows where 0.089% were injected (HANDBOOK, I2 Phase 5).
+--
+-- hashtextextended(text, seed) is IMMUTABLE (required for an index expression) and 64-bit. Its values may change
+-- between PostgreSQL major versions; that is harmless here, the sample only needs them to be random.
+-- CONCURRENTLY: writes to entitlements continue while the index is built (a plain CREATE INDEX blocks them for the
+-- whole build). It cannot run inside a transaction; Flyway runs this statement on its own, outside one.
+-- Cost: one more index entry per entitlement write, until the migration is finished and the index is dropped.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS entitlements_user_hash_idx ON entitlements (hashtextextended(user_id, 0));

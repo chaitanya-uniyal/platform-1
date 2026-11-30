@@ -7,8 +7,6 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -22,7 +20,8 @@ import org.slf4j.LoggerFactory;
  * The sampling mode: runs continuously, comparing a small random sample of keys every round, so the mismatch rate is a
  * live number in Prometheus instead of the result of an occasional job.
  * <pre>
- *   every interval: draw keys from PostgreSQL (TABLESAMPLE SYSTEM) and from ScyllaDB (a random token) -> compare
+ *   every interval: draw keys from PostgreSQL and from ScyllaDB (each: the next n keys after a random point in hash
+ *                   order, so where or when a row was written does not change its chance) -> compare
  *                   -> differences wait recheck-delay -> read both again -> confirmed mismatch or transient
  * </pre>
  * Drawing from both stores matters: a key missing in ScyllaDB can only be drawn from PostgreSQL, and the reverse.
@@ -45,10 +44,6 @@ public final class ParitySampler {
         }
     }
 
-    /** Re-read the planner's row estimate this often (it changes slowly; reading it is one catalog query). */
-    static final long ESTIMATE_EVERY_NANOS = TimeUnit.MINUTES.toNanos(1);
-    /** TABLESAMPLE SYSTEM returns whole pages, so a round can get more rows than asked; at most this many times more. */
-    static final int MAX_OVERSHOOT = 4;
     private static final Logger log = LoggerFactory.getLogger(ParitySampler.class);
 
     private final OldStoreReader old;
@@ -65,8 +60,6 @@ public final class ParitySampler {
     private final long started;
     private volatile boolean stopRequested;
     private volatile long lastMismatchNanos;
-    private long estimatedRows = -1;
-    private long estimatedAt;
     private long rounds;
     private long failedRounds;
 
@@ -138,14 +131,14 @@ public final class ParitySampler {
         rounds++;
         try {
             if (keysOld > 0) {
-                List<EntitlementRow> rows = sampleOld(keysOld);
+                List<EntitlementRow> rows = old.sample(random.nextLong(), keysOld);
                 tally.keys(true, rows.size());
-                comparer.fromOld(rows).forEach(this::firstLook);
+                comparer.fromOld(rows).forEach(f -> firstLook(f, true));
             }
             if (keysNew > 0) {
                 List<EntitlementRow> rows = scanner.sample(random.nextLong(), keysNew);
                 tally.keys(false, rows.size());
-                comparer.fromNew(rows).forEach(this::firstLook);
+                comparer.fromNew(rows).forEach(f -> firstLook(f, false));
             }
         } catch (RuntimeException e) {
             failedRound(e);
@@ -153,29 +146,10 @@ public final class ParitySampler {
         recheckDue();
     }
 
-    private List<EntitlementRow> sampleOld(int wanted) {
-        long now = nanoClock.getAsLong();
-        if (estimatedRows < 0 || now - estimatedAt >= ESTIMATE_EVERY_NANOS) {
-            estimatedRows = old.estimatedRows();
-            estimatedAt = now;
-        }
-        if (estimatedRows <= 0) {
-            return List.of();
-        }
-        List<EntitlementRow> rows = old.sample(Math.min(100.0, 100.0 * wanted / estimatedRows));
-        int max = wanted * MAX_OVERSHOOT;
-        if (rows.size() <= max) {
-            return rows;
-        }
-        List<EntitlementRow> shuffled = new ArrayList<>(rows);
-        Collections.shuffle(shuffled, random);
-        return shuffled.subList(0, max);
-    }
-
-    private void firstLook(Finding f) {
+    private void firstLook(Finding f, boolean fromOld) {
         if (f.difference().isMismatch()) {
-            tally.suspect(f.difference());
-            if (!queue.offer(f.userId(), f.difference())) {
+            tally.suspect(f.difference(), fromOld);
+            if (!queue.offer(f.userId(), f.difference(), fromOld)) {
                 tally.uncheckedSuspect();
             }
         }

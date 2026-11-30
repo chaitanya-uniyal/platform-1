@@ -76,7 +76,7 @@ public final class ParityScan {
              page = pager.page(page.get(page.size() - 1).userId(), pageSize)) {
             limiter.acquire(page.size());
             tally.keys(true, page.size());
-            comparer.fromOld(page).forEach(this::firstLook);
+            comparer.fromOld(page).forEach(f -> firstLook(f, true));
         }
         log.info("parity-scan: PostgreSQL to ScyllaDB done, {} keys; ScyllaDB to PostgreSQL next", tally.keysOld());
         scanner.scan(pageSize, page -> {
@@ -84,7 +84,7 @@ public final class ParityScan {
             tally.keys(false, page.size());
             comparer.fromNew(page).stream()
                     .filter(f -> f.difference() == Difference.MISSING_IN_OLD)    // the rest was the first pass's job
-                    .forEach(this::firstLook);
+                    .forEach(f -> firstLook(f, false));
         });
         log.info("parity-scan: ScyllaDB to PostgreSQL done, {} keys; rechecking {} suspects", tally.keysNew(), queue.size());
         for (long wait = queue.nanosUntilNextDue(); wait >= 0; wait = queue.nanosUntilNextDue()) {
@@ -103,10 +103,10 @@ public final class ParityScan {
         return report;
     }
 
-    private void firstLook(Finding f) {
+    private void firstLook(Finding f, boolean fromOld) {
         if (f.difference().isMismatch()) {
-            tally.suspect(f.difference());
-            if (!queue.offer(f.userId(), f.difference())) {
+            tally.suspect(f.difference(), fromOld);
+            if (!queue.offer(f.userId(), f.difference(), fromOld)) {
                 tally.uncheckedSuspect();
             }
         }
