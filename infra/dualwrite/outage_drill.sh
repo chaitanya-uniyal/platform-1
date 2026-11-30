@@ -36,7 +36,9 @@ say "code $(git -C "$REPO" rev-parse --short HEAD) harness_dirty=$(git -C "$REPO
 "$JAVA_HOME/bin/java" -jar "$REPO/discount-service/target/discount-service-0.1.0-SNAPSHOT.jar" --spring.profiles.active=local \
   > "$OUT/app.log" 2>&1 &
 APP=$!; trap 'kill $APP 2>/dev/null || true' EXIT
-until curl -sf localhost:8080/actuator/health/readiness > /dev/null; do sleep 1; done
+T=0; until curl -sf localhost:8080/actuator/health/readiness > /dev/null; do
+  sleep 1; T=$((T+1)); kill -0 $APP 2>/dev/null && [ $T -lt 120 ] || { say "discount-service did not become ready (see $OUT/app.log)"; exit 1; }
+done
 psql "DELETE FROM processed_events WHERE event_id LIKE 'drill-%'; DELETE FROM entitlement_outbox" > /dev/null
 strategy DUAL_OLD_PRIMARY; sleep 6   # every instance follows within dual-write.strategy-refresh-after (5 s)
 say "discount-service ready (pid $APP), strategy DUAL_OLD_PRIMARY, gauge=$(metric 'entitlement_write_strategy{strategy=\"DUAL_OLD_PRIMARY\"')"

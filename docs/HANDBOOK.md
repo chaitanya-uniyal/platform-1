@@ -2493,6 +2493,16 @@ library module, `migration-core`, and the dual-write repository lives in discoun
 - 2026-11-30, step 5, `infra/dualwrite/outage_drill.sh drill-1` (code c7537a1): `ERROR: relation "entitlement_outbox"
   does not exist`. The script cleaned the outbox before starting discount-service, whose Flyway creates the V8 tables on
   the local database (it predates them). Fix: start the app, then reset, switch the strategy and wait 6 s.
+- 2026-11-30, step 5, the re-run hung for about 35 minutes: discount-service failed at start (`NoClassDefFoundError:
+  CqlSession` while introspecting `ScyllaConnection`) and the script waited for readiness with no timeout (my bug;
+  now 120 s, then exit 1). `javap -v` on the class INSIDE the packaged jar showed the editor's `Unresolved compilation
+  problems`: VS Code's compiler had overwritten `target/classes` again before `mvn package` (no `clean`) jarred it.
+  Worse, my guard had reported "0 editor-compiled classes" every time: in this shell `grep` is a wrapper function that
+  silently skips binary files unless given `-a` (`grep -l` printed nothing, `grep -la` printed the file). Every earlier
+  guard result was therefore meaningless; the earlier test results still hold, because a run with the broken class
+  cannot load the Spring context at all. Fixes: drills and the final verification build in a separate git worktree
+  outside the VS Code workspace (the editor does not compile there), the guard uses `grep -a`, and the user is told
+  how to refresh the editor's Java project (it lacks the new `migration-core` dependency on its classpath).
 
 ---
 
