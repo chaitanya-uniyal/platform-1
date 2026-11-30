@@ -36,6 +36,14 @@ jobs:
       - name: Analysis tests (Python)
         run: python3 -m unittest discover -s discount-service/analysis -v
 
+      # The parity alerts and recording rules, against synthetic series (infra/prometheus/rules_test.yml).
+      - name: Prometheus rules (promtool)
+        run: |
+          docker run --rm --entrypoint promtool -v "$PWD/infra/prometheus:/etc/prometheus:ro" prom/prometheus:v3.5.0 \
+            check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint promtool -v "$PWD/infra/prometheus:/etc/prometheus:ro" prom/prometheus:v3.5.0 \
+            test rules /etc/prometheus/rules_test.yml
+
       - name: Container image builds
         run: docker build -t platform1/discount-service:ci discount-service
 
