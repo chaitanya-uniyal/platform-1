@@ -19,6 +19,9 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.SplittableRandom;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntPredicate;
 import javax.sql.DataSource;
@@ -157,11 +160,11 @@ class ParitySamplerIT {
         PGSimpleDataSource down = new PGSimpleDataSource();
         down.setUrl("jdbc:postgresql://127.0.0.1:1/none?connectTimeout=1");
 
-        ParitySampler.Report r = sampler(down, 200, Duration.ofSeconds(5)).run();
+        ParitySampler.Report r = sampler(down, 200, Duration.ofSeconds(61)).run();   // > 60: the log is thinned out
 
-        assertThat(r.rounds()).isEqualTo(5);
-        assertThat(r.failedRounds()).isEqualTo(5);
-        assertThat(meters.get("parity.sample.errors").counter().count()).isEqualTo(5);
+        assertThat(r.rounds()).isEqualTo(61);
+        assertThat(r.failedRounds()).isEqualTo(61);
+        assertThat(meters.get("parity.sample.errors").counter().count()).isEqualTo(61);
         assertThat(r.mismatchesTotal()).isZero();
     }
 
@@ -207,6 +210,54 @@ class ParitySamplerIT {
         assertThat(old.sample(Long.MAX_VALUE, 50)).hasSize(50).extracting(EntitlementRow::userId).doesNotHaveDuplicates();
         assertThat(old.sample(Long.MIN_VALUE, 50)).hasSize(50);
         assertThat(old.sample(0, USERS + 10)).hasSize(USERS).extracting(EntitlementRow::userId).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void aRecheckThatFailsCountsItsSuspectsAsUnchecked() {
+        copyWhere(r -> r % 2 == 0);                                        // half missing in new: suspects at once
+        AtomicBoolean down = new AtomicBoolean();
+        onSleep = () -> down.set(true);                                    // PostgreSQL goes away after round 1
+        ParitySampler s = sampler(failing(source, down), 200, Duration.ofSeconds(1));
+
+        ParitySampler.Report r = s.run();
+
+        long suspects = count("parity.sample.suspects", "missing_in_new", null);
+        assertThat(suspects).isPositive();
+        assertThat(r.unchecked()).isEqualTo(suspects);                     // every suspect accounted for
+        assertThat(r.mismatchesTotal()).isZero();
+        assertThat(r.failedRounds()).isPositive();
+    }
+
+    @Test
+    void theScyllaSampleWrapsAroundAndTheScanHandsOverEveryRow() {
+        copyWhere(r -> true);
+        NewStoreScanner scanner = new NewStoreScanner(cql, KS);
+
+        assertThat(scanner.sample(Long.MAX_VALUE, 50)).hasSize(50).extracting(EntitlementRow::userId).doesNotHaveDuplicates();
+        assertThat(scanner.sample(0, USERS + 10)).hasSize(USERS);
+        AtomicLong rows = new AtomicLong();
+        AtomicLong pages = new AtomicLong();
+        scanner.scan(500, page -> {                                        // 5,000 rows: exactly 10 full pages
+            rows.addAndGet(page.size());
+            pages.incrementAndGet();
+        });
+        assertThat(rows.get()).isEqualTo(USERS);
+        assertThat(pages.get()).isEqualTo(10);
+    }
+
+    /** A DataSource that refuses connections while {@code down} is set. */
+    static DataSource failing(DataSource real, AtomicBoolean down) {
+        return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(), new Class<?>[] {DataSource.class},
+                (proxy, method, args) -> {
+                    if (down.get() && method.getName().equals("getConnection")) {
+                        throw new SQLException("PostgreSQL is down (test)");
+                    }
+                    try {
+                        return method.invoke(real, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     long count(String name, String cls, String side) {

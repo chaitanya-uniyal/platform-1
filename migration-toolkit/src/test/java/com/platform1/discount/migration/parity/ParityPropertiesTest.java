@@ -29,6 +29,15 @@ class ParityPropertiesTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new ParityProperties.Sample(10, Duration.ofSeconds(1), 0.5, Duration.ofSeconds(-1)))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ParityProperties.Sample(Double.POSITIVE_INFINITY, Duration.ofSeconds(1), 0.5, Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ParityProperties.Sample(10, null, 0.5, Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ParityProperties.Sample(10, Duration.ofSeconds(-1), 0.5, Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ParityProperties.Sample(10, Duration.ofSeconds(1), -0.1, Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ParityProperties.Sample(10, Duration.ofSeconds(1), 0.5, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ParityProperties(1, 1, null, 1, 1, SAMPLE)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new ParityProperties(0, 1, Duration.ZERO, 1, 1, SAMPLE)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new ParityProperties(1, 0, Duration.ZERO, 1, 1, SAMPLE)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new ParityProperties(1, 1, Duration.ofSeconds(-1), 1, 1, SAMPLE))
