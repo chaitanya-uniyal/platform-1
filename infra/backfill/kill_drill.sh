@@ -26,7 +26,9 @@ pg_cpu() { docker stats --no-stream --format '{{.CPUPerc}}' infra-postgres-1; }
 say "code $(git -C "$REPO" rev-parse --short HEAD) harness_dirty=$(git -C "$REPO" status --porcelain -- migration-toolkit infra | wc -l | tr -d ' ')"
 toolkit migrate scylla-migrate; finish migrate
 cql "TRUNCATE discount.entitlements;"
-cql "DELETE FROM discount.backfill_checkpoint WHERE job_id IN ('$JOB', '$JOB-unlimited', '$JOB-limited') IF EXISTS;" > /dev/null
+for j in "$JOB" "$JOB-unlimited" "$JOB-limited"; do   # one at a time: a conditional (LWT) delete allows no IN
+  cql "DELETE FROM discount.backfill_checkpoint WHERE job_id = '$j' IF EXISTS;" > /dev/null
+done
 say "source rows: $(docker exec infra-postgres-1 psql -U discount -d discount -tAc 'SELECT count(*) FROM entitlements')"
 
 # 0. What the rate limit protects: 30 s unlimited vs 30 s at the default 20,000 rows/s (PostgreSQL CPU sampled at 15 s).

@@ -2313,6 +2313,10 @@ fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a
   mix LWT and non-LWT writes on the same row. The plain delete's tombstone got a normal (server clock) timestamp, the
   Paxos write a ballot timestamp that was older, so the tombstone shadowed it. Fix: `DELETE ... IF EXISTS`, so every
   write to `backfill_checkpoint` goes through Paxos.
+- 2026-11-30, step 4, `infra/backfill/kill_drill.sh drill-1` stopped at its setup: `InvalidRequest: Error from server:
+  code=2200 [Invalid query] message="IN on the partition key is not supported with conditional deletions"`. A
+  lightweight transaction works on one partition; the script deleted three job checkpoints with one `IN`. Fix: one
+  `DELETE ... IF EXISTS` per job. (The pipeline hid the script's non-zero exit: the background task reported 0.)
 
 ---
 
