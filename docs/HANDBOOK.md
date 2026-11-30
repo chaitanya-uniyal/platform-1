@@ -2932,6 +2932,24 @@ write in flight as a mismatch; (3) sampling in a way that is correlated with how
 
 ---
 
+## Open-issue sweep (after Initiative 2, Phase 5)
+
+> WORK IN PROGRESS (started 2026-11-30, the user's request "address all the open issues", scope chosen by the user:
+> fix every bug or gap in what is already built; record an owner or a reason for the rest). Numbers below are the row
+> numbers of the open-issues table on 2026-11-30 (58 rows).
+>
+> | Decision | Rows |
+> |---|---|
+> | Close: already resolved | 10, 20, 22, 25, 31 |
+> | Fix now | 1-9, 11, 14, 16, 17, 19, 21, 24, 26, 32, 33, 35, 36, 41, 42, 44, 46, 48 (guard), 49, 50, 52, 53, 56, 57, 58 |
+> | Owned by a later plan phase | 37, 40 (I2 Phase 6); 18 (I2 Phase 7); 45 (I2 Phase 8, Initiative 4); 27, 34, 39 (Initiative 4); 38 (decommission) |
+> | Stays open, with a reason | 13, 15, 23, 28, 29, 30 (hardware or no real traffic); 47, 51, 55 (beyond the plan); 54 (design trade-off); 43 (the user's editor) |
+> | Waiting for the user | 12 (a GitHub repository URL, so CI runs on GitHub) |
+>
+> Errors go here as they happen.
+
+---
+
 ## Glossary
 
 | Term | Meaning |

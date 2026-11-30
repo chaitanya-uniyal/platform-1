@@ -1,7 +1,10 @@
 # Handoff
 
-**Status (2026-11-30 22:00 IST):** Initiative 1 is done. Initiative 2, Phases 1-5 are done. **Waiting for the user's
-"go" before Phase 6** ("Read cutover controller"). Do not start it without that.
+**Status (2026-11-30 22:30 IST):** Initiative 1 is done. Initiative 2, Phases 1-5 are done. **In progress: the
+open-issue sweep** the user asked for ("address all the open issues"; scope chosen: fix every bug or gap in what is
+already built, record an owner or a reason for the rest). The triage table is at the top of the HANDBOOK section
+"Open-issue sweep" (before the Glossary). Phase 6 still waits for the user's "go". The user will paste a GitHub
+repository URL for row 12 (CI): then add the remote, push main, read the Actions run with `gh`.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` step by step, at production quality, so the user can
 explain and defend every part. The order is Initiative 1 (done), then 2 (in progress), then 3a, then 4. Ask before
@@ -39,7 +42,9 @@ Initiative 2 sections come after the "Initiative 1 completion audit", before the
   - the PostgreSQL side of the sampler over-counted in two drills (cause [UNVERIFIED]).
 - Never `down -v` without asking. The user's uncommitted `.vscode/settings.json` change is theirs.
 
-**Next action:** wait for "go". Then read Initiative 2 Phase 6 in `docs/PLAN.md`, add `## Initiative 2, Phase 6` with a
+**Next action:** continue the sweep in the triage order (one fix, its test, one commit each; mark each row in the
+open-issues table as resolved, with the commit). When done: finish the sweep section, run the full suite, stop and
+report. Only after the user's "go": read Initiative 2 Phase 6 in `docs/PLAN.md`, add `## Initiative 2, Phase 6` with a
 `> WORK IN PROGRESS` marker to the HANDBOOK, and follow the loop: announce, build, test, commit. Watch the 16 GB of RAM:
 run only the stores a step needs.
 
