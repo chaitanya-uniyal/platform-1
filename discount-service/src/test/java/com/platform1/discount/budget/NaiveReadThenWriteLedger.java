@@ -24,7 +24,7 @@ final class NaiveReadThenWriteLedger implements BudgetLedger {
     }
 
     @Override
-    public long reserve(String campaignId, String userId, BigDecimal amount) {
+    public long reserve(String campaignId, String userId, BigDecimal amount, String reservationId) {
         BigDecimal remaining = jdbc.sql("SELECT budget_remaining FROM campaigns WHERE campaign_id = :id")
                 .param("id", campaignId).query(BigDecimal.class).single();
         if (remaining.compareTo(amount) < 0) {
@@ -42,7 +42,7 @@ final class NaiveReadThenWriteLedger implements BudgetLedger {
     }
 
     @Override
-    public void release(String campaignId, String userId, BigDecimal amount, long token) {
+    public void release(String campaignId, String userId, BigDecimal amount, long token, String reservationId) {
         throw new UnsupportedOperationException("naive ledger is for the race demonstration only");
     }
 }

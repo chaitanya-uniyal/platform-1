@@ -86,6 +86,8 @@ management:
 
 budget:
   ledger: sql                 # sql = Option A (conditional UPDATE), redis = Option B (Lua); see ADR 0009
+  redemption-timeout: 5s      # the redemption transaction's bound
+  inflight-ttl: 60s           # a Redis reservation counts as in flight this long; must be >= 2x redemption-timeout
 
 discount:
   max-percent: 50             # hard ceiling for any single discount

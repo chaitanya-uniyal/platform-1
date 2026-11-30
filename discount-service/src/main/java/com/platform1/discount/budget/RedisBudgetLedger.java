@@ -2,17 +2,24 @@ package com.platform1.discount.budget;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Option B: a Redis Lua script checks the per-user cap and the campaign budget and decrements both in one
@@ -30,11 +37,18 @@ import org.springframework.stereotype.Component;
  * pause cannot undo it. The loaded hash stores {@code epoch = gen}; {@code reserve} returns it; {@code release}
  * only credits the same epoch, so compensation after a reload cannot invent budget.
  *
- * <p><b>Known limitation (not closable in this design, ADR 0009):</b> the rebuild counts only COMMITTED
- * redemptions. Reservations in flight at the moment of an invalidate or a Redis loss are forgotten, and if they then
- * commit, the campaign can overspend by at most the amount that was in flight at that instant. Closing it needs a
- * reservation-record-first design (a committed PENDING row before the Redis spend). A stale AOF/RDB restore can also
- * resurrect spent budget, so after any Redis restart every campaign must be invalidated (runbook item).
+ * <p><b>In-flight reservations (open-issue sweep).</b> A reload counts COMMITTED redemptions; a reservation whose
+ * transaction had not committed yet used to be forgotten, and if it then committed, the campaign overspent by the
+ * amount in flight. Now {@code reserve.lua} also records each spend in {@code budget:{c}:inflight} (reservation ID =
+ * idempotency key, expiry = now + {@code budget.inflight-ttl}), and a reload subtracts every live entry that is NOT
+ * among the committed redemptions of the same REPEATABLE READ snapshot as its SUM: each spend is counted exactly once,
+ * in the SUM if it committed before the snapshot, as in flight otherwise. Release removes the entry; a crash leaves it
+ * until it expires (an under-spend, the safe direction). This holds as long as the redemption transaction (bounded by
+ * {@code budget.redemption-timeout}) ends before its entry expires, which start-up checks.
+ *
+ * <p><b>Still open:</b> losing Redis itself loses the in-flight entries with everything else; a reservation that then
+ * commits can still overspend by its amount. A stale AOF/RDB restore can resurrect spent budget, so after any Redis
+ * restart every campaign must be invalidated.
  *
  * <p>Keys use a hash tag {@code {campaignId}} so all of a campaign's keys live in one Redis Cluster slot, which a
  * multi-key script requires.
@@ -48,13 +62,20 @@ public class RedisBudgetLedger implements BudgetLedger {
 
     private final StringRedisTemplate redis;
     private final JdbcClient jdbc;
+    private final TransactionTemplate snapshot;
+    private final long inflightTtlMs;
     private final RedisScript<List> reserveScript = script("budget/reserve.lua", List.class);
     private final RedisScript<Long> loadScript = script("budget/load.lua", Long.class);
     private final RedisScript<Long> releaseScript = script("budget/release.lua", Long.class);
 
-    public RedisBudgetLedger(StringRedisTemplate redis, JdbcClient jdbc) {
+    public RedisBudgetLedger(StringRedisTemplate redis, JdbcClient jdbc, PlatformTransactionManager txManager,
+                             BudgetProperties props) {
         this.redis = redis;
         this.jdbc = jdbc;
+        this.snapshot = new TransactionTemplate(txManager);
+        this.snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);   // one snapshot for every query
+        this.snapshot.setReadOnly(true);
+        this.inflightTtlMs = props.inflightTtl().toMillis();
     }
 
     @Override
@@ -70,11 +91,12 @@ public class RedisBudgetLedger implements BudgetLedger {
     }
 
     @Override
-    public long reserve(String campaignId, String userId, BigDecimal amount) {
+    public long reserve(String campaignId, String userId, BigDecimal amount, String reservationId) {
         long cents = Money.toCents(Money.requirePositiveCents(amount));
         for (int attempt = 0; attempt < MAX_LOAD_ATTEMPTS; attempt++) {
-            List<?> r = redis.execute(reserveScript, List.of(campaignKey(campaignId), userKey(campaignId, userId)),
-                    String.valueOf(cents));
+            List<?> r = redis.execute(reserveScript, List.of(campaignKey(campaignId), userKey(campaignId, userId),
+                            inflightKey(campaignId), inflightDetailsKey(campaignId)),
+                    String.valueOf(cents), reservationId, String.valueOf(inflightTtlMs));
             long code = r == null ? NOT_LOADED : ((Number) r.get(0)).longValue();
             if (code == SPENT) {
                 return ((Number) r.get(1)).longValue();
@@ -96,10 +118,11 @@ public class RedisBudgetLedger implements BudgetLedger {
     }
 
     @Override
-    public void release(String campaignId, String userId, BigDecimal amount, long token) {
+    public void release(String campaignId, String userId, BigDecimal amount, long token, String reservationId) {
         long cents = Money.toCents(Money.requirePositiveCents(amount));
-        redis.execute(releaseScript, List.of(campaignKey(campaignId), userKey(campaignId, userId)),
-                String.valueOf(cents), String.valueOf(token));
+        redis.execute(releaseScript, List.of(campaignKey(campaignId), userKey(campaignId, userId),
+                        inflightKey(campaignId), inflightDetailsKey(campaignId)),
+                String.valueOf(cents), String.valueOf(token), reservationId == null ? "" : reservationId);
     }
 
     @Override
@@ -124,29 +147,93 @@ public class RedisBudgetLedger implements BudgetLedger {
         redis.delete(keys); // one DEL: the hash and the user keys disappear together
     }
 
+    /** One consistent read of PostgreSQL for a load. */
+    private record Durable(String status, BigDecimal total, BigDecimal cap, BigDecimal spent, Map<String, BigDecimal> byUser,
+                           Set<String> committed) {
+    }
+
     private void load(String campaignId) {
         long observedGen = currentGen(campaignId); // must be read BEFORE PostgreSQL
+        // In flight now. While the campaign is not loaded no reserve can add an entry (it needs the hash), so this can
+        // only shrink before load.lua runs; an entry released meanwhile is subtracted anyway (an under-spend).
+        Map<String, String[]> inflight = liveInflight(campaignId);
+        Durable d = snapshot.execute(status -> readDurable(campaignId, inflight.keySet()));
+        if (!"ACTIVE".equals(d.status())) {
+            throw new BudgetRejectedException(RejectionReason.CAMPAIGN_NOT_ACTIVE);
+        }
+        long remainingCents = Money.toCents(d.total().subtract(d.spent()).setScale(2));
+        Map<String, Long> spentByUser = new HashMap<>();
+        d.byUser().forEach((user, amount) -> spentByUser.put(user, Money.toCents(amount.setScale(2))));
+        long pending = 0;
+        for (Map.Entry<String, String[]> e : inflight.entrySet()) {
+            if (!d.committed().contains(e.getKey())) {           // committed ones are already in the SUM
+                long cents = Long.parseLong(e.getValue()[1]);
+                pending += cents;
+                spentByUser.merge(e.getValue()[0], cents, Long::sum);
+            }
+        }
+        if (pending > 0) {
+            log.info("campaign {}: reload subtracts {} cents still in flight", campaignId, pending);
+        }
+        List<String> userKeys = new ArrayList<>();
+        List<String> spent = new ArrayList<>();
+        spentByUser.forEach((user, cents) -> {
+            userKeys.add(userKey(campaignId, user));
+            spent.add(String.valueOf(cents));
+        });
+        tryLoad(campaignId, observedGen, remainingCents - pending,
+                Money.toCents(d.cap().setScale(2)), userKeys, spent);
+    }
+
+    private Durable readDurable(String campaignId, Set<String> inflightIds) {
         Map<String, Object> row = jdbc.sql("""
                         SELECT c.status, c.budget_total, c.per_user_cap,
                                COALESCE((SELECT SUM(r.amount) FROM redemptions r WHERE r.campaign_id = c.campaign_id), 0) AS spent
                           FROM campaigns c WHERE c.campaign_id = :id""")
                 .param("id", campaignId).query().listOfRows().stream().findFirst()
                 .orElseThrow(() -> new BudgetRejectedException(RejectionReason.CAMPAIGN_NOT_FOUND));
-        if (!"ACTIVE".equals(row.get("status"))) {
-            throw new BudgetRejectedException(RejectionReason.CAMPAIGN_NOT_ACTIVE);
-        }
-        BigDecimal remaining = ((BigDecimal) row.get("budget_total")).subtract((BigDecimal) row.get("spent"));
-        List<String> userKeys = new ArrayList<>();
-        List<String> spent = new ArrayList<>();
+        Map<String, BigDecimal> byUser = new HashMap<>();
         jdbc.sql("SELECT user_id, SUM(amount) AS spent FROM redemptions WHERE campaign_id = :id GROUP BY user_id")
                 .param("id", campaignId)
-                .query((rs, i) -> {
-                    userKeys.add(userKey(campaignId, rs.getString("user_id")));
-                    spent.add(String.valueOf(Money.toCents(rs.getBigDecimal("spent").setScale(2))));
-                    return null;
-                }).list();
-        tryLoad(campaignId, observedGen, Money.toCents(remaining.setScale(2)),
-                Money.toCents(((BigDecimal) row.get("per_user_cap")).setScale(2)), userKeys, spent);
+                .query((rs, i) -> byUser.put(rs.getString("user_id"), rs.getBigDecimal("spent"))).list();
+        Set<String> committed = new HashSet<>();
+        if (!inflightIds.isEmpty()) {
+            jdbc.sql("SELECT idempotency_key FROM redemptions WHERE campaign_id = :id AND idempotency_key IN (:keys)")
+                    .param("id", campaignId).param("keys", List.copyOf(inflightIds))
+                    .query((rs, i) -> committed.add(rs.getString(1))).list();
+        }
+        return new Durable((String) row.get("status"), (BigDecimal) row.get("budget_total"),
+                (BigDecimal) row.get("per_user_cap"), (BigDecimal) row.get("spent"), byUser, committed);
+    }
+
+    /** Unexpired in-flight reservations (ID -> {user, cents}); expired ones are removed on the way. */
+    Map<String, String[]> liveInflight(String campaignId) {
+        long now = redisTimeMillis();
+        String set = inflightKey(campaignId);
+        String details = inflightDetailsKey(campaignId);
+        Set<String> expired = redis.opsForZSet().rangeByScore(set, Double.NEGATIVE_INFINITY, now);
+        if (expired != null && !expired.isEmpty()) {
+            redis.opsForHash().delete(details, expired.toArray());
+            redis.opsForZSet().removeRangeByScore(set, Double.NEGATIVE_INFINITY, now);
+        }
+        Set<String> live = redis.opsForZSet().rangeByScore(set, now, Double.POSITIVE_INFINITY);
+        Map<String, String[]> result = new HashMap<>();
+        if (live == null || live.isEmpty()) {
+            return result;
+        }
+        List<String> ids = new ArrayList<>(live);
+        List<Object> values = redis.opsForHash().multiGet(details, new ArrayList<>(ids));
+        for (int i = 0; i < ids.size(); i++) {
+            if (values.get(i) != null) {
+                result.put(ids.get(i), values.get(i).toString().split("\n", 2));
+            }
+        }
+        return result;
+    }
+
+    private long redisTimeMillis() {
+        Long t = redis.execute((RedisCallback<Long>) c -> c.serverCommands().time());
+        return t == null ? System.currentTimeMillis() : t;
     }
 
     /** @return false if refused as stale (the generation moved after {@code observedGen} was read). Package-private for tests. */
@@ -176,6 +263,14 @@ public class RedisBudgetLedger implements BudgetLedger {
 
     static String userKey(String campaignId, String userId) {
         return "budget:{" + campaignId + "}:u:" + userId;
+    }
+
+    static String inflightKey(String campaignId) {
+        return "budget:{" + campaignId + "}:inflight";
+    }
+
+    static String inflightDetailsKey(String campaignId) {
+        return "budget:{" + campaignId + "}:inflight:d";
     }
 
     static String genKey(String campaignId) {

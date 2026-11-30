@@ -74,7 +74,7 @@ public class RedemptionService {
                 // if we are rejected and roll back, the twin is evaluated on its own. Reserving first (the original
                 // order) let a twin be checked against its own winner's spend and wrongly come back Rejected.
                 Redemption row = redemptions.insert(cmd);
-                token.set(ledger.reserve(cmd.campaignId(), cmd.userId(), cmd.amount()));
+                token.set(ledger.reserve(cmd.campaignId(), cmd.userId(), cmd.amount(), cmd.idempotencyKey()));
                 reserved.set(true);
                 return row;
             });
@@ -112,7 +112,7 @@ public class RedemptionService {
     private void compensate(RedeemCommand cmd, AtomicBoolean reserved, AtomicLong token) {
         if (reserved.get() && !ledger.transactional()) {
             try {
-                ledger.release(cmd.campaignId(), cmd.userId(), cmd.amount(), token.get());
+                ledger.release(cmd.campaignId(), cmd.userId(), cmd.amount(), token.get(), cmd.idempotencyKey());
             } catch (RuntimeException releaseFailure) {
                 // Budget stays reserved but unrecorded: a leak in the safe direction, repaired when the campaign is
                 // reloaded from redemptions. Counted so it is visible.

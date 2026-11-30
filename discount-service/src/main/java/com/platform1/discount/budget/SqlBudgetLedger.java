@@ -51,9 +51,26 @@ public class SqlBudgetLedger implements BudgetLedger {
         return true;
     }
 
+    /**
+     * Overridden only to carry {@code @Transactional}: the interface's default method would call the four-argument
+     * one on {@code this}, which bypasses Spring's proxy, and a rejected spend's user-cap increment would then commit
+     * (the contract test caught exactly that).
+     */
     @Override
     @Transactional
     public long reserve(String campaignId, String userId, BigDecimal amount) {
+        return reserve(campaignId, userId, amount, null);
+    }
+
+    @Override
+    @Transactional
+    public void release(String campaignId, String userId, BigDecimal amount, long token) {
+        release(campaignId, userId, amount, token, null);
+    }
+
+    @Override
+    @Transactional
+    public long reserve(String campaignId, String userId, BigDecimal amount, String reservationId) {
         BigDecimal amt = Money.requirePositiveCents(amount);
         CampaignLimits limits = limits(campaignId)
                 .orElseThrow(() -> new BudgetRejectedException(RejectionReason.CAMPAIGN_NOT_FOUND));
@@ -84,7 +101,7 @@ public class SqlBudgetLedger implements BudgetLedger {
 
     @Override
     @Transactional
-    public void release(String campaignId, String userId, BigDecimal amount, long token) {
+    public void release(String campaignId, String userId, BigDecimal amount, long token, String reservationId) {
         // Not needed by the SQL path (a failed transaction rolls back), kept for interface symmetry and for
         // operational refunds.
         BigDecimal amt = Money.requirePositiveCents(amount);

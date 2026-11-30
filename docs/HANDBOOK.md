@@ -2952,6 +2952,12 @@ write in flight as a mismatch; (3) sampling in a way that is correlated with how
   every test errored with `Failed to instantiate [EventsProperties]: No default constructor found`. Adding a second
   (convenience) constructor to the `@ConfigurationProperties` record made Spring fall back to looking for a no-argument
   one. Fix: `@ConstructorBinding` on the canonical constructor.
+- 2026-11-30, #1, `mvn -B ... -Dit.test='RedisBudgetLedgerIT,SqlBudgetLedgerIT,RedemptionServiceIT'`:
+  `SqlBudgetLedgerIT>BudgetLedgerContract.rejectsWhenBudgetIsShortAndLeavesNoTrace:50 expected: 0 but was: 2.00`. I
+  had added a default `reserve(campaign, user, amount)` to the interface that calls the new four-argument method on
+  `this`: a self-invocation, which bypasses Spring's transactional proxy, so the rejected spend's user-cap increment
+  committed on its own. The contract test caught it. Fix: `SqlBudgetLedger` overrides both convenience methods with
+  `@Transactional`.
 
 ---
 
