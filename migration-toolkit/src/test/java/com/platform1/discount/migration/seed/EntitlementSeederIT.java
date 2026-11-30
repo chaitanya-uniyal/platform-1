@@ -87,6 +87,19 @@ class EntitlementSeederIT {
     }
 
     @Test
+    void replacingAnAllSyntheticPopulationTruncatesSoTheTableDoesNotGrow() throws SQLException {
+        new EntitlementSeeder(dataSource).seed(population(1), false);
+        long before = count("SELECT pg_relation_size('entitlements')");
+
+        SeedReport report = new EntitlementSeeder(dataSource).seed(population(2), true);
+
+        assertThat(report.deletedEntitlements()).isEqualTo(USERS);
+        assertMatches(population(2));
+        // A DELETE would leave the old rows' space behind: about twice the size until VACUUM FULL.
+        assertThat(count("SELECT pg_relation_size('entitlements')")).isLessThan(before * 3 / 2);
+    }
+
+    @Test
     void aFailurePartWayRollsBackEverythingIncludingTheDelete() throws SQLException {
         new EntitlementSeeder(dataSource).seed(population(1), false);
         Iterable<SyntheticUser> breaksAfter5000 = () -> new Iterator<>() {

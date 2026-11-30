@@ -1,5 +1,7 @@
 package com.platform1.discount.migration.seed;
 
+import com.platform1.discount.migration.entitlement.RepeatTiers;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
@@ -93,7 +95,7 @@ class SyntheticPopulationTest {
             assertThat(u.cancelled()).isBetween(0L, u.ordersPlaced());
             assertThat(u.version()).isEqualTo(u.ordersPlaced() + u.cancelled()).isGreaterThanOrEqualTo(1);
             assertThat(u.firstOrderEligible()).isEqualTo(u.countableOrders() == 0);
-            assertThat(u.repeatTier()).isEqualTo(Tiers.forCountableOrders(u.countableOrders()));
+            assertThat(u.repeatTier()).isEqualTo(RepeatTiers.forCountableOrders(u.countableOrders()));
             assertThat(u.updatedAt()).isBetween(start, AS_OF);
             assertThat(u.registeredAt()).isBetween(start, u.updatedAt());
             assertThat(Math.abs(u.ordersPlaced() - pop.expectedOrders(u.rank()))).isLessThan(1.0);
@@ -195,17 +197,6 @@ class SyntheticPopulationTest {
         assertThatThrownBy(() -> new PopulationParameters(10, 1.0, 4.0, -0.1, 730, 1, AS_OF)).hasMessageContaining("cancel");
         assertThatThrownBy(() -> new PopulationParameters(10, 1.0, 4.0, 0.1, 0, 1, AS_OF)).hasMessageContaining("historyDays");
         assertThatThrownBy(() -> new PopulationParameters(10, 1.0, 4.0, 0.1, 730, 1, null)).hasMessageContaining("asOf");
-    }
-
-    @Test
-    void tierThresholdsMatchDiscountService() {
-        assertThat(Tiers.forCountableOrders(0)).isEqualTo("NONE");
-        assertThat(Tiers.forCountableOrders(1)).isEqualTo("BRONZE");
-        assertThat(Tiers.forCountableOrders(2)).isEqualTo("BRONZE");
-        assertThat(Tiers.forCountableOrders(3)).isEqualTo("SILVER");
-        assertThat(Tiers.forCountableOrders(9)).isEqualTo("SILVER");
-        assertThat(Tiers.forCountableOrders(10)).isEqualTo("GOLD");
-        assertThatThrownBy(() -> Tiers.forCountableOrders(-1)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -119,7 +119,26 @@ public final class EntitlementSeeder {
         return 0;
     }
 
+    /**
+     * Removes the existing synthetic users. If the tables hold ONLY synthetic users, {@code TRUNCATE}: transactional in
+     * PostgreSQL (a failed seed rolls it back like a DELETE), and it gives the space back at once. A DELETE leaves
+     * every old row as a dead tuple whose space this transaction cannot reuse, so a replace doubled both tables until
+     * a {@code VACUUM FULL} (I2 Phase 1 open issue). With other users present, only the synthetic rows are deleted.
+     * Nothing references these tables, so the truncate cascades nowhere.
+     */
     private static long deleteExisting(Connection c) throws SQLException {
+        if (!hasOtherUsers(c)) {
+            long deleted;
+            try (Statement s = c.createStatement()) {
+                try (ResultSet rs = s.executeQuery("SELECT count(*) FROM entitlements")) {
+                    rs.next();
+                    deleted = rs.getLong(1);
+                }
+                s.execute("TRUNCATE entitlements, known_users");
+            }
+            log.info("replace: only synthetic users present, truncated both tables ({} entitlements)", deleted);
+            return deleted;
+        }
         long deleted;
         try (PreparedStatement e = c.prepareStatement("DELETE FROM entitlements WHERE user_id LIKE ?");
              PreparedStatement k = c.prepareStatement("DELETE FROM known_users WHERE user_id LIKE ?")) {
@@ -127,9 +146,23 @@ public final class EntitlementSeeder {
             deleted = e.executeLargeUpdate();
             k.setString(1, PREFIX_PATTERN);
             long deletedKnown = k.executeLargeUpdate();
-            log.info("replace: deleted {} entitlements and {} known_users rows", deleted, deletedKnown);
+            log.info("replace: other users present, deleted {} entitlements and {} known_users rows (the tables keep the "
+                    + "dead rows' space until VACUUM FULL)", deleted, deletedKnown);
         }
         return deleted;
+    }
+
+    private static boolean hasOtherUsers(Connection c) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement(
+                "SELECT EXISTS (SELECT 1 FROM entitlements WHERE user_id NOT LIKE ?) "
+                        + "OR EXISTS (SELECT 1 FROM known_users WHERE user_id NOT LIKE ?)")) {
+            s.setString(1, PREFIX_PATTERN);
+            s.setString(2, PREFIX_PATTERN);
+            try (ResultSet rs = s.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        }
     }
 
     private static long copy(Connection c, Iterable<SyntheticUser> users, String table, String sql,

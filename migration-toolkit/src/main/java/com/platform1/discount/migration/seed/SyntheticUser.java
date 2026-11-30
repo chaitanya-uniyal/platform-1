@@ -1,5 +1,7 @@
 package com.platform1.discount.migration.seed;
 
+import com.platform1.discount.migration.entitlement.RepeatTiers;
+
 import java.time.Instant;
 
 /**
@@ -32,6 +34,6 @@ public record SyntheticUser(
     }
 
     public String repeatTier() {
-        return Tiers.forCountableOrders(countableOrders());
+        return RepeatTiers.forCountableOrders(countableOrders());
     }
 }
