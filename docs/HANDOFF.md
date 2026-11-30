@@ -42,6 +42,15 @@ Initiative 2 sections come after the "Initiative 1 completion audit", before the
   - the PostgreSQL side of the sampler over-counted in two drills (cause [UNVERIFIED]).
 - Never `down -v` without asking. The user's uncommitted `.vscode/settings.json` change is theirs.
 
+**Sweep progress (2026-11-30 23:10 IST):** done and committed: #16 (counters), #41 (strategy gauge), #19 (tier
+thresholds in migration-core `RepeatTiers`), #21 (seed replace truncates), #7 (`ProcessedEventsJanitor`, V10, topic
+retention), #44 + #53 (`config_audit`, V11 triggers), #48 (running-experiment freeze, V11). Next: the Redis budget
+group #1-#5 + #46 (design: track in-flight reservations in Redis so a reload subtracts them; detect a Redis restart by
+`run_id`; check `maxmemory-policy`; a drift reconciler; poll `campaigns` for edits; batch `load.lua`), then #57, #58,
+#50, #56, #52, #8, #9, #17, #35, #36, #42, #24, #26, #33, #32, #6, #14, #11, #49. Flyway is at V11 (local DB at V9:
+the next discount-service start applies V10 and V11). The janitor/guard/audit decisions and errors are in the sweep
+section; it still needs its final write-up.
+
 **Next action:** continue the sweep in the triage order (one fix, its test, one commit each; mark each row in the
 open-issues table as resolved, with the commit). When done: finish the sweep section, run the full suite, stop and
 report. Only after the user's "go": read Initiative 2 Phase 6 in `docs/PLAN.md`, add `## Initiative 2, Phase 6` with a
