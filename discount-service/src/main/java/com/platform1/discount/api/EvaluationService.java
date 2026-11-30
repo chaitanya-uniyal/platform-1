@@ -13,14 +13,18 @@ import com.platform1.discount.rules.EvaluationContext;
 import com.platform1.discount.rules.Pricing;
 import com.platform1.discount.rules.RuleCatalog;
 import com.platform1.discount.rules.RulesEngine;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.stereotype.Service;
 
 /**
@@ -44,6 +48,8 @@ public class EvaluationService {
     private final ExperimentService experiments;
     private final Timer precomputedLatency;
     private final Timer legacyLatency;
+    /** One counter per rule ID, built once. Rule IDs come from the database, so they cannot all be registered up front. */
+    private final Map<String, Counter> itemsByRule = new ConcurrentHashMap<>();
 
     public EvaluationService(EntitlementReader precomputed, LegacyEntitlementReader legacy, ReadPathRouter router,
                              ShadowComparator shadow, RuleCatalog catalog, RulesEngine engine,
@@ -89,7 +95,7 @@ public class EvaluationService {
                 .orElseGet(catalog::allRules);
 
         List<EvaluateResponse.ItemResult> results = price(entitlement, request, rules, now);
-        results.forEach(r -> metrics.counter("discount.items.evaluated", "rule", r.rule()).increment());
+        countByRule(results);
         if (route == Route.LEGACY_WITH_SHADOW) {
             // Same request, same rules, same instant: only the entitlement source differs.
             shadow.submit(userId, entitlement, legacyAnswer.current(), results,
@@ -100,6 +106,19 @@ public class EvaluationService {
                 .map(a -> new EvaluateResponse.ExperimentInfo(a.experimentId(), a.variant().name()))
                 .orElse(null);
         return new EvaluateResponse(userId, results, experiment);
+    }
+
+    /**
+     * {@code discount.items.evaluated{rule}}: one increment per rule per request (not per item), through a cached
+     * counter. The registry lookup it replaces built and sorted a meter ID for each of the 40 items (Phase 8 open issue).
+     */
+    private void countByRule(List<EvaluateResponse.ItemResult> results) {
+        Map<String, Long> perRule = new HashMap<>();
+        for (EvaluateResponse.ItemResult r : results) {
+            perRule.merge(r.rule(), 1L, Long::sum);
+        }
+        perRule.forEach((rule, n) -> itemsByRule
+                .computeIfAbsent(rule, id -> metrics.counter("discount.items.evaluated", "rule", id)).increment(n));
     }
 
     /** Pure: no I/O and no metrics, so the shadow path can call it without side effects. */

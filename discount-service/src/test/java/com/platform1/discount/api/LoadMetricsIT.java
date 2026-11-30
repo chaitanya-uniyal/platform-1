@@ -51,5 +51,9 @@ class LoadMetricsIT {
                 .containsPattern("lettuce_command_completion_seconds_bucket\\{[^}]*command=\"GET\"")
                 .contains("entitlement_lookups_total")
                 .containsPattern("entitlement_db_load_seconds_count(\\{[^}]*})? [1-9]");
+        // One item per request, three requests: counted once per rule per request through the cached counter.
+        double items = scrape.lines().filter(l -> l.startsWith("discount_items_evaluated_total{"))
+                .mapToDouble(l -> Double.parseDouble(l.substring(l.lastIndexOf(' ') + 1))).sum();
+        assertThat(items).isEqualTo(3.0);
     }
 }
