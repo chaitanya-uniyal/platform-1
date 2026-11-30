@@ -2667,6 +2667,13 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
 > cutover step; (4) `parity-sample`: continuous random sampling with a mismatch rate in Prometheus; (5) Prometheus and
 > Grafana wiring; (6) drills on the local stack. Errors go here as they happen.
 
+- 2026-11-30, step 2, `mvn -B -pl migration-core,migration-toolkit -am verify -Dit.test='BackfillCommandsIT,SeedApplicationIT' ...`:
+  `SeedApplicationIT ... No qualifying bean of type 'io.micrometer.prometheusmetrics.PrometheusMeterRegistry' available`.
+  Wrong assumption: adding the Prometheus registry dependency always gives a `PrometheusMeterRegistry` bean. Under
+  `@SpringBootTest`, Spring Boot turns metrics export off (unless `@AutoConfigureObservability`) and supplies a plain
+  in-memory registry. Fix: `MetricsEndpoint` takes the Prometheus registry through an `ObjectProvider` and stays off
+  without one; the commands count into the generic `MeterRegistry`, which always exists.
+
 ---
 
 ## Glossary

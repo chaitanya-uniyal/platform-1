@@ -2,8 +2,11 @@ package com.platform1.discount.migration.backfill;
 
 import com.datastax.oss.driver.api.core.CqlSession;
 import com.platform1.discount.migration.ToolkitCommand;
+import com.platform1.discount.migration.metrics.MetricsEndpoint;
 import com.platform1.discount.migration.scylla.ScyllaEntitlementStore;
 import com.platform1.discount.migration.scylla.ScyllaProperties;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.UUID;
@@ -17,6 +20,8 @@ import org.springframework.stereotype.Component;
  * {@code backfill}: copies PostgreSQL entitlements to ScyllaDB (run {@code scylla-migrate} first). Resumes from its
  * checkpoint; {@code --backfill.restart=true} starts over. On SIGTERM it finishes the current page, saves the
  * checkpoint and exits (Spring's own shutdown hook is off, so the connections stay open until then).
+ * Progress is also served to Prometheus while it runs ({@link MetricsEndpoint}): {@code backfill_rows_copied_total}
+ * and {@code backfill_pages_total}, counted when a page's writes are acknowledged (a replayed page counts again).
  */
 @Component
 public class BackfillCommand implements ToolkitCommand {
@@ -29,14 +34,22 @@ public class BackfillCommand implements ToolkitCommand {
     private final DataSource dataSource;
     private final ObjectProvider<CqlSession> session;
     private final Clock clock;
+    private final MetricsEndpoint metrics;
+    private final Counter rowsCopied;
+    private final Counter pagesCopied;
 
     public BackfillCommand(BackfillProperties properties, ScyllaProperties scylla, DataSource dataSource,
-                           ObjectProvider<CqlSession> session, Clock clock) {
+                           ObjectProvider<CqlSession> session, Clock clock, MeterRegistry registry, MetricsEndpoint metrics) {
         this.properties = properties;
         this.scylla = scylla;
         this.dataSource = dataSource;
         this.session = session;
         this.clock = clock;
+        this.metrics = metrics;
+        this.rowsCopied = Counter.builder("backfill.rows.copied").tag("job", properties.jobId())
+                .description("rows written to ScyllaDB and acknowledged, this run").register(registry);
+        this.pagesCopied = Counter.builder("backfill.pages").tag("job", properties.jobId())
+                .description("pages written to ScyllaDB and acknowledged, this run").register(registry);
     }
 
     @Override
@@ -66,6 +79,7 @@ public class BackfillCommand implements ToolkitCommand {
 
     @Override
     public int run() {
+        metrics.start();
         CqlSession cql = session.getObject();
         CheckpointStore checkpoints = new CheckpointStore(cql, scylla.keyspace(), clock);
         if (properties.restart()) {
@@ -74,7 +88,10 @@ public class BackfillCommand implements ToolkitCommand {
         }
         BackfillJob job = new BackfillJob(new SourcePager(dataSource, properties.queryTimeoutSeconds()),
                 new ScyllaEntitlementStore(cql, scylla.keyspace()), checkpoints, new RateLimiter(properties.rowsPerSecond()),
-                properties.settings(), (page, rows) -> { });
+                properties.settings(), (page, rows) -> {
+                    rowsCopied.increment(rows.size());
+                    pagesCopied.increment();
+                });
         Thread hook = new Thread(() -> stopGracefully(job, STOP_GRACE), "backfill-graceful-stop");
         Runtime.getRuntime().addShutdownHook(hook);
         try {

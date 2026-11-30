@@ -12,7 +12,9 @@ import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.boot.SpringApplication;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.scylladb.ScyllaDBContainer;
 
@@ -34,6 +36,11 @@ class BackfillCommandsIT {
     }
 
     static int run(String... commandAndArgs) {
+        return SpringApplication.exit(start(commandAndArgs));
+    }
+
+    /** Runs the command; the context stays open so its meters can be read (close it with SpringApplication.exit). */
+    static ConfigurableApplicationContext start(String... commandAndArgs) {
         List<String> args = new ArrayList<>(List.of(commandAndArgs));
         String cql = scylla.getContactPoint().getHostString() + ":" + scylla.getContactPoint().getPort();
         args.addAll(List.of(
@@ -43,15 +50,20 @@ class BackfillCommandsIT {
                 "--spring.cassandra.contact-points=" + cql,
                 "--scylla.keyspace=backfill_cmd_it",
                 "--seed.users=3000", "--seed.as-of=2026-11-30T00:00:00Z",
-                "--backfill.page-size=250", "--backfill.sample-share=0.2"));
-        return SpringApplication.exit(SpringApplication.run(MigrationToolkitApplication.class, args.toArray(String[]::new)));
+                "--backfill.page-size=250", "--backfill.sample-share=0.2",
+                "--toolkit.metrics.port=0"));                                    // never the operator's 9464
+        return SpringApplication.run(MigrationToolkitApplication.class, args.toArray(String[]::new));
     }
 
     @Test
     void theOperatorSequenceCopiesVerifiesAndDetectsADifference() {
         assertThat(run("seed")).isEqualTo(ToolkitCommand.OK);
         assertThat(run("scylla-migrate")).isEqualTo(ToolkitCommand.OK);
-        assertThat(run("backfill")).isEqualTo(ToolkitCommand.OK);
+        ConfigurableApplicationContext backfill = start("backfill");
+        MeterRegistry meters = backfill.getBean(MeterRegistry.class);
+        assertThat(meters.get("backfill.rows.copied").counter().count()).isEqualTo(3000);
+        assertThat(meters.get("backfill.pages").counter().count()).isEqualTo(12);   // 3,000 rows / 250
+        assertThat(SpringApplication.exit(backfill)).isEqualTo(ToolkitCommand.OK);
         assertThat(run("backfill")).isEqualTo(ToolkitCommand.OK);           // already DONE: nothing to do
         assertThat(run("backfill-verify")).isEqualTo(ToolkitCommand.OK);
         assertThat(run("reconcile")).isEqualTo(ToolkitCommand.OK);                // a dry run finds nothing to do

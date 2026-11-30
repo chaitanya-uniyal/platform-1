@@ -35,6 +35,16 @@ spring:
     controlconnection:
       timeout: 5s
 
+# Prometheus metrics of the long-running commands (Phase 5), at http://<address>:<port>/metrics while they run.
+toolkit:
+  metrics:
+    address: 127.0.0.1          # local only; 0.0.0.0 in a container
+    port: 9464                  # a second command at the same time: --toolkit.metrics.port=9465; -1 turns it off
+management:
+  metrics:
+    tags:
+      application: migration-toolkit
+
 scylla:
   keyspace: discount
   replication-factor: ${SCYLLA_REPLICATION_FACTOR:1}   # 1 on a laptop (one node); 3 in production

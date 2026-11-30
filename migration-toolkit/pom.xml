@@ -43,6 +43,18 @@
       <groupId>com.platform1</groupId>
       <artifactId>migration-core</artifactId>
     </dependency>
+    <!-- Micrometer meters and a PrometheusMeterRegistry (Phase 5): the parity mismatch rate, and the progress of the
+         long commands, in the same format and tooling as discount-service. Actuator only for Spring Boot's metrics
+         auto-configuration; the toolkit has no web server, so no actuator endpoint is exposed (MetricsEndpoint
+         serves /metrics). Versions from the Spring Boot BOM. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-registry-prometheus</artifactId>
+    </dependency>
     <!-- CQL driver (version in the parent POM): the toolkit uses it directly (bench, backfill checkpoints). -->
     <dependency>
       <groupId>com.scylladb</groupId>
