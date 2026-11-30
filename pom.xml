@@ -154,5 +154,34 @@
         </plugin>
       </plugins>
     </pluginManagement>
+    <plugins>
+      <!-- Coverage data is per build: the JaCoCo files of an EARLIER build are deleted first. Otherwise a partial
+           build (-DskipITs) merged the last full build's integration data and reported coverage it had not measured
+           (Phase 8 open issue). A partial build now reports only what it ran, so its floor check fails honestly;
+           skip it with -Djacoco.skip=true. Version from the Spring Boot parent. -->
+      <plugin>
+        <artifactId>maven-clean-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>drop-old-coverage-data</id>
+            <phase>initialize</phase>
+            <goals><goal>clean</goal></goals>
+            <configuration>
+              <excludeDefaultDirectories>true</excludeDefaultDirectories>
+              <filesets>
+                <fileset>
+                  <directory>${project.build.directory}</directory>
+                  <includes>
+                    <include>jacoco-ut.exec</include>
+                    <include>jacoco-it.exec</include>
+                    <include>jacoco.exec</include>
+                  </includes>
+                </fileset>
+              </filesets>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
   </build>
 </project>
