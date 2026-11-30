@@ -1,7 +1,7 @@
 # Handoff
 
-**Status (2026-11-30 17:30 IST):** Initiative 1 is done. Initiative 2, Phases 1-3 are done. **Waiting for the user's
-"go" before Phase 4** ("Dual-write layer"). Do not start it without that.
+**Status (2026-11-30 18:50 IST):** Initiative 1 is done. Initiative 2, Phases 1-4 are done. **Waiting for the user's
+"go" before Phase 5** ("Parity checker"). Do not start it without that.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` step by step, at production quality, so the user can
 explain and defend every part. The order is Initiative 1 (done), then 2 (in progress), then 3a, then 4. Ask before
@@ -13,34 +13,33 @@ Initiative 2 sections come after the "Initiative 1 completion audit", before the
 `docs/initiative-1-interview-guide/`.
 
 **State.**
-- `migration-toolkit` commands:
-  - `seed`: the PostgreSQL population.
-  - `scylla-migrate`: CQL migrations V1 (entitlements) and V2 (backfill_checkpoint).
-  - `bench-load`, `bench`: the Phase 2 benchmark.
-  - `backfill`, `backfill-verify`: Phase 3.
-- Final `mvn -B clean verify` at 06b2855 (2026-11-30 17:24 IST):
-  - discount-service: 175 unit + 90 integration tests, 94.62% / 81.82% coverage;
-  - migration-toolkit: 33 + 36, 93.77% / 94.42% (floor 93% / 93%);
+- Modules:
+  - `migration-core` (library): `EntitlementRow`, `RowComparison`, `ScyllaEntitlementStore`, CQL migrations V1/V2,
+    the `TestScylla` test-jar.
+  - `discount-service`: the dual-write layer in `dualwrite/`, Flyway V8.
+  - `migration-toolkit`: `seed`, `scylla-migrate`, `bench*`, `backfill*`, `reconcile`.
+- Final `mvn -B clean verify` at 578416a, in a clean git worktree (2026-11-30 18:45 IST):
+  - migration-core: 6 unit + 12 integration tests;
+  - discount-service: 177 + 97, 93.68% / 81.47% coverage;
+  - migration-toolkit: 29 + 26, 93.70% / 94.56%;
   - 18 Python tests OK.
-- Rules every writer of `discount.entitlements` must keep:
-  - `USING TIMESTAMP = version`;
-  - one version = one content;
-  - `updated_at` through `ScyllaEntitlementStore.toCqlPrecision` (truncated to milliseconds);
-  - never mix LWT and plain writes on one row.
-- Inputs for Phase 4, in the HANDBOOK open issues:
-  - the upsert shares a PostgreSQL transaction with `processed_events`;
-  - the ScyllaDB upsert cannot report whether it won;
-  - the tier thresholds are duplicated in `seed/Tiers`;
-  - `toCqlPrecision` must be used by the dual-write path.
+- **Build outside VS Code's reach.** The editor's Java extension compiles into the same `target/classes`. Until its
+  project is refreshed it writes broken classes ("Unresolved compilation problems") that Maven then tests or packages.
+  - For drills and the final verification: `git worktree add --detach <scratchpad>/wt HEAD`, build and run there,
+    then `git worktree remove`.
+  - Check with `command grep -rla 'Unresolved compilation' */target/classes`. The shell's `grep` is a wrapper that
+    skips binary files without `-a`.
 - Local stack:
-  - running: postgres (normal settings; 5,000,000 `usr-*` + 599,962 `lt-*` rows, fingerprint
-    -14276566443153659505031), redis, kafka, prometheus, grafana, scylla (cores 5-6).
-  - ScyllaDB `discount.entitlements` holds the full backfill from drill-2 (5,599,962 rows, verified EQUAL).
-    `backfill_checkpoint` holds the drill jobs.
-  - cassandra is stopped; its volume holds the benchmark data.
+  - postgres: 5,599,962 entitlements; strategy `OLD_ONLY`; outbox empty.
+  - ScyllaDB `discount.entitlements` equal to PostgreSQL (verified by a full reconcile).
+  - redis, kafka, prometheus, grafana: running. cassandra: stopped.
+- Inputs for Phase 5, in the HANDBOOK open issues:
+  - the sweep is PostgreSQL-driven (rows only in ScyllaDB are invisible) and runs on demand;
+  - the toolkit has no metrics endpoint yet (parity must expose a mismatch rate to Prometheus);
+  - the backfill metrics are still to do.
 - Never `down -v` without asking. The user's uncommitted `.vscode/settings.json` change is theirs.
 
-**Next action:** wait for "go". Then read Initiative 2 Phase 4 in `docs/PLAN.md`, add `## Initiative 2, Phase 4` with a
+**Next action:** wait for "go". Then read Initiative 2 Phase 5 in `docs/PLAN.md`, add `## Initiative 2, Phase 5` with a
 `> WORK IN PROGRESS` marker to the HANDBOOK, and follow the loop: announce, build, test, commit. Watch the 16 GB of RAM:
 run only the stores a step needs.
 

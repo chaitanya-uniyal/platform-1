@@ -49,7 +49,9 @@ Initiative 2 (in progress): migration-toolkit (command line) ── seed ──C
   scylla-migrate ──► ScyllaDB discount.entitlements (key user_id; every write USING TIMESTAMP = version; LOCAL_QUORUM)
   bench / bench-load: proof-of-concept PostgreSQL vs Cassandra vs ScyllaDB (infra/bench/poc.sh)
   backfill: keyset pages ──rate limit──► ScyllaDB (USING TIMESTAMP = version) ──► checkpoint (LWT, fenced); backfill-verify
-  next: dual write, parity, read cutover
+  discount-service write path: strategy row (5 s) ─► OLD_ONLY | DUAL_OLD_PRIMARY (PostgreSQL + outbox in one tx ─► relay ─► ScyllaDB)
+                              | DUAL_NEW_PRIMARY (ScyllaDB first, then PostgreSQL) | NEW_ONLY;   reconcile: higher version wins
+  next: parity checker, read cutover
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -141,7 +143,7 @@ first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 M
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-11-30 17:24 IST, `mvn -B clean verify` at 06b2855, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-11-30 18:45 IST, `mvn -B clean verify` at 578416a in a clean git worktree, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -156,7 +158,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I2 P1 Seed realistic data | done: 5,000,000 SYNTHETIC users, top 1% hold 53.67% of writes | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 16 / 10, coverage 95.20% lines, 97.37% branches |
 | I2 P2 Schema design on ScyllaDB | done: V1 table (user_id, write timestamp = version), LOCAL_QUORUM, tombstone policy, benchmark → ScyllaDB | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 28 / 27, coverage 94.02% lines, 94.20% branches (+ 2 experiments run by name) |
 | I2 P3 Migration tool (backfill) | done: 5,599,962 rows copied through a SIGKILL and a SIGTERM, verify EQUAL | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 33 / 36, coverage 93.77% lines, 94.42% branches |
-| I2 P4-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
+| I2 P4 Dual-write layer | done: 4 strategies switched by a row, transactional outbox, reconciliation sweep; outage drill + 225 lost acknowledged writes found and repaired | discount-service 177 / 97 (+ 18 Python), 93.68% / 81.47%; migration-core 6 / 12, 95.74% / 97.30%; migration-toolkit 29 / 26, 93.70% / 94.56% |
+| I2 P5-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -2455,22 +2458,101 @@ transactions and plain writes on one row; (3) letting the framework close the co
 
 ## Initiative 2, Phase 4: Dual-write layer
 
-> WORK IN PROGRESS (started 2026-11-30). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+Every entitlement write in discount-service now goes through a repository with four switchable write strategies, so
+PostgreSQL and ScyllaDB can both be written while the migration is in progress.
+- `discount-service/.../dualwrite/`:
+  - `WriteStrategy`: the four strategies.
+  - `WriteStrategySwitch`: the current strategy, read from a database row, cached for 5 s.
+  - `DualWriteEntitlementRepository`: the write path.
+  - `EntitlementOutbox` and `OutboxRelay`: the transactional outbox and the relay that delivers it.
+  - `ScyllaConnection`: a background, never-blocking connection.
+- Flyway `V8__dual_write.sql`: `migration_settings` and `entitlement_outbox`.
+- `EntitlementEventProcessor` reads the strategy once per event and uses the repository.
+- `migration-toolkit` `reconcile` command (`reconcile/ReconcileJob`): the reconciliation sweep.
+- New module `migration-core`: the code the service and the toolkit share. It holds `EntitlementRow`, the ScyllaDB
+  store, `RowComparison` and the CQL migrations.
+- `infra/dualwrite/outage_drill.sh`.
 
-Plan: a repository abstraction with pluggable write strategies (old only, dual with old primary, dual with new
-primary, new only); partial failure handled by a retry queue or a transactional outbox plus a reconciliation sweep that
-repairs divergence; the strategy switched by configuration with no redeploy.
+### Why it exists
+Expand-and-contract needs a period in which both stores receive every write. The old store remains the source of
+truth until the new one has proven itself (parity, Phase 5), and then the roles swap. The hard part is a write that
+succeeds in one store and fails in the other. Without a plan for that, the stores drift apart silently, and the
+migration's last step would cut over to wrong data.
 
-Steps: (1) `migration-core` library module (the code discount-service and the toolkit share); (2) the strategy switch
-and the dual-write repository in discount-service's write path, with a transactional outbox; (3) the outbox relay and
-metrics; (4) the reconciliation sweep (toolkit command); (5) failure drill on the local stack (ScyllaDB stopped while
-order events flow); (6) finish this section.
+### How it works
+| Strategy | Writes | The event fails if | Partial failure handled by |
+|---|---|---|---|
+| `OLD_ONLY` | PostgreSQL | PostgreSQL fails | (nothing to handle) |
+| `DUAL_OLD_PRIMARY` | PostgreSQL + an outbox row, **one transaction**; ScyllaDB after the commit | PostgreSQL fails (ScyllaDB never fails it) | the outbox: a relay retries until ScyllaDB acknowledges |
+| `DUAL_NEW_PRIMARY` | ScyllaDB first, then PostgreSQL, in the event's transaction | either fails | Kafka redelivery; rewriting ScyllaDB is harmless (`USING TIMESTAMP = version`) |
+| `NEW_ONLY` | ScyllaDB (dedupe and known users stay in PostgreSQL) | ScyllaDB fails | Kafka redelivery |
 
-Deviation from the plan's module table (recorded as a decision): the plan puts the dual-write repository in
-`migration-toolkit`, but it must run inside discount-service (the Kafka consumer is the write path), and the toolkit is
-an executable Spring Boot application whose components the service would scan. So the shared code moved to a new
-library module, `migration-core`, and the dual-write repository lives in discount-service, built on it.
+- **The transactional outbox** (`DUAL_OLD_PRIMARY`). In the same PostgreSQL transaction as the entitlement, the service
+  inserts the row it owes ScyllaDB. Either both commit or neither does, so "written in the old store" and "owed to the
+  new store" can never disagree. After the commit the ScyllaDB write is sent asynchronously; when ScyllaDB acknowledges
+  it, the outbox row is deleted. Whatever is left (ScyllaDB down, a timeout, the process killed right after the
+  commit) is delivered by the relay. The relay claims due rows with a lease (`UPDATE ... FOR UPDATE SKIP LOCKED
+  RETURNING`, so two instances never take the same row), retries with exponential backoff, and keeps passing while
+  batches are full. Delivery is at-least-once; the write is idempotent.
+- **Why the new-primary strategies need no outbox.** There, ScyllaDB is written first and must succeed, inside the
+  event's transaction. If anything fails, the transaction rolls back, including the dedupe row, so Kafka redelivers
+  the event and the whole thing is redone. The repeated ScyllaDB write changes nothing. Kafka is the retry queue.
+- **Switching without a redeploy.** The strategy is a row in `migration_settings` (a CHECK constraint allows only the
+  four values). Each instance caches it for 5 s and reloads in the background. A failed load keeps the last strategy:
+  a database blip must never move writes between stores. Before the first load, the strategy is `OLD_ONLY`.
+  Rollback is setting the previous value.
+- **The reconciliation sweep** (`reconcile`). It walks PostgreSQL in keyset pages, looks each page up in ScyllaDB and
+  classifies every row:
+  - missing in new;
+  - stale in new;
+  - newer in new;
+  - same version, different content.
 
+  It repairs by moving the **higher version** to the side that lacks it. Both stores refuse older versions, so a
+  repair can never move a row backwards, whichever store is primary. A same-version conflict is only reported:
+  which side is right is a person's decision. The sweep is a dry run unless `--reconcile.repair=true`.
+- **ScyllaDB never blocks the write path.** The connection is made in the background, only when something needs it
+  (`OLD_ONLY` never connects), at most once per retry interval. Spring Boot's Cassandra auto-configuration is
+  excluded, because its health indicator would have made the service unready whenever ScyllaDB was down.
+- Metrics:
+  - `entitlement.write.strategy{strategy}`;
+  - `entitlement.outbox.pending` and `entitlement.outbox.oldest.age` (the lag of the new store);
+  - `entitlement.outbox.delivered` / `.failed`;
+  - `entitlement.dualwrite.new{path,result}`;
+  - `entitlement.store.new.connected`.
+
+```bash
+docker exec infra-postgres-1 psql -U discount -d discount -c \
+  "UPDATE migration_settings SET setting_value = 'DUAL_OLD_PRIMARY', updated_at = now() WHERE setting_key = 'entitlement-write-strategy'"
+java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar reconcile --spring.profiles.active=local   # dry run
+java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar reconcile --spring.profiles.active=local --reconcile.repair=true
+infra/dualwrite/outage_drill.sh <run-name>   # build in a directory VS Code does not compile into (Errors)
+```
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| Dual-write repository in discount-service; shared code in a new library module `migration-core` | The plan's layout: the repository in `migration-toolkit` | **Deviation from the plan.** The write path is the service's Kafka consumer, and the toolkit is an executable Spring Boot application whose components the service would scan. A plain library shared by both keeps one implementation of the store and its rules |
+| Transactional outbox for `DUAL_OLD_PRIMARY` | An in-memory retry queue; writing ScyllaDB inside the PostgreSQL transaction | An in-memory queue is lost with the process. Writing ScyllaDB before the commit would let a ScyllaDB outage fail production writes, or leave ScyllaDB ahead of a rolled-back PostgreSQL |
+| Kafka redelivery as the retry for the new-primary strategies | An outbox in ScyllaDB | The event's transaction already rolls back on failure, and the ScyllaDB write is idempotent, so the existing retry topic redoes everything. One less moving part |
+| Strategy as a database row, cached 5 s, last value kept on failure | A config property (needs a restart); the existing `feature_flags` table | The plan asks for no redeploy. `feature_flags` holds percentages, not a four-way choice. Same refresh rules as the Initiative 1 flags |
+| Reconciliation: the higher version wins, in either direction; conflicts reported only | Always copy old → new; auto-resolve conflicts | Both stores refuse older versions, so the merge is safe whoever is primary. A same-version conflict means a broken writer or corruption, and guessing would hide it |
+| Relay: lease-based claim with SKIP LOCKED, exponential backoff capped at 60 s, keep passing while batches are full | A long transaction holding row locks; a fixed interval | Several instances never deliver the same row at once, and a dead relay's rows come back when the lease ends. A fixed 200 rows per 2 s would cap draining at about 100 rows/s |
+| ScyllaDB session built by the service in the background; Boot's Cassandra auto-configuration excluded | Boot's lazy session bean | Boot's bean would block the first caller for the connect timeout, and its health indicator would tie readiness to ScyllaDB |
+| The strategy is read once per event | Read at each step | A switch must never split one event across two strategies |
+| `DUAL_NEW_PRIMARY` and `NEW_ONLY` read the current state from ScyllaDB | Always read PostgreSQL | Once ScyllaDB is the source of truth, staleness must be decided against it (tested: `NEW_ONLY` rejects v8 after ScyllaDB has v9) |
+
+### Wrong assumptions and what actually happened
+| Assumed | What was true |
+|---|---|
+| An acknowledged ScyllaDB write is durable | On one replica with `commitlog_sync: periodic` (10 s), 225 acknowledged writes were lost when ScyllaDB stopped uncleanly about 1 s later. The outbox had already deleted them (its guarantee ends at the acknowledgement); the reconciliation sweep found and repaired them |
+| The intermittent `NoClassDefFoundError: CqlSession` came from a stale incremental compile | VS Code's Java extension was compiling into the same `target/classes` with a classpath that lacked the new dependency, and overwrote Maven's classes (`javap` showed "Unresolved compilation problems") |
+| My guard `grep -rl 'Unresolved compilation'` checked the class files | In this shell `grep` is a wrapper that skips binary files unless given `-a`; the guard checked nothing |
+| A module can be built alone (`-pl discount-service`) | It needs its sibling `migration-core` from the reactor (`-am`), and so does Phase 8's `run.sh` |
+| `@BeforeAll` runs after Spring asks `@DynamicPropertySource` for values | It runs before; the container must start in a static initializer |
+
+### Errors and problems faced
 - 2026-11-30, step 2, `mvn -B verify -pl discount-service -Dit.test=DualWriteIT ...`: `Could not find artifact
   com.platform1:platform-1:pom:0.1.0-SNAPSHOT`. A module built alone resolves its sibling `migration-core` from
   `~/.m2`, where it is not installed. Fix: build in the reactor (`-pl discount-service -am`). The same applied to
@@ -2513,6 +2595,69 @@ library module, `migration-core`, and the dual-write repository lives in discoun
   the acknowledgement; the reconciliation sweep caught it. `reconcile --reconcile.repair=true` repaired 225, the
   verification run found all 5,599,962 equal (exit 0).
 
+### Failure experiments
+The plan's hard case: a write that succeeds in one store and fails in the other.
+- **ScyllaDB down during `DUAL_OLD_PRIMARY`, on the local stack** (`docs/data/i2-phase-4-dualwrite-outage-drill-2026-11-30.txt`):
+  5,000 events were all processed while ScyllaDB was stopped (PostgreSQL written, nothing dead-lettered). The outbox
+  held 5,000 owed writes, and it drained 5 s after ScyllaDB was healthy.
+- **What the outbox could not cover:** the full reconcile then found 225 rows stale in ScyllaDB. They were writes
+  ScyllaDB had acknowledged and lost in its unclean stop (Wrong assumptions). The repair fixed them, and verification
+  found all 5,599,962 rows equal.
+- **Tests** (`DualWriteIT`, real PostgreSQL and ScyllaDB, outages made with `docker pause`):
+  - ScyllaDB down: the event is applied anyway, an outbox row is kept, the relay backs off and then delivers.
+  - A crash right after the commit: an outbox row with no ScyllaDB write is delivered by the relay.
+  - ScyllaDB down in `DUAL_NEW_PRIMARY`: the event fails with nothing recorded, then succeeds on retry.
+  - Switching strategy by a row, without a restart.
+- **Is the outbox test real?** Mutation: replace the outbox with a best-effort write after the commit. Exactly the
+  outage test failed (`:149`, no outbox row).
+- **The sweep** (`ReconcileIT`): one of each divergence class injected, each counted exactly (3, 2, 2, 1), all repaired
+  except the conflict. A plain DELETE in ScyllaDB hides the row from every repair (its tombstone carries the server
+  clock); the repair counter counts writes sent, and the following dry run is the proof.
+
+### Measurements
+Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB VM), 2026-11-30, SYNTHETIC data.
+
+| What | Result |
+|---|---|
+| 5,000 events, ScyllaDB up | processed in 5 s (one consumer, concurrency 3), outbox empty afterwards |
+| 5,000 events, ScyllaDB stopped | processed in 4 s; 5,000 outbox rows; `entitlement.outbox.oldest.age` 3.4 s when sampled |
+| Outbox drain after recovery | 5 s for 5,000 rows |
+| Full reconcile, 5,599,962 rows, no rate limit | 68 s (18:35:03-18:36:11) |
+| Tests at the end of the phase | see the Start here status table |
+
+### Where it differs from production
+**First, the honest frame (the plan's words):** your dataset is millions of rows, not billions. You have no real
+hot-partition traffic, no multi-datacenter replication and no data-governance review. The production version:
+- **One ScyllaDB replica.** With RF 3 and `LOCAL_QUORUM`, two replicas acknowledge each write, so one node's lost tail
+  is recovered from the others (read repair, repair). Here a single unclean stop lost 225 acknowledged writes. Teams
+  that need an acknowledgement to be durable on one node use `commitlog_sync: batch`, at a latency cost.
+- **One service instance.** The relay's lease and SKIP LOCKED are designed for several instances, but only one ran.
+- **The sweep is a one-off batch command,** driven by PostgreSQL. Production runs it continuously, alongside the
+  parity metrics (Phase 5), and also scans ScyllaDB for rows PostgreSQL does not have.
+- **The strategy row has no audit trail** and no guard against `NEW_ONLY` before reads are cut over (Phase 6), only a warning log.
+- **The event mix was synthetic:** one event per user per batch, no hot users, no concurrent updates to one key during the outage.
+
+### Defend it
+1. **What happens if a dual write half-succeeds?** In `DUAL_OLD_PRIMARY` the write to ScyllaDB is recorded in an
+   outbox row in the same PostgreSQL transaction, so it cannot be forgotten. A relay retries until ScyllaDB
+   acknowledges it. ScyllaDB being down never fails the event: I stopped it during 5,000 events, and all of them were
+   processed and later delivered.
+2. **And if ScyllaDB acknowledges a write and then loses it?** The outbox cannot see that, which is why the plan pairs
+   it with a reconciliation sweep. My drill hit exactly this: 225 acknowledged writes lost by a single node's unclean
+   stop. The sweep found them and repaired them. In production, RF 3 with quorum writes makes this far rarer.
+3. **How is it repaired without making things worse?** Every write carries a version, and both stores refuse older
+   versions. So the repair always moves the higher version to the side that lacks it, whichever store is primary. A
+   same-version conflict is reported, not guessed.
+4. **How do you switch strategy?** A row update, picked up by every instance within about 5 s. A failed read keeps the
+   last strategy. Rollback is setting the previous value.
+5. **Why no outbox when ScyllaDB is primary?** The ScyllaDB write happens first, inside the event's transaction. Any
+   failure rolls everything back, and Kafka redelivers. The repeated write is harmless.
+6. **What did you get wrong?** I believed an acknowledgement meant durable, and I trusted a check that checked nothing
+   (a `grep` that skipped binary files). Both were caught by measuring instead of assuming.
+
+Easy to get wrong: (1) writing the new store before the old store's commit (an outage then fails production writes);
+(2) treating an empty outbox as "the stores agree"; (3) repairing by deleting a row in a timestamped store.
+
 ---
 
 ## Glossary
@@ -2535,6 +2680,7 @@ library module, `migration-core`, and the dual-write repository lives in discoun
 | Circuit breaker | Stops calling a dependency for a while after it fails repeatedly, then tries again; not built here (only a bulkhead and timeouts) |
 | Closed model (load test) | A fixed number of virtual users, each waiting for its reply before the next request; it sends less when the server slows down |
 | Collation | The rules a database uses to sort text. This one is `en_US.utf8`, not byte order, so "key order" means the collation's order (it matters for key-ordered paging) |
+| Commit log sync (periodic vs batch) | When a store's commit log reaches disk. Periodic (ScyllaDB's default, 10 s) acknowledges a write before it is on disk, so one node can lose its last seconds; batch waits for the disk first |
 | Compaction (LSM stores) | Background merging of SSTables into fewer, larger ones, dropping overwritten and expired data. Size-tiered merges similar-sized files; leveled keeps each row in about one file per level (fewer files per read, more rewriting) |
 | Compensation | Undoing a step that already happened (here: `release` a Redis reservation) |
 | Conditional update | An `UPDATE ... WHERE <condition>` whose affected-row count tells you if the condition held |
@@ -2551,8 +2697,10 @@ library module, `migration-core`, and the dual-write repository lives in discoun
 | Deadlock | Two transactions each waiting for a lock the other holds; avoided by a consistent lock order |
 | Differential test | Runs the new code and the old code it replaces on the same inputs and requires identical answers |
 | Dropped iteration (k6) | A request an open-model test should have started on schedule but could not (no free virtual user); the run is then INVALID here |
+| Dual write | Writing every change to both the old and the new store during a migration, with one of them the source of truth |
 | Epoch / fencing token | A number that identifies a version of some state; an action carrying an old one is refused |
 | Exactly-once effects | The result is as if each message was applied once, even if it was delivered several times |
+| Expand and contract | Migrating in reversible steps: add the new thing alongside the old (expand), move traffic over, then remove the old (contract) |
 | Exposure | The record that a user was assigned to a variant (here: one row per user per experiment) |
 | Failsafe / Surefire | Maven plugins: Surefire runs unit tests (`*Test`, `*Tests`), Failsafe runs `*IT` integration tests in `verify` |
 | Failure detector | How nodes decide another node is down from missed heartbeats; here it took about 23 s, and until then requests to the dead node wait for timeouts |
@@ -2576,6 +2724,7 @@ library module, `migration-core`, and the dual-write repository lives in discoun
 | Kill switch | A flag change that moves all traffic back to the old path at once; here `rollout_pct = 0`, seen by each instance within about the 5 s flag refresh |
 | Knee | The load at which latency stops being flat and starts climbing steeply; capacity is usually quoted just below it |
 | Last-write-wins (write timestamp) | Cassandra-style stores keep, per cell, the value with the highest write timestamp; here the timestamp is set to the entitlement version |
+| Lease (claiming work) | Taking a work item by pushing its due time into the future; if the worker dies, the item becomes due again when the lease ends |
 | Lightweight transaction (LWT) | A conditional CQL write (`IF ...`) made safe by Paxos: several round trips; measured 3-4x slower at p50 than a plain write |
 | Little's law | Items in a system = arrival rate × time each spends; e.g. 3,000/s × 0.25 ms = 0.75 requests in flight on average |
 | Liveness / readiness probe | Health endpoints: "restart me if this fails" / "don't send me traffic yet" |
@@ -2607,6 +2756,7 @@ library module, `migration-core`, and the dual-write repository lives in discoun
 | Read committed | PostgreSQL's default isolation: each statement sees data committed before it began |
 | Read repair | A read that finds replicas disagreeing writes the newest value back to the stale ones |
 | Read timeout | How long to wait for a response once connected (500 ms for the order service); after it, the call is given up |
+| Reconciliation sweep | A job that compares two stores row by row and repairs what differs |
 | `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
 | Replication factor (RF) | How many copies of each row the cluster keeps (1 on the laptop, 3 in production) |
 | Row lock | A lock PostgreSQL holds on a row being updated, until the transaction ends |
@@ -2617,6 +2767,7 @@ library module, `migration-core`, and the dual-write repository lives in discoun
 | Shadow traffic | Running the new path on real requests in the background, serving the old answer, and counting where they disagree (`discount_shadow_mismatch_total`) |
 | Shard (ScyllaDB/Seastar) | One CPU core with its own memory and slice of the data; requests are best sent straight to the owning shard (a shard-aware driver does) |
 | Single-flight | Only one caller loads a missing key; concurrent callers wait for that result |
+| SKIP LOCKED | A `SELECT ... FOR UPDATE` option that skips rows other transactions have locked, so several workers can take different rows from one queue table |
 | Snapshot event | An event carrying the full current state (count + version), not a change |
 | SplitMix64 | A small, fast 64-bit mixing function. Hashing (seed, rank, purpose) with it gives each user its own repeatable random numbers |
 | SSTable | An immutable sorted file on disk in an LSM store; writes go to memory, then are flushed to new SSTables |
@@ -2628,6 +2779,7 @@ library module, `migration-core`, and the dual-write repository lives in discoun
 | Testcontainers | Starts real Docker containers (PostgreSQL, Redis, Kafka) for tests |
 | Token bucket | A rate limiter that adds permits at a fixed rate up to a cap; a caller waits when none are left |
 | Tombstone | The marker a delete (or an expired TTL) writes in a Cassandra-style store; it shadows older data until compaction removes it after gc_grace_seconds |
+| Transactional outbox | Recording a message or write you owe another system in the same database transaction as the change itself, and delivering it afterwards; both commit or neither does |
 | TTL | Time to live: how long a cache entry is kept |
 | Two-proportion z-test | Compares two conversion rates using the normal approximation |
 | Unique constraint | A database rule that no two rows share a value; the last line of defence against duplicates |
@@ -2661,13 +2813,13 @@ library module, `migration-core`, and the dual-write repository lives in discoun
 | One Micrometer counter lookup per item remains on the evaluate path | Small (not profiled separately, [TBD]); register the counters once | Phase 8 |
 | A partial build (`-DskipITs`, `-DskipTests`) merges an older JaCoCo data file | Only a full `verify` is a coverage measurement (CI always runs it) | Phase 8 |
 | 16 GB RAM may be tight for the Initiative 2 stack (PostgreSQL, Redis, Kafka, ScyllaDB, Dragonfly, Prometheus, Grafana) | Start only what each phase needs | Initiative 2 |
-| Tier thresholds duplicated in `migration-toolkit` (`seed/Tiers`) and discount-service (`RepeatTier`) | A threshold change in one place silently makes seeded tiers wrong; `SyntheticPopulationTest#tierThresholdsMatchDiscountService` pins the values but cannot see the service. Add a cross-module test once the modules depend on each other (Phase 4) | I2 Phase 1 |
-| The entitlement upsert shares a PostgreSQL transaction with the `processed_events` dedupe insert | ScyllaDB has no multi-table transactions; the dual-write design must keep "applied once" another way | I2 Phase 1 → Phase 4 |
+| Tier thresholds duplicated in `migration-toolkit` (`seed/Tiers`) and discount-service (`RepeatTier`) | A threshold change in one place silently makes seeded tiers wrong; `SyntheticPopulationTest#tierThresholdsMatchDiscountService` pins the values but cannot see the service. Still open after Phase 4: the modules now share `migration-core`, but neither the toolkit nor core depends on the service | I2 Phase 1 |
+| The entitlement upsert shares a PostgreSQL transaction with the `processed_events` dedupe insert | Handled in Phase 4: the dedupe table stays in PostgreSQL in every strategy; with ScyllaDB primary its write happens inside that transaction and a rollback is redone by Kafka. Removing PostgreSQL entirely would need a new dedupe store | I2 Phase 1 → Phase 4 |
 | `seed --seed.replace=true` doubles both tables until `VACUUM FULL` | Local disk only; the storage numbers must be read after a fresh seed or a `VACUUM FULL` | I2 Phase 1 |
 | The database collation is `en_US.utf8`, so primary-key order is not byte order | Resolved in Phase 3: the backfill pages with the database's own ordering and never compares keys in Java (`BackfillJobIT` checks the order) | I2 Phase 1 → Phase 3 |
 | Read-to-write ratio of the workload unknown | The read skew is the model's, not measured traffic ([TBD]); the Phase 2 benchmark assumed 95/5 | I2 Phase 1 |
 | Every writer of `discount.entitlements` must use `USING TIMESTAMP = version`, and one version must mean one content | A server-timestamped write wins forever; a same-version conflict merges cells. Only convention and tests enforce it | I2 Phase 2 → Phase 3, 4 |
-| The ScyllaDB upsert cannot report whether it won (PostgreSQL's does) | discount-service uses that result to decide cache invalidation; the dual-write path must invalidate always | I2 Phase 2 → Phase 4 |
+| The ScyllaDB upsert cannot report whether it won (PostgreSQL's does) | Handled in Phase 4: in the new-primary strategies staleness is decided by reading ScyllaDB first, and a write that loses a race is harmless | I2 Phase 2 → Phase 4 |
 | Tombstone purge on ScyllaDB 2026.3.6 not understood: a tombstone survived compaction with `gc_grace_seconds = 0` and no propagation delay | The resurrection risk was not reproduced; cause [UNVERIFIED] | I2 Phase 2 |
 | No repair schedule | Needed at least once per `gc_grace_seconds` with RF > 1 | I2 Phase 2 → Initiative 4 |
 | Benchmark gaps: one node per store, data in memory, 2 runs, assumed 95/5 mix, untuned PostgreSQL, no scale-out, no money cost; neither CQL store used both cores at 40,000/s ([UNVERIFIED] why) | The store decision rests partly on the plan's premise, not on our numbers | I2 Phase 2 |
@@ -2676,6 +2828,12 @@ library module, `migration-core`, and the dual-write repository lives in discoun
 | The backfill has no metrics (logs and the checkpoint row only) | Progress cannot be graphed or alerted on; add with the Phase 5 metrics endpoint | I2 Phase 3 → Phase 5 |
 | The backfill's rate limit was shown only against an idle source; page size and rate not tuned | Its effect on live p99 is [TBD] | I2 Phase 3 |
 | One backfill job copies the whole key space sequentially | About 280 s here; billions of rows need parallel key ranges | I2 Phase 3 |
+| ScyllaDB runs as one replica with `commitlog_sync: periodic` | An unclean stop lost 225 acknowledged writes (repaired by the sweep); production needs RF 3 + quorum, or batch sync | I2 Phase 4 |
+| `NEW_ONLY` can be set before reads are cut over (only a warning log) | Reads from PostgreSQL would go stale; Phase 6 must add the guard | I2 Phase 4 → Phase 6 |
+| The strategy gauge shows the strategy of the last event, not of the database row (the switch loads on use) | After a switch, an idle instance's gauge lags until its next event | I2 Phase 4 |
+| The reconcile sweep is driven by PostgreSQL and runs on demand; its repair counter counts writes sent | Rows only in ScyllaDB are not visited; a shadowed repair still counts (verify with a dry run). Phase 5 adds the full scan and continuous checks | I2 Phase 4 → Phase 5 |
+| VS Code's Java extension compiles into the same `target/classes` and lacked the new dependency | It wrote broken classes that Maven then tested or packaged; drills and the final verification build in a separate git worktree. Refresh the editor's Java project | I2 Phase 4 |
+| No audit trail for strategy changes (a SQL UPDATE) | Who switched, and why, is not recorded | I2 Phase 4 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |
 | Large campaigns: `load.lua` loads every user key in one call | Needs batching; the size where it becomes a problem is not measured ([TBD]) | Phase 5 |
 | Only one RUNNING experiment (V5 index); no layers | Experiments run one after another | Phase 6 |
