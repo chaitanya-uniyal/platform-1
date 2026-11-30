@@ -72,6 +72,23 @@ public class CachingEntitlementReader implements EntitlementReader {
         return singleFlight.get(userId);
     }
 
+    /** A cache hit if there is one, otherwise the database; never writes the cache and is not counted as a lookup. */
+    @Override
+    public Optional<Entitlement> peek(String userId) {
+        try {
+            CacheLookup lookup = cache.get(userId);
+            if (lookup instanceof CacheLookup.Hit hit) {
+                return Optional.of(hit.entitlement());
+            }
+            if (lookup instanceof CacheLookup.NegativeHit) {
+                return Optional.empty();
+            }
+        } catch (RuntimeException e) {
+            log.debug("Cache read failed in peek for user {}, using the database", userId, e);
+        }
+        return repository.find(userId);
+    }
+
     /** Called after a write (Phase 4). Delete rather than overwrite: an older writer can never clobber a newer value. */
     public void invalidate(String userId) {
         try {

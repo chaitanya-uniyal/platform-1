@@ -99,7 +99,7 @@ public class EvaluationService {
         if (route == Route.LEGACY_WITH_SHADOW) {
             // Same request, same rules, same instant: only the entitlement source differs.
             shadow.submit(userId, entitlement, legacyAnswer.current(), results,
-                    () -> precomputed.find(userId).orElseGet(() -> Entitlement.initial(userId, now)),
+                    () -> precomputed.peek(userId).orElseGet(() -> Entitlement.initial(userId, now)),   // no cache fill
                     shadowEntitlement -> price(shadowEntitlement, request, rules, now));
         }
         EvaluateResponse.ExperimentInfo experiment = assignment

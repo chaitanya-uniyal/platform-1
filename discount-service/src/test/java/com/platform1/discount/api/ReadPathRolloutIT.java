@@ -71,7 +71,11 @@ class ReadPathRolloutIT {
     }
 
     private static void await(DoubleSupplier value, double atLeast) throws InterruptedException {
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        await(value, atLeast, Duration.ofSeconds(5));
+    }
+
+    private static void await(DoubleSupplier value, double atLeast, Duration timeout) throws InterruptedException {
+        long deadline = System.nanoTime() + timeout.toNanos();
         while (value.getAsDouble() < atLeast && System.nanoTime() < deadline) {
             Thread.sleep(20);
         }
@@ -126,8 +130,12 @@ class ReadPathRolloutIT {
         double comparisons = count("discount.shadow.comparisons");
         evaluate("rp-lost").andExpect(status().isOk());
         await(() -> count("discount.shadow.comparisons"), comparisons + 1);
+        // Decided at the recheck (rollout.shadow-recheck-delay, 10 s): the event never arrives, so not lag.
+        await(() -> count("discount.shadow.mismatch", "reason", "first_order", "cause", "unexpected"), before + 1,
+                Duration.ofSeconds(20));
         assertThat(count("discount.shadow.mismatch", "reason", "first_order", "cause", "unexpected"))
                 .isEqualTo(before + 1);
+        assertThat(count("discount.shadow.mismatch", "reason", "first_order", "cause", "lag")).isZero();
     }
 
     @Test

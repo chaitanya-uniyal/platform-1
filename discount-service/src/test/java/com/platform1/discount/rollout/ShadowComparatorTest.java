@@ -7,6 +7,9 @@ import com.platform1.discount.entitlement.Entitlement;
 import com.platform1.discount.entitlement.RepeatTier;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -46,9 +49,10 @@ class ShadowComparatorTest {
     @Test
     void everyMismatchSeriesExistsAtZeroBeforeTheFirstEvent() {
         // Prometheus increase() cannot see the first increment of a series that first appears at 1.
-        assertThat(metrics.find("discount.shadow.mismatch").counters()).hasSize(5);
+        assertThat(metrics.find("discount.shadow.mismatch").counters()).hasSize(7);
         for (String reason : List.of("first_order", "repeat_tier")) {
             assertThat(mismatches(reason, "definition")).isZero();
+            assertThat(mismatches(reason, "lag")).isZero();
             assertThat(mismatches(reason, "unexpected")).isZero();
         }
         assertThat(mismatches("price", "unexpected")).isZero();
@@ -98,6 +102,31 @@ class ShadowComparatorTest {
         Entitlement placed = ent(false, RepeatTier.BRONZE);
         direct.submit("u1", placed, placed, price(placed), () -> ent(true, RepeatTier.NONE),
                 ShadowComparatorTest::price);
+        assertThat(mismatches("first_order", "unexpected")).isEqualTo(1);
+    }
+
+    @Test
+    void aMismatchThePrecomputedPathCatchesUpOnIsLagNotABug() {
+        Entitlement placed = ent(false, RepeatTier.BRONZE);         // the user's first order, just placed
+        Deque<Entitlement> reads = new ArrayDeque<>(List.of(
+                ent(true, RepeatTier.NONE),                         // first look: the Kafka event is not applied yet
+                ent(false, RepeatTier.BRONZE)));                    // recheck: the consumer has caught up
+        direct.submit("u1", placed, placed, price(placed), reads::pop, ShadowComparatorTest::price);
+
+        assertThat(mismatches("first_order", "lag")).isEqualTo(1);
+        assertThat(mismatches("first_order", "unexpected")).isZero();
+    }
+
+    @Test
+    void theRecheckRunsLaterNotInline() {
+        List<Runnable> later = new ArrayList<>();
+        ShadowComparator deferred = new ShadowComparator(Runnable::run, later::add, metrics);
+        Entitlement placed = ent(false, RepeatTier.BRONZE);
+        deferred.submit("u1", placed, placed, price(placed), () -> ent(true, RepeatTier.NONE), ShadowComparatorTest::price);
+
+        assertThat(totalMismatches()).isZero();                     // nothing decided yet
+        assertThat(later).hasSize(1);
+        later.get(0).run();
         assertThat(mismatches("first_order", "unexpected")).isEqualTo(1);
     }
 

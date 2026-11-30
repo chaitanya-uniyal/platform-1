@@ -10,10 +10,12 @@ import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
@@ -37,20 +39,22 @@ import org.springframework.stereotype.Component;
  * </ul>
  * Tag {@code cause}: the legacy path deliberately keeps the old definition (every order counts), so some
  * disagreement is expected. The caller passes {@code expected}: the same order history re-read under the current
- * definition (ADR 0001). If the shadow equals it, the disagreement is {@code definition} (the documented change);
- * otherwise it is {@code unexpected} (a precomputed bug, or the precomputed path lagging behind the order). Canary
- * steps are gated on {@code cause=unexpected}.
+ * definition (ADR 0001). If the shadow equals it, the disagreement is {@code definition} (the documented change).
+ * Otherwise the precomputed entitlement is read again {@code rollout.shadow-recheck-delay} later: if it has caught up
+ * with {@code expected}, the cause is {@code lag} (the order's Kafka event had not been applied yet); if not,
+ * {@code unexpected} (a real bug). Canary steps are gated on {@code cause=unexpected}. (Before the recheck, lag and
+ * bugs were one series: Phase 7 open issue.) A {@code price} mismatch is always {@code unexpected}.
  *
  * <p>Rules for a shadow, all enforced here: it never slows the served request (it runs on its own small pool), it
  * never fails it (every exception is caught and counted), and it never piles up (a bounded queue; when it is full
  * the comparison is skipped and counted). It has no user-visible side effects: pricing is pure and no exposure is
- * logged. The shadow's entitlement lookup is the ordinary precomputed read, so it does fill the Redis cache
- * (idempotent cache-aside) and counts in {@code entitlement.cache}; that warms the cache before the canary, on purpose.
+ * logged. The shadow's lookup is {@code EntitlementReader.peek}: it uses a cache hit but never fills the cache, so the
+ * canary's latency is measured cold, as the users it moves will see it (it used to warm the cache, Phase 7 open issue).
  *
  * <p>Metrics, all registered at start so that Prometheus sees every series at 0 before the first event
  * ({@code increase()} cannot count the first increment of a series that appears already at 1):
  * {@code discount.shadow.comparisons} (completed comparisons, counted after their mismatch, so a test that waits
- * for N comparisons sees every mismatch of those N), {@code discount.shadow.mismatch{reason,cause}} (Prometheus
+ * for N comparisons sees every mismatch of those N, except lag/unexpected ones, which are counted at the recheck), {@code discount.shadow.mismatch{reason,cause}} (Prometheus
  * {@code discount_shadow_mismatch_total}), {@code discount.shadow.errors}, {@code discount.shadow.skipped}.
  * Mismatches are logged with the user ID, at most 10 per second.
  */
@@ -60,9 +64,11 @@ public class ShadowComparator {
     private static final Logger log = LoggerFactory.getLogger(ShadowComparator.class);
     private static final int MAX_LOGS_PER_SECOND = 10;
     static final String[] REASONS = {"first_order", "repeat_tier", "price"};
-    static final String[] CAUSES = {"definition", "unexpected"};
+    static final String[] CAUSES = {"definition", "lag", "unexpected"};
 
     private final Executor executor;
+    /** Runs a recheck after rollout.shadow-recheck-delay (a scheduler in production, immediate in tests). */
+    private final Consumer<Runnable> recheckLater;
     private final Counter comparisons, errors, skipped;
     private final Map<String, Counter> mismatch = new HashMap<>();
     private final AtomicLong logWindow = new AtomicLong();
@@ -75,19 +81,24 @@ public class ShadowComparator {
                     Thread t = new Thread(r, "shadow-compare");
                     t.setDaemon(true);
                     return t;
-                }, new ThreadPoolExecutor.AbortPolicy()), metrics);
+                }, new ThreadPoolExecutor.AbortPolicy()), delayed(props), metrics);
     }
 
-    /** Test seam: a direct executor makes comparisons synchronous. */
+    /** Test seam: a direct executor makes comparisons synchronous, and rechecks run at once. */
     ShadowComparator(Executor executor, MeterRegistry metrics) {
+        this(executor, Runnable::run, metrics);
+    }
+
+    ShadowComparator(Executor executor, Consumer<Runnable> recheckLater, MeterRegistry metrics) {
         this.executor = executor;
+        this.recheckLater = recheckLater;
         this.comparisons = metrics.counter("discount.shadow.comparisons");
         this.errors = metrics.counter("discount.shadow.errors");
         this.skipped = metrics.counter("discount.shadow.skipped");
         for (String reason : REASONS) {
             for (String cause : CAUSES) {
-                if (reason.equals("price") && cause.equals("definition")) {
-                    continue;   // equal entitlements cannot be explained by the definition
+                if (reason.equals("price") && !cause.equals("unexpected")) {
+                    continue;   // equal entitlements: neither the definition nor lag can explain different prices
                 }
                 mismatch.put(reason + "/" + cause, metrics.counter("discount.shadow.mismatch", "reason", reason,
                         "cause", cause));
@@ -132,7 +143,15 @@ public class ShadowComparator {
                     : served.repeatTier() != shadow.repeatTier() ? "repeat_tier"
                     : pricesDiffer ? "price" : null;
             if (reason != null) {
-                String cause = !reason.equals("price") && sameEntitlement(shadow, expected) ? "definition" : "unexpected";
+                boolean definition = !reason.equals("price") && sameEntitlement(shadow, expected);
+                if (!definition && !reason.equals("price")) {
+                    // Possibly the precomputed path lagging behind the order (a Kafka event not applied yet): read it
+                    // again later. Caught up = lag; still different = unexpected (a real bug).
+                    recheckLater.accept(() -> recheck(userId, reason, served, expected, shadowLookup));
+                    comparisons.increment();
+                    return;
+                }
+                String cause = definition ? "definition" : "unexpected";
                 mismatch.get(reason + "/" + cause).increment();
                 if (mayLog()) {
                     log.info("Shadow mismatch user={} reason={} cause={} pricesDiffer={} served=[first_order={}, "
@@ -149,6 +168,40 @@ public class ShadowComparator {
                 log.warn("Shadow comparison failed for user={}", userId, e);
             }
         }
+    }
+
+    private void recheck(String userId, String reason, Entitlement served, Entitlement expected,
+                         Supplier<Entitlement> shadowLookup) {
+        try {
+            Entitlement now = shadowLookup.get();
+            String cause = sameEntitlement(now, expected) ? "lag" : "unexpected";
+            mismatch.get(reason + "/" + cause).increment();
+            if (mayLog()) {
+                log.info("Shadow mismatch user={} reason={} cause={} (after the recheck) served=[first_order={}, tier={}] "
+                                + "shadow=[first_order={}, tier={}, version={}] expected=[first_order={}, tier={}]", userId,
+                        reason, cause, served.firstOrderEligible(), served.repeatTier(), now.firstOrderEligible(),
+                        now.repeatTier(), now.version(), expected.firstOrderEligible(), expected.repeatTier());
+            }
+        } catch (RuntimeException e) {
+            errors.increment();
+        }
+    }
+
+    /** One daemon thread that runs each recheck after the delay; bounded, so a flood of mismatches cannot pile up. */
+    private static Consumer<Runnable> delayed(RolloutProperties props) {
+        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, "shadow-recheck");
+            t.setDaemon(true);
+            return t;
+        });
+        scheduler.setRemoveOnCancelPolicy(true);
+        long delay = props.shadowRecheckDelay().toMillis();
+        int max = props.shadowQueue();
+        return task -> {
+            if (scheduler.getQueue().size() < max) {
+                scheduler.schedule(task, delay, TimeUnit.MILLISECONDS);
+            }
+        };
     }
 
     /** The two fields pricing reads; version and timestamps are bookkeeping and differ by design. */

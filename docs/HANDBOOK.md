@@ -2958,6 +2958,9 @@ write in flight as a mismatch; (3) sampling in a way that is correlated with how
   `this`: a self-invocation, which bypasses Spring's transactional proxy, so the rejected spend's user-cap increment
   committed on its own. The contract test caught it. Fix: `SqlBudgetLedger` overrides both convenience methods with
   `@Transactional`.
+- 2026-11-30, #58: `DiscountControllerTest` could not load its context: `Failed to instantiate [RolloutProperties]: No
+  default constructor found`. The same mistake as in #7, repeated: a second constructor on a `@ConfigurationProperties`
+  record. Fix: `@ConstructorBinding`. Lesson: add a convenience constructor to such a record only with it.
 
 ---
 

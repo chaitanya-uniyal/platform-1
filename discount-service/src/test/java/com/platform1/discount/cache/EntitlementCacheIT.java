@@ -67,6 +67,22 @@ class EntitlementCacheIT {
     }
 
     @Test
+    void peekAnswersLikeFindButNeverFillsTheCache() {
+        String u = uid();
+        Entitlement e = ent(u);
+        repo.upsertIfNewer(e);
+        double lookups = metrics.counter("entitlement.lookups").count();
+
+        assertThat(cachingReader.peek(u)).contains(e);                 // from the database...
+        assertThat(redis.hasKey("ent:v1:" + u)).isFalse();             // ...and the cache is untouched (shadow path)
+        assertThat(cachingReader.peek("u-absent-" + UUID.randomUUID())).isEmpty();
+        assertThat(metrics.counter("entitlement.lookups").count()).isEqualTo(lookups);
+
+        reader.find(u);                                                // the served path fills it
+        assertThat(cachingReader.peek(u)).contains(e);                 // and peek uses a hit when there is one
+    }
+
+    @Test
     void unknownUserIsNegativelyCachedSoTheDatabaseIsNotHitAgain() {
         String u = uid();
         assertThat(reader.find(u)).isEmpty();           // miss -> DB -> sentinel
