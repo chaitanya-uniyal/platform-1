@@ -35,7 +35,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * == SUM(redemptions)). Output: "EXPERIMENT budget-throughput ..." lines + target/experiments/budget-throughput.csv.
  * Caveats: Testcontainers on Docker Desktop (VM networking); Hikari pool max 10; Lettuce shares one connection.
  */
-@SpringBootTest
+// exp.pool: the Hikari pool size for this run (default 10, as in application.yml), for poolVersusRowLock.
+@SpringBootTest(properties = "spring.datasource.hikari.maximum-pool-size=${exp.pool:10}")
 @Import(TestcontainersConfig.class)
 class BudgetThroughputExperiment {
 
@@ -87,6 +88,39 @@ class BudgetThroughputExperiment {
                         append(line);
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Open-issue sweep (#6): is the SQL ledger's ~2,000 ops/s plateau the connection pool or the hot campaign's row
+     * lock? SQL ledger only, 32 threads, the spends spread round-robin over 1 or 8 campaigns, with the pool size
+     * given by -Dexp.pool (run once with 10, once with 32). If the pool were the limit, 32 connections would raise
+     * one campaign's rate; if the row lock is, only spreading over campaigns does.
+     * Run: mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Djacoco.skip=true
+     *      -Dit.test='BudgetThroughputExperiment#poolVersusRowLock' -Dexp.pool=10   (then 32)
+     */
+    @Test
+    void poolVersusRowLock() throws Exception {
+        Campaigns campaigns = new Campaigns(jdbc);
+        String pool = System.getProperty("exp.pool", "10");
+        for (int spread : new int[] {1, 8}) {
+            for (int run = 0; run <= RUNS; run++) {
+                List<String> cs = new java.util.ArrayList<>();
+                for (int i = 0; i < spread; i++) {
+                    cs.add(campaigns.create("1000000.00", "1000000.00"));
+                }
+                Result r = execute((c, n) -> { sql.reserve(cs.get(n % cs.size()), "u" + n, AMOUNT); return true; }, cs.get(0), 32);
+                BigDecimal spent = BigDecimal.ZERO;
+                for (String c : cs) {
+                    spent = spent.add(new BigDecimal("1000000.00").subtract(sql.remaining(c)));
+                }
+                if (run == 0) {
+                    continue;
+                }
+                System.out.println("EXPERIMENT pool-vs-rowlock pool=" + pool + " campaigns=" + spread + " threads=32 run=" + run
+                        + " ops_per_s=" + Math.round(OPS / (r.elapsedNanos / 1e9)) + " p99_ms=" + ms(r.p(99))
+                        + " conserved=" + (spent.compareTo(AMOUNT.multiply(BigDecimal.valueOf(r.accepted))) == 0));
             }
         }
     }

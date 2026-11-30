@@ -1,0 +1,27 @@
+# Open-issue sweep #6: is the SQL budget ledger's ~2,000 ops/s plateau the connection pool or the campaign row lock?
+# BudgetThroughputExperiment#poolVersusRowLock: SQL ledger only (reserve), 32 threads, 3,000 spends of 1.00 per run,
+# 1 warm-up + 5 measured runs, spread round-robin over 1 or 8 SYNTHETIC campaigns; Hikari pool 10 vs 32.
+# PostgreSQL 16 via Testcontainers. Apple M4 (10 cores), 16 GB, Docker Desktop 8 GB VM. 2026-11-30 ~23:30-23:40 IST.
+# Command (from the repo root, built outside the editor):
+#   mvn -B -pl discount-service -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false \
+#     -Dfailsafe.failIfNoSpecifiedTests=false -Djacoco.skip=true -Dit.test='BudgetThroughputExperiment#poolVersusRowLock' -Dexp.pool=10   (then 32)
+pool-vs-rowlock pool=10 campaigns=1 threads=32 run=1 ops_per_s=1782 p99_ms=61.64 conserved=true
+pool-vs-rowlock pool=10 campaigns=1 threads=32 run=2 ops_per_s=2078 p99_ms=70.25 conserved=true
+pool-vs-rowlock pool=10 campaigns=1 threads=32 run=3 ops_per_s=2195 p99_ms=109.58 conserved=true
+pool-vs-rowlock pool=10 campaigns=1 threads=32 run=4 ops_per_s=2175 p99_ms=124.05 conserved=true
+pool-vs-rowlock pool=10 campaigns=1 threads=32 run=5 ops_per_s=2081 p99_ms=130.36 conserved=true
+pool-vs-rowlock pool=10 campaigns=8 threads=32 run=1 ops_per_s=4622 p99_ms=64.87 conserved=true
+pool-vs-rowlock pool=10 campaigns=8 threads=32 run=2 ops_per_s=4115 p99_ms=100.56 conserved=true
+pool-vs-rowlock pool=10 campaigns=8 threads=32 run=3 ops_per_s=4636 p99_ms=93.28 conserved=true
+pool-vs-rowlock pool=10 campaigns=8 threads=32 run=4 ops_per_s=4966 p99_ms=83.21 conserved=true
+pool-vs-rowlock pool=10 campaigns=8 threads=32 run=5 ops_per_s=4758 p99_ms=87.09 conserved=true
+pool-vs-rowlock pool=32 campaigns=1 threads=32 run=1 ops_per_s=681 p99_ms=208.68 conserved=true
+pool-vs-rowlock pool=32 campaigns=1 threads=32 run=2 ops_per_s=690 p99_ms=237.11 conserved=true
+pool-vs-rowlock pool=32 campaigns=1 threads=32 run=3 ops_per_s=958 p99_ms=148.89 conserved=true
+pool-vs-rowlock pool=32 campaigns=1 threads=32 run=4 ops_per_s=651 p99_ms=227.18 conserved=true
+pool-vs-rowlock pool=32 campaigns=1 threads=32 run=5 ops_per_s=793 p99_ms=204.67 conserved=true
+pool-vs-rowlock pool=32 campaigns=8 threads=32 run=1 ops_per_s=5722 p99_ms=11.52 conserved=true
+pool-vs-rowlock pool=32 campaigns=8 threads=32 run=2 ops_per_s=5082 p99_ms=70.32 conserved=true
+pool-vs-rowlock pool=32 campaigns=8 threads=32 run=3 ops_per_s=5733 p99_ms=14.26 conserved=true
+pool-vs-rowlock pool=32 campaigns=8 threads=32 run=4 ops_per_s=5729 p99_ms=13.45 conserved=true
+pool-vs-rowlock pool=32 campaigns=8 threads=32 run=5 ops_per_s=5688 p99_ms=12.79 conserved=true
