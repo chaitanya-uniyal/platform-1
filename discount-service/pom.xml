@@ -131,6 +131,14 @@
       <artifactId>kafka</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- Toxiproxy: a TCP proxy whose "toxics" simulate network faults (here a silent partition: bytes stop, the
+         connection stays open), to prove the database socket timeout bounds a hang. Version from the Testcontainers
+         BOM, like the other containers. -->
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>toxiproxy</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
