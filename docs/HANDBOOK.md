@@ -1837,6 +1837,11 @@ Steps: (1) `migration-toolkit` module skeleton; (2) a deterministic synthetic po
 (3) a `COPY`-based seeder with Testcontainers tests against the real Flyway schema; (4) seed 5,000,000 users into the
 local stack and characterise the workload; (5) finish this section.
 
+- 2026-11-30, step 2, `mvn -B test` (migration-toolkit): `SyntheticPopulationTest.rejectsIdsAndRanksOutsideThePopulation:178
+  Expecting code to raise a throwable.` The input was `usr-+001`: `rankOf` parsed the digits with `Long.parseLong`,
+  which accepts a leading `+`, so a second spelling of `usr-0001` was taken as the same user. Fix: accept ASCII digits
+  only, then parse.
+
 ---
 
 ## Glossary
