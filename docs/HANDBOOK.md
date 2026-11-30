@@ -44,6 +44,8 @@ analysis/ab_analysis.py: exposures + orders (CSV) ──► SRM check ──► 
 Load (Phase 8, Compose profile `load`): k6 (open model, Zipf users, 40 items; cores 5-9) ──► app (image per commit,
   1 core) ──► Prometheus (5 s) ──► Grafana; run.sh: VALID/INVALID per run; ab.sh: interleaved A/B; StallProbe per core
 CI: .github/workflows/ci.yml (build, all tests, JaCoCo floor 93% lines / 78% branches, Python tests, image), never run on GitHub
+Initiative 2 (in progress): migration-toolkit (command line) ── seed ──COPY, one transaction──► entitlements + known_users
+  (5,000,000 SYNTHETIC usr-* users, Zipf s = 1.0 activity; next: ScyllaDB schema, backfill, dual write, parity, cutover)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -113,12 +115,21 @@ MODE=steady RATE=2000 WARMUP=60s DURATION=120s infra/load/run.sh base-1         
 infra/load/ab.sh cmp 3 platform1/discount-service:<sha-A> platform1/discount-service:<sha-B>   # interleaved A/B, then the comparison
 infra/load/probe.sh start 1800 0 4   # optional stall probes (then ALLOW_FOREIGN=1 for run.sh), later: infra/load/probe.sh collect
 ```
+Seed the Initiative 2 data (Phase 1; checked 2026-11-30: 18.9 s for 5,000,000 users; the schema must exist, so start
+discount-service once on a fresh volume). The tool refuses to overwrite an existing population (exit code 3) unless
+told to:
+```bash
+mvn -B -q -pl migration-toolkit package -DskipTests
+$JAVA_HOME/bin/java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar seed --spring.profiles.active=local \
+  --seed.as-of=2026-11-30T00:00:00Z                     # --seed.users=N, --seed.replace=true (then VACUUM FULL: a replace doubles the table)
+docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -v n=5000000 -f - < migration-toolkit/sql/workload-profile.sql
+```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
 first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 MODE=steady RATE=1000 WARMUP=10s
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-11-28 13:59 IST, `mvn -B clean verify` at 1f93161, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-11-30 14:22 IST, `mvn -B clean verify` at fdd1cde, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -130,7 +141,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I1 P7 Rollout machinery | done | 166 / 88 (+ 18 Python) |
 | I1 P8 Load testing and tuning | done | 173 / 89 (+ 18 Python); coverage 94.46% lines, 81.55% branches |
 | I1 completion audit (2026-11-28) | done: 67 of 72 plan requirements VERIFIED, 5 PARTIAL (see "Initiative 1 completion audit") | 175 / 90 (+ 18 Python); coverage 94.62% lines, 81.82% branches |
-| Initiatives 2, 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
+| I2 P1 Seed realistic data | done: 5,000,000 SYNTHETIC users, top 1% hold 53.67% of writes | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 16 / 10, coverage 95.20% lines, 97.37% branches |
+| I2 P2-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -1828,27 +1840,212 @@ L = actionlint; C = CI replayed locally; F = fresh-volume check; G = code or doc
 
 ## Initiative 2, Phase 1: Seed realistic data
 
-> WORK IN PROGRESS (started 2026-11-30). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+The data the migration will move. Initiative 2 needs a big, realistic table before anything can be migrated:
+several million rows, where a few users are far more active than the rest. Files:
+- `migration-toolkit/`: a new Maven module, the home of every Initiative 2 tool (seed now; backfill, dual write,
+  parity and cutover later). It is a command-line Spring Boot application with no web server:
+  `java -jar migration-toolkit.jar <command> [--key=value ...]`. `CommandRunner` picks the command and returns its
+  exit code: 0 ok, 1 failed, 2 bad usage, 3 refused. It also puts a `runId` (the batch job's correlation ID) on every
+  log line.
+- `seed/SyntheticPopulation`: a deterministic model of N SYNTHETIC users with Zipf-skewed activity (formulas below).
+- `seed/EntitlementSeeder`: writes the population into `entitlements` and `known_users` with PostgreSQL `COPY`,
+  in one transaction.
+- `seed/SeedCommand`, `seed/SeedProperties`: the `seed` command and its `seed.*` settings (defaults in
+  `application.yml`).
+- `migration-toolkit/sql/workload-profile.sql`: a read-only report that characterises the data (sizes, skew,
+  recency, where the hot rows sit). Its output for the 5,000,000-user seed is
+  `docs/data/i2-phase-1-workload-profile-2026-11-30.txt`.
+- Build: the Failsafe and JaCoCo setup moved from `discount-service/pom.xml` to the parent POM's
+  `pluginManagement`, so both modules share it. Each module keeps its own coverage floor. CI uploads both reports.
 
-Plan: generate several million entitlement rows in PostgreSQL, with a skewed user distribution so that a minority of
-users generate most reads and writes (this is what exposes hot-key behaviour later).
+### Why it exists
+The plan's narrative: "they characterize the workload before choosing anything". Every later phase needs this data:
+- the backfill (Phase 3) needs millions of rows to page through, checkpoint and resume;
+- the parity checker (Phase 5) needs rows to compare;
+- the cache swap (Phase 7) and the drills (Phase 8) need hot keys.
 
-Steps: (1) `migration-toolkit` module skeleton; (2) a deterministic synthetic population model with unit tests;
-(3) a `COPY`-based seeder with Testcontainers tests against the real Flyway schema; (4) seed 5,000,000 users into the
-local stack and characterise the workload; (5) finish this section.
+The skew is the important part. With every user equally active, there are no hot keys. Then a hot partition
+problem in ScyllaDB, or a hot key in the cache, can never show up, and nothing about it can be defended.
 
-- 2026-11-30, step 2, `mvn -B test` (migration-toolkit): `SyntheticPopulationTest.rejectsIdsAndRanksOutsideThePopulation:178
-  Expecting code to raise a throwable.` The input was `usr-+001`: `rankOf` parsed the digits with `Long.parseLong`,
-  which accepts a leading `+`, so a second spelling of `usr-0001` was taken as the same user. Fix: accept ASCII digits
+### How it works
+**The model** (`SyntheticPopulation`; every number in it is a modelling choice, not a measurement):
+```
+users ranked k = 1..N by activity (rank 1 = most active); weight(k) = k^-s / H,  H = sum of k^-s,  s = 1.0
+  (the same s as the Phase 8 k6 read traffic, so the users who read most are also the ones with the most writes)
+
+orders(k)    = 1 + floor((meanOrders - 1) * N * weight(k) + U1)    every user has at least one order
+cancelled(k) = floor(orders(k) * cancelProbability + U2)            cancelled orders do not count
+countable    = orders - cancelled  -> first_order_eligible = (countable == 0), tier = NONE/BRONZE/SILVER/GOLD
+version      = orders + cancelled                                   one state change per placement and per cancellation
+updated_at   = asOf - U3 * historyDays / orders                     busy users were active recently
+registered   = between the start of the history and updated_at     (known_users.created_at)
+
+user_id(k)   = "usr-" + zero-padded( ((k - 1) * P mod N) + 1 )     P coprime to N, near N / 1.618
+U1..U4       = SplitMix64(seed, rank, purpose) in [0, 1)            a hash, not a shared random generator
+```
+Each line in plain words:
+- **At least one order.** An entitlement row is created by an order event, so a user without any order has no row.
+- **`floor(x + U)` is stochastic rounding.** 2.3 becomes 3 with probability 0.3 and 2 otherwise, so the average is
+  exactly 2.3. Totals therefore come out right: 20,000,000 orders for 5,000,000 users at 4 per user.
+- **The user ID is a permutation of the rank.** Multiplying by a number that shares no factor with N visits every ID
+  exactly once. A P near N/φ (the golden ratio) puts consecutive ranks far apart, so the hottest users are spread over
+  the whole key space, as in a real table where IDs are given out at sign-up. With `user_id = rank`, every hot user
+  would sit at the start of the key space. Then the backfill's first pages would be the hot ones, and the hot rows
+  would share a few disk pages. `rankOf` inverts the mapping. k6 and the parity checker will need it.
+- **Hashed randomness.** Any one user can be recomputed alone (`population.user(rank)`), in any order. A test can
+  check a database row without generating the other 4,999,999.
+
+**The seeder** (`EntitlementSeeder.seed(users, replace)`), on one connection, in one transaction:
+1. Refuse if `entitlements` or `known_users` is missing. discount-service owns the schema: start it once and Flyway
+   migrates. The toolkit never runs Flyway.
+2. Take a transaction-scoped advisory lock (`pg_try_advisory_xact_lock`), so a second seed at the same time is
+   refused clearly.
+3. If `usr-*` rows exist: refuse, or with `--seed.replace=true` delete them (only that prefix).
+4. `COPY entitlements ... FROM STDIN (FORMAT csv)` in 1 MB chunks, then the same for `known_users`. The population
+   is iterated twice, once per table.
+5. Commit, then `VACUUM (ANALYZE)` outside the transaction. A failure there is only logged.
+
+A failure anywhere before the commit rolls everything back, including the delete. A reader sees the old population
+or the new one, never a mix. `known_users` is filled because an order event for an unknown user is parked on the
+retry topic (ADR 0006). Without those rows, later drills that send order events for `usr-*` users would never reach
+the store.
+
+```bash
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+mvn -B -q -pl migration-toolkit package -DskipTests
+$JAVA_HOME/bin/java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar seed \
+  --spring.profiles.active=local --seed.as-of=2026-11-30T00:00:00Z      # add --seed.replace=true to rewrite
+docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -v n=5000000 -f - \
+  < migration-toolkit/sql/workload-profile.sql
+```
+
+**What the workload looks like** (from the profile, synthetic). Every query against `entitlements` is "get by
+user_id" or "upsert by user_id": no joins, no range scans, no secondary index. That is exactly the access pattern
+the plan says suits a key-value or wide-column store. One catch, found while profiling and an input for Phase 4: the
+upsert shares a PostgreSQL transaction with the `processed_events` dedupe insert
+(`EntitlementEventProcessor.process`). ScyllaDB has no multi-table transactions, so that guarantee has to be rebuilt.
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| A new module `migration-toolkit`, a command-line Spring Boot app with no web server | Tools inside discount-service; a plain `main`; Spring Batch | The plan's repository layout names this module. Inside the service, seed and backfill code would ship in the production image. Spring Boot gives the same config, Hikari and logging as the service. Spring Batch's restart and checkpoint features belong to the Phase 3 decision, not to a seed |
+| Package `com.platform1.discount.migration` | `com.platform1.migration` | CLAUDE.md fixes the base package `com.platform1.discount`; features go below it (`migration.seed`, later `migration.backfill`, ...) |
+| A Java model + COPY | A SQL `generate_series` script, like the Phase 8 seed | SQL is fast too, but the model would then live only in SQL. Later phases need it in Java: recomputing a row for a test, the parity checker, and `rankOf` for traffic. `hashtext` is also internal to PostgreSQL, not a stable public hash |
+| COPY | Batched multi-row INSERT | COPY sends rows as one stream with no per-statement overhead. Measured: 530,419 rows/s. The INSERT alternative was NOT measured here ([TBD]), so "faster" is the documented design of COPY, not our number |
+| One s for reads and writes; writes in proportion to read weight | Independent read and write skews | The plan says "a minority of users generate most reads **and** writes". The same people browse and buy, and one parameter is easier to defend |
+| s = 1.0, 5,000,000 users, 4 orders per user, 10% cancelled, 730 days | Other values | Invented, to be "several million" and to match Phase 8 (s = 1.0). 5,000,000 rows take 532 MB plus 399 MB, comfortable in 16 GB |
+| Stochastic rounding, and `floor(orders * c + U)` for cancellations | Poisson and binomial draws | O(1) per user, with no sampler. A binomial draw for a user with 937,000 orders would loop or need an approximation. Same means, but LESS variance than real behaviour (see "differs from production") |
+| Multiplicative permutation for IDs | `id = rank`; a stored random shuffle | `id = rank` clusters every hot key at the start of the key space and on a few pages. A shuffle needs a 5,000,000-entry table (20 MB) to invert, and k6 cannot load that cheaply. The multiplication is invertible in one line in any language |
+| Stateless SplitMix64 hash per (seed, rank, purpose) | `java.util.Random` in sequence | A row can be recomputed alone and the order of generation does not matter. Same seed and as-of give the same data: identical fingerprint over 5,000,000 rows (Measurements) |
+| One transaction; refuse by default; `replace` deletes only `usr-*` | Commit every batch; always overwrite | A seed is all or nothing (tested). Deleting millions of rows must be asked for. Cost: a replace doubles the table until `VACUUM FULL` (measured). The Phase 3 backfill makes the opposite choice (small pages, checkpoints) because it must not hurt a live source |
+| Advisory lock against concurrent seeds | Nothing (two seeds would collide on the primary key) | A clear "another seed" refusal instead of a duplicate-key error halfway through |
+| Fill `known_users` too | Entitlements only | Order events for unknown users are parked (ADR 0006). The later drills need these users to be known |
+| Tier thresholds duplicated in `Tiers` | Depend on discount-service | The service builds an executable Spring Boot jar, which cannot be used as a library. In Phase 4 the dependency will probably run the other way (the service uses the toolkit's dual-write repository). Recorded as an open issue, with a test pinning the thresholds |
+| The toolkit's integration tests build the schema from discount-service's own Flyway files (`filesystem:../discount-service/...`) | A copy of the schema in the toolkit | One source of truth: if the service's schema changes, the toolkit's tests run against the change |
+| Leave the 599,962 Phase 8 `lt-*` rows in place | Delete them for a clean count | Deleting them would break the Phase 8 reproduction. A real table also holds mixed data, and the migration must move these rows too |
+| No Micrometer metrics in the seed | Counters and a timer | A one-shot local job, about 20 s. Logs and the final report say everything. Metrics arrive with the long-running, rate-limited backfill (Phase 3) |
+| Dropped `spring-boot-starter-validation` (added in step 1) | Bean Validation annotations | `PopulationParameters` already validates. A second validator would say the same thing twice |
+
+### Wrong assumptions and what actually happened
+| Assumed | What was true |
+|---|---|
+| `Long.parseLong` accepts only digits | It accepts a leading `+`, so `usr-+001` would have been a second spelling of `usr-0001` (a test caught it, see Errors) |
+| Breaking the transaction with `setAutoCommit(true)` would show that the atomicity test works | pgjdbc refuses `commit()` in autocommit mode, so five tests errored for the wrong reason. The realistic bug (a commit after the delete) fails exactly the one test it should |
+| Replacing the population costs about as much as a fresh seed | 41.8 s + 6.5 s VACUUM against 18.9 s, and both tables doubled in size. Rows deleted by a transaction that has not committed cannot have their space reused by that transaction, so the new copy was appended after the dead one. VACUUM then marks the space free but does not return it to the file system; only `VACUUM FULL` (8.3 s, exclusive lock) shrank the tables back: 1021 MB to 532 MB, 799 MB to 399 MB. It is PostgreSQL's version of the tombstone problem Phase 2 discusses |
+| The hottest 1% of rows (50,000) on 28,700 of 88,250 heap pages looked clustered | I compared against all pages, but after the replace the first half of the heap was empty. Against the 41,668 pages that hold `usr-*` rows they are on 28,707, with at most 3 on any page: scattered, as designed |
+| "No multi-row transactions on this table" was going to be the profile's summary | Each transaction touches one entitlement row, but `EntitlementEventProcessor.process` commits it together with the `processed_events` insert. A store without multi-table transactions cannot keep that, and Phase 4 must handle it |
+
+### Errors and problems faced
+- 2026-11-30, step 1, `mvn -B -pl migration-toolkit -am verify -DskipITs`: `Failed to execute goal
+  org.jacoco:jacoco-maven-plugin:0.8.13:check (floor) on project migration-toolkit: Coverage checks have not been met.`
+  Expected: the module had only the runner's unit test, and its application wiring was not covered until the
+  integration test of step 3. A partial build is not a coverage measurement (open issue from Phase 8).
+- 2026-11-30, step 2, `mvn -B test` (migration-toolkit):
+  `SyntheticPopulationTest.rejectsIdsAndRanksOutsideThePopulation:178 Expecting code to raise a throwable.` The input
+  was `usr-+001`: `rankOf` parsed the digits with `Long.parseLong`, which accepts a leading `+`. Fix: ASCII digits
   only, then parse.
-- 2026-11-30, step 3: every seeder test passed on the first run, so the atomicity test was checked by breaking the
-  code on purpose. First attempt (wrong, too crude): `setAutoCommit(true)`. Five tests errored with
-  `IllegalState seed failed and was rolled back: Cannot commit when autoCommit is enabled.` That only shows that pgjdbc
-  refuses `commit()` in autocommit mode, not that the test detects a non-atomic seed. Second attempt (the realistic
-  bug): a `c.commit()` right after the delete. Exactly one test failed, as it should:
+- 2026-11-30, step 3, the first atomicity mutation (`setAutoCommit(true)`), command
+  `mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=EntitlementSeederIT -Djacoco.skip=true`
+  (from `migration-toolkit/`): `IllegalState seed failed and was rolled back: Cannot commit when autoCommit is
+  enabled.` in five tests. Not a finding about the seeder (see Wrong assumptions). The code was restored.
+
+### Failure experiments
+The plan's Initiative 2 failure drills (killed backfill, injected write failures, corrupted rows) belong to
+Phases 3-8. This phase checked its own failure handling:
+- **The seed dies halfway** (`aFailurePartWayRollsBackEverythingIncludingTheDelete`). The generator throws after
+  5,000 of 20,000 users, during a replace. Result: the previous 20,000 rows are all still there, unchanged.
+- **The database rejects a row** (`aDatabaseRejectionRollsBackAndSaysSo`). A duplicate key is rolled back, with
+  "rolled back" and "duplicate key" in the error.
+- **Is the atomicity test real?** Mutation: a `c.commit()` right after the delete. Exactly that test failed:
   `EntitlementSeederIT.aFailurePartWayRollsBackEverythingIncludingTheDelete:113->assertMatches:180 Expected size: 20000
-  but was: 0` (the old population was lost). Command: `mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false
-  -Dit.test=EntitlementSeederIT -Djacoco.skip=true` (from migration-toolkit/). The code was restored afterwards.
+  but was: 0`. The old population was lost, which is exactly what the transaction prevents.
+- **Two seeds at once**: refused by the advisory lock, with no rows written. **No schema**: refused with the fix in
+  the message.
+
+### Measurements
+All on Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB VM), postgres:16-alpine 16.16 (collation en_US.utf8), JDK 21.0.8,
+2026-11-30 at commit 8d093b0. The data is SYNTHETIC. Raw output: `docs/data/i2-phase-1-workload-profile-2026-11-30.txt`.
+
+| What | Result | Command |
+|---|---|---|
+| Fresh seed, 5,000,000 users | 18.9 s for 10,000,000 rows (530,419 rows/s; entitlements about 510,000/s, known_users about 610,000/s) + VACUUM 1.2 s; process 20.6 s wall, peak RSS 277 MB | `/usr/bin/time -l java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar seed --spring.profiles.active=local --seed.as-of=2026-11-30T00:00:00Z` |
+| Replace (same parameters) | 41.8 s (239,429 rows/s) + VACUUM 6.5 s; 49.0 s wall | the same with `--seed.replace=true` |
+| Determinism at full size | identical fingerprint before and after the replace: 5,000,000 rows, `-14276566443153659505031` | `SELECT count(*), sum(hashtextextended(user_id\|\|'\|'\|\|first_order_eligible\|\|'\|'\|\|repeat_tier\|\|'\|'\|\|version\|\|'\|'\|\|updated_at::text, 0)::numeric) FROM entitlements WHERE user_id LIKE 'usr-%'` |
+| Cost of the replace's dead rows | entitlements 1021 MB → 532 MB, known_users 799 MB → 399 MB after `VACUUM (FULL, ANALYZE)` (8.3 s) | psql `\timing` |
+| Storage (5,599,962 entitlement rows) | entitlements 364 MB heap + 168 MB index = 532 MB, 99.6 bytes per row with index; one row is 64 bytes (user_id 12, tier 6.9, version 8, updated_at 8, eligible 1, the rest tuple header) | `workload-profile.sql` §2-3 |
+| Tier mix (users) | BRONZE 83.63%, SILVER 9.43%, NONE (all orders cancelled, so eligible) 4.98%, GOLD 1.96% | §4 |
+| Write skew (version = writes received) | p50 2, p90 3, p99 22, p99.9 207, max 1,031,112. Top 0.1% of users: 42.65% of writes; top 1%: 53.67%; top 10%: 66.92%; top 50%: 87.47% (21,999,515 writes) | §5 |
+| Read skew of the model (computed, not traffic) | top 0.1%: 56.83% of reads; top 1%: 71.22%; top 10%: 85.61% | §6 |
+| Recency | 0.38% of rows written in the last day, 2.28% in 7 days, 8.61% in 30 days, 75.07% in a year | §7 |
+| Scatter of hot rows | the 50,000 most-written rows lie on 28,707 of the 41,668 pages that hold `usr-*` rows, at most 3 per page | §8 |
+| Hottest user | `usr-0000001`, 1,031,112 writes (hand check: 1 + 3 × 5,000,000 / H(5,000,000) = 937,419 orders, + 10% cancellations ≈ 1,031,160) | §9 |
+| Tests | migration-toolkit: 16 unit + 10 integration, coverage 95.20% lines / 97.37% branches (floor set to 94% / 95%) | `mvn -B clean verify` |
+
+### Where it differs from production
+**First, the honest frame (the plan's words):** your dataset is millions of rows, not billions. You have no real
+hot-partition traffic, no multi-datacenter replication and no data-governance review. The production version of
+this phase:
+- **Real data instead of a model.** A real team profiles a copy of production (anonymised) and real query logs
+  (`pg_stat_statements`, slow-query logs, cache hit ratios). Here the distribution is invented. The read skew is
+  computed from the model, not measured; the read-to-write ratio is not known at all ([TBD]: it depends on the traffic
+  later phases will drive).
+- **Real variance.** Stochastic rounding and `floor(orders * c + U)` give each user almost exactly their expected
+  count. Real users vary much more: a Poisson or heavier tail, bursts, fraud. A real dataset also has inconsistent
+  rows (a tier that does not match the history, rows from old bugs); ours is perfectly consistent. That is why
+  Phase 8 must corrupt rows on purpose.
+- **The hottest "user"** has 1,031,112 writes. No person places 937,000 orders. In production that would be a
+  reseller, a test account or a bot, and it would be investigated. Here it stands in for a hot partition.
+- **Seeding by deleting and re-copying** in one transaction is fine for a local database. On a live database it
+  would double the table (measured above) and hold row locks for the whole run.
+- **Governance.** No PII, no data-retention rules, no approval to copy data between stores.
+
+### Defend it
+1. **Why seed with a skew at all?** Hot-key problems only exist when some keys are much hotter than others. Here the
+   most active 1% of users hold 53.67% of all writes and, in the model, get 71.22% of reads. Uniform data would have
+   hidden hot partitions and hot cache keys.
+2. **Why are the hottest users scattered across the ID space?** In a real table, IDs are given out at sign-up and
+   activity has nothing to do with the ID. If ID equalled rank, all the hot rows would sit on a few pages and at the
+   start of every key-ordered scan, so the backfill test would be unrealistic. Measured: at most 3 of the 50,000
+   hottest rows share a page.
+3. **How do you know the generator is right?** The unit tests compare it with exact math: the IDs are a permutation,
+   totals and the top-1% share match the formula, and the rank-1 user's weight is 1/H. The integration test reads
+   back every row from a real PostgreSQL and compares it with the model. A full-size replace gave an identical
+   fingerprint.
+4. **Why COPY, and why one transaction?** COPY streams rows with no per-statement round trip (530,419 rows/s here).
+   One transaction makes the seed all or nothing, and the test proves it by killing the generator halfway. A
+   deliberately broken version fails that test.
+5. **What does the workload tell you about the target store?** Every query is "get by user_id" or "upsert by
+   user_id", the value is about 64 bytes, and nothing uses joins or ranges. That fits a key-value or wide-column
+   store partitioned by user_id. The catch: the upsert shares a transaction with the dedupe insert, which
+   ScyllaDB cannot provide.
+6. **What surprised you?** Replacing 5,000,000 rows doubled the table. PostgreSQL keeps deleted rows until VACUUM,
+   and plain VACUUM never shrinks the file. That is the same family of problem as tombstones in Cassandra-style
+   stores.
+
+Easy to get wrong: (1) making the ID equal the rank, which clusters every hot key; (2) testing atomicity with a
+mutation that fails for an unrelated reason; (3) claiming COPY is "N times faster" without having measured the
+alternative.
 
 ---
 
@@ -1856,9 +2053,9 @@ local stack and characterise the workload; (5) finish this section.
 
 | Term | Meaning |
 |---|---|
-| `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
 | A/A test | An experiment whose arms are identical; about α of them should look "significant" by chance, which checks the analysis |
 | Advertised listener (Kafka) | The address a broker tells clients to connect to; it must be reachable, never `0.0.0.0` |
+| Advisory lock (PostgreSQL) | A lock on a number the application chooses, not on a row; `pg_try_advisory_xact_lock` takes it until the transaction ends or answers false at once. Here it stops two seeds running together |
 | At-least-once delivery | Every message arrives one or more times; duplicates are normal |
 | Avalanche (hashing) | A small change in the input changes about half the output bits, so similar IDs land in unrelated buckets |
 | BigDecimal | Java's exact decimal type; used for all money here |
@@ -1869,14 +2066,17 @@ local stack and characterise the workload; (5) finish this section.
 | Canary | Serving a new code path to a small share of real users first (1%, then 5%, ...) and watching errors, latency and mismatches before going further |
 | Circuit breaker | Stops calling a dependency for a while after it fails repeatedly, then tries again; not built here (only a bulkhead and timeouts) |
 | Closed model (load test) | A fixed number of virtual users, each waiting for its reply before the next request; it sends less when the server slows down |
+| Collation | The rules a database uses to sort text. This one is `en_US.utf8`, not byte order, so "key order" means the collation's order (it matters for key-ordered paging) |
 | Compensation | Undoing a step that already happened (here: `release` a Redis reservation) |
 | Conditional update | An `UPDATE ... WHERE <condition>` whose affected-row count tells you if the condition held |
 | Confidence interval (95%) | A range built so that 95% of such ranges contain the true difference |
 | Connect timeout | How long to wait for a TCP connection to open (200 ms for the order service) |
 | Coordinated omission | A load generator that waits for slow replies stops measuring exactly the slow moments; an open model avoids it |
+| COPY (PostgreSQL) | Bulk load: rows are streamed as one CSV or binary stream instead of one INSERT each |
 | Correlation ID | An ID attached to one request and printed in every log line it produces |
 | Coverage floor | The minimum share of lines and branches the tests must execute, or the build fails (JaCoCo here: 93% / 78%) |
 | cpuset | Pinning a container to specific CPU cores, instead of a CPU-time limit (`cpus:`) that throttles in 100 ms periods |
+| Dead tuple / table bloat | Under MVCC an UPDATE or DELETE leaves the old row version behind until VACUUM. VACUUM makes the space reusable but does not shrink the file; `VACUUM FULL` rewrites the table under an exclusive lock |
 | Dead-letter topic (DLT) | Where messages go after they fail permanently, with the error in the headers |
 | Deadlock | Two transactions each waiting for a lock the other holds; avoided by a consistent lock order |
 | Differential test | Runs the new code and the old code it replaces on the same inputs and requires identical answers |
@@ -1891,6 +2091,7 @@ local stack and characterise the workload; (5) finish this section.
 | HALF_UP | Rounding where .5 goes up (0.025 → 0.03); what customers expect |
 | Hash tag (Redis) | `{...}` in a key name; keys with the same tag go to the same cluster slot |
 | Hikari | The JDBC connection pool (max 10 connections here) |
+| Hot key / hot partition | A key (or the partition holding it) that gets far more traffic than average, so one node, shard or cache slot does a disproportionate share of the work |
 | Idempotency key | A client-chosen ID for a request, so retries can be recognised |
 | Idempotent | Doing it twice has the same effect as doing it once |
 | Intent to treat | Count everyone who was assigned, whatever happened afterwards, so failures cannot change who is in an arm |
@@ -1907,6 +2108,8 @@ local stack and characterise the workload; (5) finish this section.
 | Metastable failure | An overload that keeps itself going after its trigger is gone (a backlog makes each request cost more, so the backlog never drains) |
 | Micrometer / Prometheus | Metrics library / metrics server that scrapes `/actuator/prometheus` |
 | Murmur3 | A fast, non-cryptographic hash with good avalanche; the same in every language that implements it |
+| Mutation check | Breaking the code on purpose to confirm that a test fails. A test that passes against broken code proves nothing |
+| MVCC | Multi-version concurrency control: readers see a snapshot while writers create new row versions, so reads and writes do not block each other |
 | N+1 | Doing one query per item instead of one query for all items |
 | Native histogram (Prometheus) | A histogram with automatically chosen, fine buckets in one series; k6 exports its latency this way |
 | Negative caching | Caching "this does not exist" so repeated misses skip the database |
@@ -1916,12 +2119,14 @@ local stack and characterise the workload; (5) finish this section.
 | p-value | How likely a difference at least this large would be if there were really no difference |
 | p50 / p95 / p99 | Latency that 50% / 95% / 99% of requests are faster than |
 | Partition (Kafka) | An ordered slice of a topic; messages with the same key go to the same partition |
+| Permutation by multiplication | `k -> k * P mod N` visits every number from 0 to N-1 exactly once when P and N share no factor; used to scatter hot users over the ID space |
 | Poison pill | A message that can never be processed and blocks its partition if not handled |
 | Power | The chance a test detects a real effect of a given size (0.92 here for 10.0% vs 11.5% at 10,000 per arm) |
 | Problem details (RFC 7807) | A standard JSON error body: `type`, `title`, `status`, `detail` |
 | Ramp | Raising an experiment's traffic in steps (10% → 50% → 100%) |
 | Read committed | PostgreSQL's default isolation: each statement sees data committed before it began |
 | Read timeout | How long to wait for a response once connected (500 ms for the order service); after it, the call is given up |
+| `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
 | Row lock | A lock PostgreSQL holds on a row being updated, until the transaction ends |
 | Safepoint (JVM) | A moment when all Java threads are stopped, e.g. for a GC pause; its length is time no request makes progress |
 | Sample-ratio mismatch (SRM) | The observed split between arms differs from the configured one more than chance allows; the result is then not trustworthy |
@@ -1930,9 +2135,12 @@ local stack and characterise the workload; (5) finish this section.
 | Shadow traffic | Running the new path on real requests in the background, serving the old answer, and counting where they disagree (`discount_shadow_mismatch_total`) |
 | Single-flight | Only one caller loads a missing key; concurrent callers wait for that result |
 | Snapshot event | An event carrying the full current state (count + version), not a change |
+| SplitMix64 | A small, fast 64-bit mixing function. Hashing (seed, rank, purpose) with it gives each user its own repeatable random numbers |
 | Stampede (thundering herd) | Many requests missing one cache key at once and all hitting the database |
 | Statement timeout | A limit on how long one SQL statement may run before the driver cancels it |
+| Stochastic rounding | Round x up with probability equal to its fractional part (2.3 becomes 3 30% of the time), so the average of the rounded values is exactly x |
 | Strategy pattern | One interface, one class per variant, chosen at runtime |
+| Synthetic data | Data generated by a model, not taken from real users; every figure computed from it describes the model |
 | Testcontainers | Starts real Docker containers (PostgreSQL, Redis, Kafka) for tests |
 | TTL | Time to live: how long a cache entry is kept |
 | Two-proportion z-test | Compares two conversion rates using the normal approximation |
@@ -1940,6 +2148,7 @@ local stack and characterise the workload; (5) finish this section.
 | Upsert / `ON CONFLICT` | Insert, or update if the key exists, in one statement |
 | Variant / arm | One version of the experience in an experiment (control is the unchanged one) |
 | Version guard | Apply a change only if its version is newer than the stored one |
+| Workload characterisation | Measuring access patterns (query shapes, read/write ratio, key distribution, value size) before choosing a store |
 | Zipf distribution | A skewed distribution where the k-th most popular item gets a share proportional to 1/k^s; a few users are very hot |
 
 ---
@@ -1966,6 +2175,11 @@ local stack and characterise the workload; (5) finish this section.
 | One Micrometer counter lookup per item remains on the evaluate path | Small (not profiled separately, [TBD]); register the counters once | Phase 8 |
 | A partial build (`-DskipITs`, `-DskipTests`) merges an older JaCoCo data file | Only a full `verify` is a coverage measurement (CI always runs it) | Phase 8 |
 | 16 GB RAM may be tight for the Initiative 2 stack (PostgreSQL, Redis, Kafka, ScyllaDB, Dragonfly, Prometheus, Grafana) | Start only what each phase needs | Initiative 2 |
+| Tier thresholds duplicated in `migration-toolkit` (`seed/Tiers`) and discount-service (`RepeatTier`) | A threshold change in one place silently makes seeded tiers wrong; `SyntheticPopulationTest#tierThresholdsMatchDiscountService` pins the values but cannot see the service. Add a cross-module test once the modules depend on each other (Phase 4) | I2 Phase 1 |
+| The entitlement upsert shares a PostgreSQL transaction with the `processed_events` dedupe insert | ScyllaDB has no multi-table transactions; the dual-write design must keep "applied once" another way | I2 Phase 1 → Phase 4 |
+| `seed --seed.replace=true` doubles both tables until `VACUUM FULL` | Local disk only; the storage numbers must be read after a fresh seed or a `VACUUM FULL` | I2 Phase 1 |
+| The database collation is `en_US.utf8`, so primary-key order is not byte order | The backfill must page with the database's own ordering (`ORDER BY user_id`, `WHERE user_id > :last`) and never compare keys in Java | I2 Phase 1 → Phase 3 |
+| Read-to-write ratio of the workload unknown | The read skew is the model's, not measured traffic ([TBD]) | I2 Phase 1 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |
 | Large campaigns: `load.lua` loads every user key in one call | Needs batching; the size where it becomes a problem is not measured ([TBD]) | Phase 5 |
 | Only one RUNNING experiment (V5 index); no layers | Experiments run one after another | Phase 6 |
