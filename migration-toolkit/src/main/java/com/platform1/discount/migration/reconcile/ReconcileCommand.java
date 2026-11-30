@@ -55,7 +55,7 @@ public class ReconcileCommand implements ToolkitCommand {
         ParityComparer comparer = new ParityComparer(new OldStoreReader(dataSource, backfill.queryTimeoutSeconds()), target);
         ReconcileJob.Report r = new ReconcileJob(new SourcePager(dataSource, backfill.queryTimeoutSeconds()), comparer,
                 dataSource, target, new RateLimiter(backfill.rowsPerSecond()), backfill.pageSize()).run(!repair);
-        long unrepaired = r.count(Difference.SAME_VERSION_DIFFERENT) + (repair ? 0
+        long unrepaired = r.count(Difference.SAME_VERSION_DIFFERENT) + r.unrepairable() + (repair ? 0
                 : r.count(Difference.MISSING_IN_NEW) + r.count(Difference.STALE_IN_NEW) + r.count(Difference.NEWER_IN_NEW));
         return unrepaired == 0 ? OK : FAILED;
     }

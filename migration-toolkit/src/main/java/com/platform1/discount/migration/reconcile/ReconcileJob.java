@@ -51,7 +51,13 @@ public final class ReconcileJob {
     private static final Logger log = LoggerFactory.getLogger(ReconcileJob.class);
     private static final int REPORTED = 10;
 
-    public record Report(long scanned, Map<Difference, Long> found, long repairedNew, long repairedOld, boolean dryRun) {
+    /**
+     * @param repairedNew  rows now EQUAL after their repair was written to ScyllaDB (re-read, not "writes sent")
+     * @param unrepairable repairs written to ScyllaDB that did not take (re-read still different): for example a row
+     *                     shadowed by a plain DELETE's tombstone. A person must look at these
+     */
+    public record Report(long scanned, Map<Difference, Long> found, long repairedNew, long repairedOld, long unrepairable,
+                         boolean dryRun) {
         public long count(Difference d) {
             return found.getOrDefault(d, 0L);
         }
@@ -60,7 +66,8 @@ public final class ReconcileJob {
             return "RESULT reconcile scanned=" + scanned + " equal=" + count(Difference.EQUAL)
                     + " missingInNew=" + count(Difference.MISSING_IN_NEW) + " staleInNew=" + count(Difference.STALE_IN_NEW)
                     + " newerInNew=" + count(Difference.NEWER_IN_NEW) + " sameVersionDifferent=" + count(Difference.SAME_VERSION_DIFFERENT)
-                    + " repairedNew=" + repairedNew + " repairedOld=" + repairedOld + " dryRun=" + dryRun;
+                    + " repairedNew=" + repairedNew + " repairedOld=" + repairedOld + " unrepairable=" + unrepairable
+                    + " dryRun=" + dryRun;
         }
     }
 
@@ -86,6 +93,7 @@ public final class ReconcileJob {
         long scanned = 0;
         long repairedNew = 0;
         long repairedOld = 0;
+        long unrepairable = 0;
         for (List<EntitlementRow> page = pager.page(SourcePager.START, pageSize); !page.isEmpty();
              page = pager.page(page.get(page.size() - 1).userId(), pageSize)) {
             limiter.acquire(page.size());
@@ -110,11 +118,21 @@ public final class ReconcileJob {
             if (!dryRun) {
                 CompletableFuture.allOf(toNew.stream().map(r -> target.upsertAsync(r).toCompletableFuture())
                         .toArray(CompletableFuture[]::new)).join();
-                repairedNew += toNew.size();
+                if (!toNew.isEmpty()) {
+                    // Count what took, not what was sent: a write can be shadowed (a tombstone with a higher timestamp).
+                    for (Finding f : comparer.recheck(toNew.stream().map(EntitlementRow::userId).toList())) {
+                        if (f.difference().isMismatch()) {
+                            unrepairable++;
+                            log.warn("repair did not take (still {}): {}", f.difference(), f.userId());
+                        } else {
+                            repairedNew++;
+                        }
+                    }
+                }
                 repairedOld += writeOld(toOld);
             }
         }
-        Report report = new Report(scanned, found, repairedNew, repairedOld, dryRun);
+        Report report = new Report(scanned, found, repairedNew, repairedOld, unrepairable, dryRun);
         log.info(report.line());
         return report;
     }

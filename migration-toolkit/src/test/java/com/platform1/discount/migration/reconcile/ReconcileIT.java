@@ -110,9 +110,11 @@ class ReconcileIT {
         // higher than any version, so every later versioned write of this row is shadowed.
         cql.execute("DELETE FROM " + KS + ".entitlements WHERE user_id = ?", user);
 
-        job().run(false);                                                          // tries to repair it...
+        ReconcileJob.Report repair = job().run(false);                             // tries to repair it...
 
         assertThat(target.find(user)).isEmpty();                                   // ...and cannot
+        assertThat(repair.repairedNew()).isZero();                                 // and says so (re-read)
+        assertThat(repair.unrepairable()).isEqualTo(1);
         assertThat(job().run(true).count(Difference.MISSING_IN_NEW)).isEqualTo(1);
     }
 
