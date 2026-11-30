@@ -11,3 +11,4 @@ __pycache__/
 infra/k6/results/
 infra/bench/results/
 infra/backfill/results/
+infra/dualwrite/results/

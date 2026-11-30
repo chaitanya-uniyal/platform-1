@@ -97,7 +97,13 @@ public class OutboxRelay implements SmartLifecycle {
         long every = props.relayInterval().toMillis();
         scheduler.scheduleWithFixedDelay(() -> {
             try {
-                int n = relayOnce();
+                // A full batch means more is probably waiting: keep going (up to 50 passes) instead of waiting for
+                // the next tick, so a backlog drains at the speed ScyllaDB accepts, not 200 rows per interval.
+                int n = 0;
+                for (int pass = 0, delivered = props.relayBatch(); pass < 50 && delivered == props.relayBatch(); pass++) {
+                    delivered = relayOnce();
+                    n += delivered;
+                }
                 if (n > 0) {
                     log.info("outbox relay delivered {} ScyllaDB writes; {} still owed", n, backlog.get().rows());
                 }
