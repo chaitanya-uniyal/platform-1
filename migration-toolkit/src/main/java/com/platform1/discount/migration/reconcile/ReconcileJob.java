@@ -5,6 +5,8 @@ import com.platform1.discount.migration.backfill.SourcePager;
 import com.platform1.discount.migration.entitlement.EntitlementRow;
 import com.platform1.discount.migration.entitlement.RowComparison;
 import com.platform1.discount.migration.entitlement.RowComparison.Difference;
+import com.platform1.discount.migration.parity.ParityComparer;
+import com.platform1.discount.migration.parity.ParityComparer.Finding;
 import com.platform1.discount.migration.scylla.ScyllaEntitlementStore;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -14,7 +16,6 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -31,8 +32,10 @@ import org.slf4j.LoggerFactory;
  * Both stores reject anything older than what they hold, so a repair can never move a row backwards, whichever store
  * is primary and whatever writes race with the sweep. Dry run by default: report only.
  *
- * <p>Limits: rows that exist ONLY in ScyllaDB are not visited (the walk is driven by PostgreSQL); the Phase 5 full scan
- * covers them. One pass, no checkpoint: a re-run starts over (it is idempotent).
+ * <p>Limits: rows that exist ONLY in ScyllaDB are not visited (the walk is driven by PostgreSQL); {@code parity-scan}
+ * finds them, and they are not repaired here either (nothing deletes entitlements, so such a row is a bug to look at).
+ * One pass, no checkpoint: a re-run starts over (it is idempotent). The comparison is {@link ParityComparer}'s, the
+ * same as the parity checker's.
  */
 public final class ReconcileJob {
 
@@ -62,13 +65,16 @@ public final class ReconcileJob {
     }
 
     private final SourcePager pager;
+    private final ParityComparer comparer;
     private final DataSource source;
     private final ScyllaEntitlementStore target;
     private final RateLimiter limiter;
     private final int pageSize;
 
-    public ReconcileJob(SourcePager pager, DataSource source, ScyllaEntitlementStore target, RateLimiter limiter, int pageSize) {
+    public ReconcileJob(SourcePager pager, ParityComparer comparer, DataSource source, ScyllaEntitlementStore target,
+                        RateLimiter limiter, int pageSize) {
         this.pager = pager;
+        this.comparer = comparer;
         this.source = source;
         this.target = target;
         this.limiter = limiter;
@@ -83,21 +89,17 @@ public final class ReconcileJob {
         for (List<EntitlementRow> page = pager.page(SourcePager.START, pageSize); !page.isEmpty();
              page = pager.page(page.get(page.size() - 1).userId(), pageSize)) {
             limiter.acquire(page.size());
-            List<CompletableFuture<Optional<EntitlementRow>>> lookups = page.stream()
-                    .map(r -> target.findAsync(r.userId()).toCompletableFuture()).toList();
             List<EntitlementRow> toNew = new ArrayList<>();
             List<EntitlementRow> toOld = new ArrayList<>();
-            for (int i = 0; i < page.size(); i++) {
-                EntitlementRow old = page.get(i);
-                Optional<EntitlementRow> neu = lookups.get(i).join();
-                Difference d = RowComparison.compare(old, neu);
-                long n = found.merge(d, 1L, Long::sum);
-                switch (d) {
-                    case MISSING_IN_NEW, STALE_IN_NEW -> toNew.add(old);
-                    case NEWER_IN_NEW -> toOld.add(neu.orElseThrow());
+            for (Finding f : comparer.fromOld(page)) {
+                long n = found.merge(f.difference(), 1L, Long::sum);
+                switch (f.difference()) {
+                    case MISSING_IN_NEW, STALE_IN_NEW -> toNew.add(f.old().orElseThrow());
+                    case NEWER_IN_NEW -> toOld.add(f.neu().orElseThrow());
                     case SAME_VERSION_DIFFERENT -> {
                         if (n <= REPORTED) {
-                            log.warn("same version, different content (not repaired): postgres={} scylla={}", old, neu.orElseThrow());
+                            log.warn("same version, different content (not repaired): postgres={} scylla={}",
+                                    f.old().orElseThrow(), f.neu().orElseThrow());
                         }
                     }
                     case EQUAL -> { }

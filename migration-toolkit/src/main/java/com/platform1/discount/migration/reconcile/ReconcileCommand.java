@@ -6,6 +6,8 @@ import com.platform1.discount.migration.backfill.BackfillProperties;
 import com.platform1.discount.migration.backfill.RateLimiter;
 import com.platform1.discount.migration.backfill.SourcePager;
 import com.platform1.discount.migration.entitlement.RowComparison.Difference;
+import com.platform1.discount.migration.parity.OldStoreReader;
+import com.platform1.discount.migration.parity.ParityComparer;
 import com.platform1.discount.migration.scylla.ScyllaEntitlementStore;
 import com.platform1.discount.migration.scylla.ScyllaProperties;
 import javax.sql.DataSource;
@@ -49,9 +51,10 @@ public class ReconcileCommand implements ToolkitCommand {
 
     @Override
     public int run() {
-        ReconcileJob.Report r = new ReconcileJob(new SourcePager(dataSource, backfill.queryTimeoutSeconds()), dataSource,
-                new ScyllaEntitlementStore(session.getObject(), scylla.keyspace()), new RateLimiter(backfill.rowsPerSecond()),
-                backfill.pageSize()).run(!repair);
+        ScyllaEntitlementStore target = new ScyllaEntitlementStore(session.getObject(), scylla.keyspace());
+        ParityComparer comparer = new ParityComparer(new OldStoreReader(dataSource, backfill.queryTimeoutSeconds()), target);
+        ReconcileJob.Report r = new ReconcileJob(new SourcePager(dataSource, backfill.queryTimeoutSeconds()), comparer,
+                dataSource, target, new RateLimiter(backfill.rowsPerSecond()), backfill.pageSize()).run(!repair);
         long unrepaired = r.count(Difference.SAME_VERSION_DIFFERENT) + (repair ? 0
                 : r.count(Difference.MISSING_IN_NEW) + r.count(Difference.STALE_IN_NEW) + r.count(Difference.NEWER_IN_NEW));
         return unrepaired == 0 ? OK : FAILED;

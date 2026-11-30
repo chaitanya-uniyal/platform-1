@@ -18,7 +18,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.scylladb.ScyllaDBContainer;
 
-/** seed, scylla-migrate, backfill and backfill-verify as real command lines, in the order an operator runs them. */
+/** seed, scylla-migrate, backfill, the checks and parity-scan as real command lines, in the order an operator runs them. */
 class BackfillCommandsIT {
 
     static PostgreSQLContainer<?> postgres;
@@ -67,6 +67,7 @@ class BackfillCommandsIT {
         assertThat(run("backfill")).isEqualTo(ToolkitCommand.OK);           // already DONE: nothing to do
         assertThat(run("backfill-verify")).isEqualTo(ToolkitCommand.OK);
         assertThat(run("reconcile")).isEqualTo(ToolkitCommand.OK);                // a dry run finds nothing to do
+        assertThat(run("parity-scan")).isEqualTo(ToolkitCommand.OK);              // the full scan: PASS
 
         // Corrupt 100 rows (a different tier, written with a newer timestamp). A 20% sample misses all 100 with
         // probability 0.8^100 = 2e-10; it would miss ONE corrupted row 80% of the time, which is why Phase 5 adds a
@@ -80,6 +81,7 @@ class BackfillCommandsIT {
         assertThat(run("backfill-verify")).isEqualTo(ToolkitCommand.FAILED);
         // Same version, different tier: a conflict, which the sweep reports and never repairs.
         assertThat(run("reconcile", "--reconcile.repair=true")).isEqualTo(ToolkitCommand.FAILED);
+        assertThat(run("parity-scan", "--parity.recheck-delay=0s")).isEqualTo(ToolkitCommand.FAILED);   // the gate closes
         try (CqlSession session = TestScylla.session(scylla)) {               // lose rows behind the tool's back
             session.execute("TRUNCATE backfill_cmd_it.entitlements");
         }

@@ -9,6 +9,8 @@ import com.platform1.discount.migration.backfill.RateLimiter;
 import com.platform1.discount.migration.backfill.SourcePager;
 import com.platform1.discount.migration.entitlement.EntitlementRow;
 import com.platform1.discount.migration.entitlement.RowComparison.Difference;
+import com.platform1.discount.migration.parity.OldStoreReader;
+import com.platform1.discount.migration.parity.ParityComparer;
 import com.platform1.discount.migration.scylla.CqlMigrator;
 import com.platform1.discount.migration.scylla.ScyllaEntitlementStore;
 import com.platform1.discount.migration.seed.EntitlementSeeder;
@@ -44,7 +46,8 @@ class ReconcileIT {
     }
 
     ReconcileJob job() {
-        return new ReconcileJob(new SourcePager(source, 30), source, target, new RateLimiter(1_000_000), 250);
+        return new ReconcileJob(new SourcePager(source, 30), new ParityComparer(new OldStoreReader(source, 30), target), source,
+                target, new RateLimiter(1_000_000), 250);
     }
 
     @BeforeEach

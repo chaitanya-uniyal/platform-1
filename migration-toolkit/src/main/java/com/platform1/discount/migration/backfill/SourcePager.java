@@ -35,6 +35,12 @@ public final class SourcePager {
         this.queryTimeoutSeconds = queryTimeoutSeconds;
     }
 
+    /** The current row of a result with the five entitlement columns in table order. */
+    public static EntitlementRow map(ResultSet rs) throws SQLException {
+        return new EntitlementRow(rs.getString(1), rs.getBoolean(2), rs.getString(3), rs.getLong(4),
+                rs.getObject(5, OffsetDateTime.class).toInstant());
+    }
+
     public List<EntitlementRow> page(String afterKey, int limit) {
         try (Connection c = dataSource.getConnection(); PreparedStatement s = c.prepareStatement(PAGE)) {
             s.setQueryTimeout(queryTimeoutSeconds);
@@ -43,8 +49,7 @@ public final class SourcePager {
             List<EntitlementRow> rows = new ArrayList<>(limit);
             try (ResultSet rs = s.executeQuery()) {
                 while (rs.next()) {
-                    rows.add(new EntitlementRow(rs.getString(1), rs.getBoolean(2), rs.getString(3), rs.getLong(4),
-                            rs.getObject(5, OffsetDateTime.class).toInstant()));
+                    rows.add(map(rs));
                 }
             }
             return rows;

@@ -82,7 +82,8 @@ public final class ScyllaEntitlementStore implements EntitlementWriter {
         return t.truncatedTo(ChronoUnit.MILLIS);
     }
 
-    static EntitlementRow map(Row row) {
+    /** One result row of the entitlement columns (in the order of the SELECT above), for every reader of the table. */
+    public static EntitlementRow map(Row row) {
         Instant updatedAt = row.getInstant("updated_at");
         return new EntitlementRow(row.getString("user_id"), row.getBoolean("first_order_eligible"),
                 row.getString("repeat_tier"), row.getLong("version"), updatedAt);
