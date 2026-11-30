@@ -2703,6 +2703,13 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
   deadlock nobody detects (one side waits on a client). Fix: `spring.flyway.postgresql.transactional-lock: false`
   (and the same in the toolkit's test Flyway): Flyway then uses a session-level advisory lock, which still stops two
   instances from migrating at once.
+- 2026-11-30, step 6, drill-2 (code b7d8844): `found exactly the injected rows: NO (injected 12, logged 7)`; the scan
+  found the 7 stale rows and none of the 5 rows that should exist only in ScyllaDB (`keysNew=5599962`, not 5599967).
+  My drill's own cleanup did it: drill-1 removed `drill-stray-1..5` with a plain `DELETE`, whose tombstone carries the
+  server clock (about 1.7e15 microseconds); drill-2 inserted the same IDs `USING TIMESTAMP 1`, and the tombstone
+  shadows them forever. It is exactly the Phase 4 rule ("a plain DELETE hides the row from every later versioned
+  write"), broken by a test script. Fix: stray IDs carry the run name, and the drill checks that they are visible
+  before it relies on them.
 
 ---
 

@@ -20,7 +20,10 @@ BASE_S="${BASE_S:-180}"; FREQ_S="${FREQ_S:-300}"; RARE_S="${RARE_S:-600}"
 JAVA_HOME=$(/usr/libexec/java_home -v 21); export JAVA_HOME
 FREQUENT="abs(hashtext(user_id)) % 1000 = 0"      # deterministic, about 0.09% of the 5.6 million users
 RARE="abs(hashtext(user_id)) % 500000 = 7"        # deterministic, 7 users, disjoint from FREQUENT
-STRAYS="'drill-stray-1','drill-stray-2','drill-stray-3','drill-stray-4','drill-stray-5'"
+# Stray IDs are new in every run: the cleanup removes them with a plain DELETE, whose tombstone carries the server clock
+# (~1.7e15) and would hide a later "USING TIMESTAMP 1" insert of the same ID forever (drill-2 hit exactly that).
+STRAY="drill-$RUN-stray"
+STRAYS="'$STRAY-1','$STRAY-2','$STRAY-3','$STRAY-4','$STRAY-5'"
 
 say() { echo "DRILL $(date '+%H:%M:%S') $*" | tee -a "$OUT/drill.txt"; }
 psql() { docker exec infra-postgres-1 psql -U discount -d discount -tAc "$1"; }
@@ -77,15 +80,16 @@ say "after repair: mismatches in the last 45 s=$(delta freq repaired parity_samp
 
 R=$(psql "WITH u AS (UPDATE entitlements SET version = version + 1, updated_at = now() WHERE $RARE RETURNING 1) SELECT count(*) FROM u")
 for i in 1 2 3 4 5; do
-  cql "INSERT INTO discount.entitlements (user_id, first_order_eligible, repeat_tier, version, updated_at) VALUES ('drill-stray-$i', false, 'NONE', 1, '2026-11-30 12:00:00+0000') USING TIMESTAMP 1"
+  cql "INSERT INTO discount.entitlements (user_id, first_order_eligible, repeat_tier, version, updated_at) VALUES ('$STRAY-$i', false, 'NONE', 1, '2026-11-30 12:00:00+0000') USING TIMESTAMP 1"
 done
 snap rare-start
 say "4. rare: $R rows stale + 5 rows only in ScyllaDB; sampling for ${RARE_S}s"
 sleep "$RARE_S"; snap rare
+say "strays visible in ScyllaDB: $(cql "SELECT count(*) FROM discount.entitlements WHERE user_id IN ($STRAYS)" | sed -n 4p | tr -d ' ') of 5"
 say "rare: keys=$(delta rare-start rare parity_sample_keys_total) mismatches=$(delta rare-start rare parity_sample_mismatches_total) suspects=$(delta rare-start rare parity_sample_suspects_total)"
 T0=$(date +%s); scan scan-1-rare && RC=0 || RC=$?; say "full scan exit code $RC in $(( $(date +%s) - T0 )) s (1 expected)"
 grep -o 'user=[^ ]*' "$OUT/scan-1-rare.log" | sed 's/user=//' | sort > "$OUT/scan-found.txt"
-( cat "$OUT/rare-users.txt"; for i in 1 2 3 4 5; do echo "drill-stray-$i"; done ) | sort > "$OUT/injected.txt"
+( cat "$OUT/rare-users.txt"; for i in 1 2 3 4 5; do echo "$STRAY-$i"; done ) | sort > "$OUT/injected.txt"
 say "found exactly the injected rows: $(diff -q "$OUT/injected.txt" "$OUT/scan-found.txt" > /dev/null && echo YES || echo NO) (injected $(wc -l < "$OUT/injected.txt" | tr -d ' '), logged $(wc -l < "$OUT/scan-found.txt" | tr -d ' '))"
 
 say "5. cleanup"; repair reconcile-2
