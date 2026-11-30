@@ -1,0 +1,116 @@
+# Initiative 2, Phase 5: parity drills on the local stack, 2026-11-30 (IST). SYNTHETIC data: 5,599,962 entitlements
+# (Phase 1 seed), ScyllaDB equal to PostgreSQL at the start (Phase 4 end state). Quiet stores: no service, no events.
+# Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop (8 GB VM); postgres 16 on cores 1-2, ScyllaDB 2026.3.6
+# (--smp 2) on cores 5-6, one replica. Toolkit: JDK 21.0.8 on the host, jar built in a clean git worktree.
+# Command: JAR=<jar> caffeinate -i infra/parity/parity_drill.sh <run>  (BASE_S=180 FREQ_S=300 RARE_S=600)
+#   parity-sample defaults: 100 keys/s (50 per store), recheck after 10 s. Scans and reconcile: no rate limit.
+# Frequent set: abs(hashtext(user_id)) % 1000 = 0 (4,989 users, 0.0891%); rare set: % 500000 = 7 (7 users) + 5 strays.
+#
+# drill-1: code 25ad919, PostgreSQL sampled with TABLESAMPLE SYSTEM (the first version). Its Prometheus helper failed
+#          (python 3.9 f-string); the recording rule was read afterwards: 0.000357 at 19:34:00.
+# drill-2: code b7d8844, PostgreSQL sampled in hashtextextended order (index V9). Its strays were invisible (drill-1's
+#          cleanup tombstones), so its rare phase checked 7 of 12 rows.
+# drill-3: script 3161efc (new stray IDs per run), the same jar as drill-2 (no Java change in between).
+#
+# Exact counters by side for the frequent phase (from the sampler's /metrics, freq-start -> freq):
+#   drill-2:
+#     freq parity_sample_mismatches_total{application="migration-toolkit",class="stale_in_new",side="new"} 10.0
+#     freq parity_sample_mismatches_total{application="migration-toolkit",class="stale_in_new",side="old"} 21.0
+#   drill-3:
+#     freq-start parity_sample_mismatches_total{application="migration-toolkit",class="stale_in_new",side="new"} 1.0
+#     freq parity_sample_mismatches_total{application="migration-toolkit",class="stale_in_new",side="new"} 17.0
+#     freq parity_sample_mismatches_total{application="migration-toolkit",class="stale_in_new",side="old"} 19.0
+# Sampling-method check (psql, 21:40): 4,000 random points x the next 50 keys in hashtextextended order = 200,000
+# keys, 177 in the frequent set (expected 178.2; implied set size 4,956 of 4,989). Note: hashtextextended(x, 0)'s low
+# 32 bits equal hashtext(x); the injection set and the sample order share bits, and the check shows no bias from it.
+# V9 on this database: Flyway "non-transactional", 2.823 s; entitlements_user_hash_idx 120 MB (pkey 168 MB).
+# EXPLAIN ANALYZE of one 50-key sample: Index Scan using entitlements_user_hash_idx, 0.968 ms, 53 buffers.
+
+==== drill-1 ====
+DRILL 19:23:48 code 25ad919 harness_dirty=0 jar=<worktree jar>
+DRILL 19:23:49 rows: postgres=5599962 frequent-set=4989 rare-set=7
+DRILL 19:23:49 0. gate: full scan before anything is injected
+RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=124
+DRILL 19:25:57 gate PASS in 128 s
+DRILL 19:25:59 1. baseline: parity-sample running (pid 82212, 1480s max), equal stores for 180s
+DRILL 19:28:59 baseline: keys=17008 suspects=0 mismatches=0 clean_seconds=180
+DRILL 19:28:59 2. frequent: 4989 rows made stale in ScyllaDB (PostgreSQL version + 1); sampling for 300s
+DRILL 19:34:00 frequent: keys=29992 mismatches=11 ratio=0.000367 injected_share=0.000891 transient=0 clean_seconds=12
+DRILL 19:34:00 prometheus parity:sample_mismatch_ratio:rate5m = 
+DRILL 19:34:00 prometheus by class = 
+DRILL 19:34:00 prometheus alerts firing: ['ParityMismatchConfirmed']
+DRILL 19:34:00 3. repair
+RESULT reconcile scanned=5599962 equal=5594973 missingInNew=0 staleInNew=4989 newerInNew=0 sameVersionDifferent=0 repairedNew=4989 repairedOld=0 dryRun=false
+DRILL 19:35:02 reconcile exit code 0
+DRILL 19:36:02 after repair: mismatches in the last 45 s=5 (suspects found before the repair may still confirm) clean_seconds=68
+DRILL 19:36:04 4. rare: 7 rows stale + 5 rows only in ScyllaDB; sampling for 600s
+DRILL 19:46:04 rare: keys=56688 mismatches=0 suspects=0
+RESULT parity-scan verdict=FAIL keysOld=5599962 keysNew=5599967 mismatches=12 [missing_in_new=0 stale_in_new=7 newer_in_new=0 same_version_different=0 missing_in_old=5] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=7 newer_in_new=0 same_version_different=0 missing_in_old=5] seconds=120
+DRILL 19:48:09 full scan exit code 1 in 125 s (1 expected)
+DRILL 19:48:09 found exactly the injected rows: YES (injected 12, logged 12)
+DRILL 19:48:09 5. cleanup
+RESULT reconcile scanned=5599962 equal=5599955 missingInNew=0 staleInNew=7 newerInNew=0 sameVersionDifferent=0 repairedNew=7 repairedOld=0 dryRun=false
+DRILL 19:49:10 reconcile exit code 0
+RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=108
+DRILL 19:51:03 final PASS in 113 s
+
+==== drill-2 ====
+DRILL 20:42:14 code b7d8844 harness_dirty=0 jar=<worktree jar>
+DRILL 20:42:14 rows: postgres=5599962 frequent-set=4989 rare-set=7
+DRILL 20:42:14 0. gate: full scan before anything is injected
+RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=127
+DRILL 20:44:26 gate PASS in 132 s
+DRILL 20:44:28 1. baseline: parity-sample running (pid 93903, 1480s max), equal stores for 180s
+DRILL 20:47:28 baseline: keys=18000 suspects=0 mismatches=0 clean_seconds=180
+DRILL 20:47:28 2. frequent: 4989 rows made stale in ScyllaDB (PostgreSQL version + 1); sampling for 300s
+DRILL 20:52:29 frequent: keys=28500 mismatches=31 ratio=0.001088 injected_share=0.000891 transient=0 clean_seconds=5
+DRILL 20:52:29 prometheus parity:sample_mismatch_ratio:rate5m = all=0.001000
+DRILL 20:52:29 prometheus by class = stale_in_new=0.001000
+DRILL 20:52:29 prometheus alerts firing: ['ParityMismatchConfirmed']
+DRILL 20:52:29 3. repair
+RESULT reconcile scanned=5599962 equal=5594973 missingInNew=0 staleInNew=4989 newerInNew=0 sameVersionDifferent=0 repairedNew=4989 repairedOld=0 dryRun=false
+DRILL 20:53:32 reconcile exit code 0
+DRILL 20:54:32 after repair: mismatches in the last 45 s=2 (suspects found before the repair may still confirm) clean_seconds=96
+DRILL 20:54:34 4. rare: 7 rows stale + 5 rows only in ScyllaDB; sampling for 600s
+DRILL 21:04:34 rare: keys=60000 mismatches=0 suspects=0
+RESULT parity-scan verdict=FAIL keysOld=5599962 keysNew=5599962 mismatches=7 [missing_in_new=0 stale_in_new=7 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=7 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=111
+DRILL 21:06:29 full scan exit code 1 in 115 s (1 expected)
+DRILL 21:06:29 found exactly the injected rows: NO (injected 12, logged 7)
+DRILL 21:06:29 5. cleanup
+RESULT reconcile scanned=5599962 equal=5599955 missingInNew=0 staleInNew=7 newerInNew=0 sameVersionDifferent=0 repairedNew=7 repairedOld=0 dryRun=false
+DRILL 21:07:31 reconcile exit code 0
+RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=108
+DRILL 21:09:23 final PASS in 112 s
+RESULT parity-sample rounds=1480 failedRounds=0 keysOld=74000 keysNew=74000 mismatches=33 [missing_in_new=0 stale_in_new=33 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=1 unchecked=0 suspects=[missing_in_new=0 stale_in_new=34 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=1479
+DRILL 21:09:23 done
+
+==== drill-3 ====
+DRILL 21:09:57 code 3161efc harness_dirty=0 jar=<worktree jar>
+DRILL 21:09:57 rows: postgres=5599962 frequent-set=4989 rare-set=7
+DRILL 21:09:58 0. gate: full scan before anything is injected
+RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=108
+DRILL 21:11:50 gate PASS in 112 s
+DRILL 21:11:52 1. baseline: parity-sample running (pid 2547, 1480s max), equal stores for 180s
+DRILL 21:14:53 baseline: keys=18000 suspects=0 mismatches=0 clean_seconds=180
+DRILL 21:14:53 2. frequent: 4989 rows made stale in ScyllaDB (PostgreSQL version + 1); sampling for 300s
+DRILL 21:19:53 frequent: keys=28500 mismatches=35 ratio=0.001228 injected_share=0.000891 transient=0 clean_seconds=6
+DRILL 21:19:53 prometheus parity:sample_mismatch_ratio:rate5m = all=0.001167
+DRILL 21:19:53 prometheus by class = stale_in_new=0.001167
+DRILL 21:19:53 prometheus alerts firing: ['ParityMismatchConfirmed']
+DRILL 21:19:53 3. repair
+RESULT reconcile scanned=5599962 equal=5594973 missingInNew=0 staleInNew=4989 newerInNew=0 sameVersionDifferent=0 repairedNew=4989 repairedOld=0 dryRun=false
+DRILL 21:20:56 reconcile exit code 0
+DRILL 21:21:56 after repair: mismatches in the last 45 s=2 (suspects found before the repair may still confirm) clean_seconds=102
+DRILL 21:21:58 4. rare: 7 rows stale + 5 rows only in ScyllaDB; sampling for 600s
+DRILL 21:31:59 strays visible in ScyllaDB: 5 of 5
+DRILL 21:31:59 rare: keys=60000 mismatches=0 suspects=0
+RESULT parity-scan verdict=FAIL keysOld=5599962 keysNew=5599967 mismatches=12 [missing_in_new=0 stale_in_new=7 newer_in_new=0 same_version_different=0 missing_in_old=5] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=7 newer_in_new=0 same_version_different=0 missing_in_old=5] seconds=116
+DRILL 21:33:59 full scan exit code 1 in 120 s (1 expected)
+DRILL 21:33:59 found exactly the injected rows: YES (injected 12, logged 12)
+DRILL 21:33:59 5. cleanup
+RESULT reconcile scanned=5599962 equal=5599955 missingInNew=0 staleInNew=7 newerInNew=0 sameVersionDifferent=0 repairedNew=7 repairedOld=0 dryRun=false
+DRILL 21:35:00 reconcile exit code 0
+RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=108
+DRILL 21:36:52 final PASS in 112 s
+RESULT parity-sample rounds=1480 failedRounds=0 keysOld=74000 keysNew=74000 mismatches=38 [missing_in_new=0 stale_in_new=38 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=1 unchecked=0 suspects=[missing_in_new=0 stale_in_new=39 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=1479
+DRILL 21:36:52 done

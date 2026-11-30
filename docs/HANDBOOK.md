@@ -51,7 +51,10 @@ Initiative 2 (in progress): migration-toolkit (command line) ── seed ──C
   backfill: keyset pages ──rate limit──► ScyllaDB (USING TIMESTAMP = version) ──► checkpoint (LWT, fenced); backfill-verify
   discount-service write path: strategy row (5 s) ─► OLD_ONLY | DUAL_OLD_PRIMARY (PostgreSQL + outbox in one tx ─► relay ─► ScyllaDB)
                               | DUAL_NEW_PRIMARY (ScyllaDB first, then PostgreSQL) | NEW_ONLY;   reconcile: higher version wins
-  next: parity checker, read cutover
+  parity-sample: every second 50 keys from each store (random point in hash order: PostgreSQL index V9, ScyllaDB
+    token) -> compare -> recheck after 10 s -> parity_sample_* on :9464/metrics -> Prometheus ratio + 2 alerts
+  parity-scan: every key, PostgreSQL -> ScyllaDB then ScyllaDB -> PostgreSQL, recheck; exit 0 = PASS (the cutover gate)
+  next: read cutover
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -138,12 +141,21 @@ docker exec infra-scylla-1 cqlsh -e "SELECT * FROM discount.schema_history"
 # experiments (from migration-toolkit/): mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=ConsistencyExperiment|TombstoneExperiment -Djacoco.skip=true
 # benchmark: see the header of docs/data/i2-phase-2-poc-benchmark-2026-11-30.txt and infra/bench/poc.sh (PostgreSQL runs change rows: re-seed afterwards)
 ```
+Parity (Phase 5; checked 2026-11-30 with `infra/parity/parity_drill.sh drill-3`: gate PASS in 108 s, 12 injected rows
+found exactly). Apply Flyway V9 first (start discount-service once):
+```bash
+docker compose -f infra/docker-compose.yml --profile load up -d prometheus grafana   # dashboard "Migration parity"
+$JAVA_HOME/bin/java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar parity-sample --spring.profiles.active=local
+$JAVA_HOME/bin/java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar parity-scan --spring.profiles.active=local \
+  --toolkit.metrics.port=9465          # exit 0 = PASS; the sampler holds 9464
+docker run --rm --entrypoint promtool -v "$PWD/infra/prometheus:/etc/prometheus:ro" prom/prometheus:v3.5.0 test rules /etc/prometheus/rules_test.yml
+```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
 first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 MODE=steady RATE=1000 WARMUP=10s
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-11-30 18:45 IST, `mvn -B clean verify` at 578416a in a clean git worktree, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-11-30 22:04 IST, `mvn -B clean verify` at d1d97fd in a clean git worktree, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -159,7 +171,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I2 P2 Schema design on ScyllaDB | done: V1 table (user_id, write timestamp = version), LOCAL_QUORUM, tombstone policy, benchmark → ScyllaDB | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 28 / 27, coverage 94.02% lines, 94.20% branches (+ 2 experiments run by name) |
 | I2 P3 Migration tool (backfill) | done: 5,599,962 rows copied through a SIGKILL and a SIGTERM, verify EQUAL | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 33 / 36, coverage 93.77% lines, 94.42% branches |
 | I2 P4 Dual-write layer | done: 4 strategies switched by a row, transactional outbox, reconciliation sweep; outage drill + 225 lost acknowledged writes found and repaired | discount-service 177 / 97 (+ 18 Python), 93.68% / 81.47%; migration-core 6 / 12, 95.74% / 97.30%; migration-toolkit 29 / 26, 93.70% / 94.56% |
-| I2 P5-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
+| I2 P5 Parity checker | done: `parity-sample` (rate in Prometheus, 2 alerts) and `parity-scan` (both directions, recheck, gate); a full scan of 5.6 million keys in about 2 minutes found exactly the 12 injected rows the sampler missed | discount-service 177 / 97 (+ 18 Python), 93.68% / 81.47%; migration-core 8 / 12, 95.92% / 97.50%; migration-toolkit 37 / 39, 94.61% / 93.52%; promtool rule tests SUCCESS |
+| I2 P6-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -2662,11 +2675,117 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
 
 ## Initiative 2, Phase 5: Parity checker
 
-> WORK IN PROGRESS (started 2026-11-30). Steps: (1) the comparison also classifies rows that exist only in ScyllaDB;
-> (2) a Prometheus endpoint for the toolkit; (3) `parity-scan`: the full scan in both directions, the gate before a
-> cutover step; (4) `parity-sample`: continuous random sampling with a mismatch rate in Prometheus; (5) Prometheus and
-> Grafana wiring; (6) drills on the local stack. Errors go here as they happen.
+### What we built
+A checker that answers "do PostgreSQL and ScyllaDB hold the same entitlements?" in two ways: continuously, as a rate
+in Prometheus, and exhaustively, as a pass/fail gate before each cutover step.
+- `migration-toolkit` `parity/`:
+  - `parity-scan` (`ParityScan`): the full scan. Every key in both directions, each difference rechecked; exit 0 = PASS.
+  - `parity-sample` (`ParitySampler`): the sampling mode. Random keys from both stores every second, until SIGTERM.
+  - `ParityComparer`: the one comparison used by the scan, the sampler, the recheck and the Phase 4 reconcile sweep.
+  - `RecheckQueue` (suspects waiting for their second look), `ParityTally` (counters + exact totals),
+    `OldStoreReader` / `NewStoreScanner` (the reads each store needs), `ParityProperties` (`parity.*`).
+- `migration-core`: a fifth class, `MISSING_IN_OLD` (a row only in ScyllaDB), and `compare(Optional, Optional)`.
+- `metrics/MetricsEndpoint`: `GET /metrics` for long-running toolkit commands (JDK HTTP server, port 9464); the
+  backfill now reports `backfill_rows_copied_total` and `backfill_pages_total` there.
+- discount-service Flyway `V9__entitlements_hash_index.sql`: an index on `hashtextextended(user_id, 0)` for the sample.
+- infra: a Prometheus scrape job, `prometheus/rules.yml` (a recording rule and two alerts) with `rules_test.yml`
+  (promtool, also in CI), the Grafana dashboard "Migration parity (Initiative 2)", and `infra/parity/parity_drill.sh`.
 
+### Why it exists
+Phase 4 keeps the stores together (dual writes, the outbox, the reconcile sweep), but nothing in it tells you, at a
+given moment, whether they ARE together. Phase 4's own drill showed why that matters: the outbox was empty, and 225
+rows were still wrong in ScyllaDB. Phase 6 will move real users' reads to ScyllaDB, so the team needs evidence it can
+point to: a mismatch rate that has stayed at zero for a sustained period, and an exhaustive check that passed right
+before each step.
+
+### How it works
+**The five classes** (`RowComparison.Difference`). Each has a different likely cause, so the class says where to look.
+
+| Class | Means | Likely cause |
+|---|---|---|
+| `missing_in_new` | in PostgreSQL only | not backfilled yet, a lost outbox delivery, a row inserted behind the backfill cursor |
+| `stale_in_new` | ScyllaDB has an older version | an outbox backlog (ScyllaDB down), or a write ScyllaDB acknowledged and lost (Phase 4) |
+| `newer_in_new` | ScyllaDB has a newer version | expected while ScyllaDB is primary and PostgreSQL lags; otherwise a bug |
+| `same_version_different` | same version, different content | a writer that broke "one version = one content", or corruption |
+| `missing_in_old` | in ScyllaDB only | nothing deletes entitlements, so a bug: a stray write, a hand-made fix |
+
+The plan names three classes (missing in new, stale in new, different value); these five include them and add the
+two directions the plan's list leaves out.
+
+**The recheck.** A comparison during dual writes reads the two stores a few milliseconds apart, and a write can land
+in between. So a first look that differs is only a *suspect*. It waits `parity.recheck-delay` (10 s), and then both
+stores are read again: still different = a confirmed **mismatch** (counted under its class at that moment), equal =
+**transient** (a write was in flight). 10 s is far longer than a normal dual write takes (milliseconds), and anything
+that outlives it is a real divergence at that moment, whatever its cause. The queue is bounded
+(`parity.recheck-limit`); a suspect that does not fit is counted as **unchecked**, and fails the scan.
+
+**Sampling mode** (`parity-sample`). Every second, 100 keys (`parity.sample.keys-per-second`), half from each store:
+```
+PostgreSQL: the next 50 keys after a random point in hashtextextended(user_id, 0) order   (index scan, < 1 ms)
+ScyllaDB:   the next 50 rows after a random token (the token is the Murmur3 hash of user_id)
+   -> look each key up in the other store -> suspects -> recheck after 10 s -> mismatch or transient
+```
+- **Both stores, because each side can only find what the other lacks.** A key missing in ScyllaDB can only be drawn
+  from PostgreSQL, and the reverse. The tests check that each class is found only from the side that can see it.
+- **Hash order, because writing a row must not change its chance of being sampled.** The first version used
+  `TABLESAMPLE SYSTEM`, which picks whole 8 kB pages. Updated rows cluster in a few pages, so it was nearly blind to
+  them (Wrong assumptions). In hash order, neighbours are unrelated users.
+- Metrics (`parity_sample_*`): `keys{side}`, `suspects{class,side}`, `mismatches{class,side}`,
+  `transient{class,side}`, `unchecked`, `errors` (a failed round; the loop goes on), `clean_seconds` (seconds since
+  the last confirmed mismatch: "zero for a sustained period" as one number), and `recheck_pending`.
+- **Mismatch rate** = `rate(parity_sample_mismatches_total) / rate(parity_sample_keys_total)`, recorded as
+  `parity:sample_mismatch_ratio:rate5m` (and `..._by_class`). Two alerts: `ParityMismatchConfirmed` (any confirmed
+  mismatch in 5 minutes) and `ParitySamplerSilent` (no keys compared for 2 minutes: a stopped checker must not look
+  like a clean one).
+
+**What a sample cannot do.** With k bad rows among N, s keys per second find the first one after about N / (k·s)
+seconds. For 12 bad rows in 5.6 million at 100 keys/s, that is about 78 minutes. A sample measures a rate; it can never
+prove there are zero. That is the full scan's job.
+
+**Full-scan mode** (`parity-scan`). Run before each cutover step; exit 0 only on PASS.
+1. **PostgreSQL to ScyllaDB.** Every row in key order (keyset pages of 1,000), each looked up in ScyllaDB
+   (asynchronously, a page at a time). This finds the four classes that need a PostgreSQL row.
+2. **ScyllaDB to PostgreSQL.** Every ScyllaDB row (the driver's paging state, so nothing is skipped), looked up in
+   PostgreSQL in batches (`user_id = ANY(?)`). This finds only `missing_in_old`, which pass 1 cannot see.
+3. **Recheck** every suspect, as above. PASS = no confirmed mismatch and nothing unchecked.
+
+Both passes are rate limited (`parity.rows-per-second`, 20,000 per store by default: about 10 minutes for 5.6 million
+rows; the drill ran unlimited). It is not a snapshot: a row created after pass 1 has gone past its key is compared by
+neither pass unless it exists only in ScyllaDB. The sampler, the next scan and the reconcile sweep cover it.
+
+```bash
+docker compose -f infra/docker-compose.yml --profile load up -d prometheus grafana     # dashboard: http://127.0.0.1:3000
+java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar parity-sample --spring.profiles.active=local
+java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar parity-scan --spring.profiles.active=local \
+  --toolkit.metrics.port=9465            # a second command at the same time needs the second port; exit 0 = PASS
+JAR=<jar built outside the editor> infra/parity/parity_drill.sh <run-name>     # about 28 minutes
+```
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| Sample both stores, half each | Sample PostgreSQL only (the source of truth) | Rows only in ScyllaDB would never be drawn; the tests show each class is found only from the side that can see it |
+| PostgreSQL sample: n keys after a random point in hash order, through an expression index (V9) | `TABLESAMPLE SYSTEM`; `TABLESAMPLE BERNOULLI`; `ORDER BY random()`; random points in key order | SYSTEM picks pages and missed clustered updates (measured: 0.037% seen of 0.089%). BERNOULLI and `random()` read the whole table every round. Key order has uneven gaps (`usr-*` keys and stray keys are not spread evenly). Cost: a 120 MB index and one more index entry per write, until the migration ends |
+| `CREATE INDEX CONCURRENTLY`, Flyway's transactional lock off | A plain `CREATE INDEX` | A plain build blocks writes to the table for its whole duration (2.8 s here, much longer at production size). The transactional lock deadlocks CONCURRENTLY (Errors) |
+| Recheck after 10 s before counting | Count every first look; compare versions only | During dual writes, a first look can catch a write between its two reads; counting it would page someone for a write in flight. Versions alone would miss `same_version_different` |
+| Full scan in two passes (PostgreSQL-driven, then ScyllaDB existence) | A merge join of both stores; per-token-range digests (Merkle trees, as Cassandra repair does); comparing counts | The two stores sort differently (collation vs token), so they cannot be merged. Digests find WHICH range differs, not which row, and need computing on both sides. Equal counts say nothing about content |
+| The gate is the exit code (plus the RESULT line) | Store each scan result in a table now | Phase 6's controller decides how to require a recent PASS; until then, a script checks `$?` |
+| Counters plus a PromQL ratio | A ratio gauge computed in the application | Counters survive scrapes being missed and can be summed across instances and windowed by Prometheus; a gauge ratio cannot |
+| JDK `HttpServer` for `/metrics` | Spring MVC + Actuator (a servlet container in a CLI tool); a Pushgateway | One read-only endpoint; the Micrometer documentation shows this pattern. A Pushgateway keeps the last value of a dead job forever |
+| One `ParityComparer` for the scan, the sampler and the reconcile sweep | Each with its own loop | "Different" must mean the same thing everywhere; the sweep's Phase 4 tests now also test the parity comparison |
+| Five classes, two more than the plan's three | Exactly the plan's three | Superset, not a deviation: `newer_in_new` is normal once ScyllaDB is primary, and `missing_in_old` is the direction the Phase 4 sweep could not see |
+| Dependencies: `spring-boot-starter-actuator` (metrics auto-configuration only) and `micrometer-registry-prometheus` in the toolkit, versions from the Boot BOM | Building the registry by hand | The same metrics stack and naming as discount-service |
+
+### Wrong assumptions and what actually happened
+| Assumed | What was true |
+|---|---|
+| `TABLESAMPLE SYSTEM` is unbiased, so its ratio estimates the real one | Unbiased on average, but it samples pages. The 4,989 updated rows were in 52 of 46,599 pages; the sampler measured 0.0367% against 0.0891%. Recent writes, the likeliest to differ, are the most clustered |
+| `CREATE INDEX CONCURRENTLY` just works in a Flyway migration | Flyway's transactional advisory lock is an open transaction, which CONCURRENTLY waits for forever |
+| The Prometheus dependency always gives a `PrometheusMeterRegistry` bean | `@SpringBootTest` turns metrics export off; the endpoint must cope without one |
+| One key appears once per recheck batch | The sampler draws from both stores, so a key can be a suspect twice; 7 of 230 suspects got no outcome |
+| macOS `python3` accepts modern f-strings | It is 3.9.6 |
+
+### Errors and problems faced
 - 2026-11-30, step 2, `mvn -B -pl migration-core,migration-toolkit -am verify -Dit.test='BackfillCommandsIT,SeedApplicationIT' ...`:
   `SeedApplicationIT ... No qualifying bean of type 'io.micrometer.prometheusmetrics.PrometheusMeterRegistry' available`.
   Wrong assumption: adding the Prometheus registry dependency always gives a `PrometheusMeterRegistry` bean. Under
@@ -2703,6 +2822,12 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
   deadlock nobody detects (one side waits on a client). Fix: `spring.flyway.postgresql.transactional-lock: false`
   (and the same in the toolkit's test Flyway): Flyway then uses a session-level advisory lock, which still stops two
   instances from migrating at once.
+- 2026-11-30, end of phase, `mvn -B clean verify` at 3161efc in a clean worktree (21:38-21:53): every test passed
+  (migration-core 8 + 12, discount-service 177 + 97, migration-toolkit 37 + 37) but the build failed:
+  `Rule violated for bundle migration-toolkit: branches covered ratio is 0.90, but expected minimum is 0.93` (lines
+  93.04%, just above their floor). The new code had untested paths: `parity-sample` never ran as a real command
+  line, a recheck that fails, most of the settings validation, and the ScyllaDB sample's wrap-around. Fix: tests for
+  each (not a lower floor).
 - 2026-11-30, step 6, drill-2 (code b7d8844): `found exactly the injected rows: NO (injected 12, logged 7)`; the scan
   found the 7 stale rows and none of the 5 rows that should exist only in ScyllaDB (`keysNew=5599962`, not 5599967).
   My drill's own cleanup did it: drill-1 removed `drill-stray-1..5` with a plain `DELETE`, whose tombstone carries the
@@ -2711,12 +2836,107 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
   write"), broken by a test script. Fix: stray IDs carry the run name, and the drill checks that they are visible
   before it relies on them.
 
+### Failure experiments
+Evidence: `docs/data/i2-phase-5-parity-drills-2026-11-30.txt` (three runs of `infra/parity/parity_drill.sh`).
+- **The gate, then known divergence** (drill-3, the final code):
+  1. `parity-scan` on equal stores: PASS (5,599,962 keys each way).
+  2. Baseline: the sampler compared 18,000 keys in 3 minutes, 0 suspects.
+  3. **Frequent: 4,989 rows made stale** (PostgreSQL version + 1, ScyllaDB untouched: a lost dual write, 0.0891%).
+     The sampler confirmed 35 in 28,500 keys (0.123%); Prometheus's 5-minute ratio read 0.117%, by class
+     `stale_in_new` only, and `ParityMismatchConfirmed` fired.
+  4. `reconcile --repair` repaired 4,989. A minute later the sampler was clean again (`clean_seconds` 102; 2
+     mismatches confirmed during the repair, from suspects found before it).
+  5. **Rare: 7 stale rows + 5 rows only in ScyllaDB.** Predicted beforehand: about a 10% chance that the sampler sees
+     any of them in 10 minutes (N / (k·s) is about 78 minutes for the first hit). Measured: 60,000 keys, 0 suspects.
+     The full scan then found exactly those 12 rows (`found exactly the injected rows: YES`), classified 7
+     `stale_in_new` and 5 `missing_in_old`.
+  6. Repair, delete the strays, final scan PASS.
+- **Before and after the sampling fix**, the same frequent injection (0.0891%):
+
+  | Run | PostgreSQL sampled by | Confirmed / keys | Ratio | Found from PostgreSQL / ScyllaDB |
+  |---|---|---|---|---|
+  | drill-1 | `TABLESAMPLE SYSTEM` (pages) | 11 / 29,992 | 0.037% | not tagged; ScyllaDB alone explains all 11 |
+  | drill-2 | hash order (V9) | 31 / 28,500 | 0.109% | 21 / 10 |
+  | drill-3 | hash order (V9) | 35 / 28,500 | 0.123% | 19 / 18 (one from before the window) |
+
+  The fix works: the PostgreSQL side now finds stale rows. Its count is higher than expected, though: 40 over two runs
+  against 25.4 expected (ScyllaDB side: 28 against 25.4). The sampling method itself is not biased: 4,000 random
+  points × 50 keys in psql gave 177 hits against 178.2 expected. The cause of the excess is [UNVERIFIED]. Chance is
+  possible (the largest of four counts deviating this much has a probability of about 2%), and so is something in
+  the sampler I have not found. (Open issues.)
+- **Tests with real stores, every class injected on purpose:**
+  - `ParityScanIT`: each class counted exactly; a write that lands before the recheck is transient; overflow is
+    unchecked and fails; a suspect is counted under its class at the recheck.
+  - `ParitySamplerIT`: equal stores give 0; `missing_in_new` is found only from PostgreSQL and `missing_in_old` only
+    from ScyllaDB; the measured rates match a 10% injection (repeated 4 times); a write in flight is transient; a
+    PostgreSQL outage counts failed rounds and the loop goes on; stopping rechecks what is waiting.
+  - The test found a real bug: a key drawn from both stores got one outcome for two suspects (Errors).
+- **Alert rules** (`promtool test rules`): a 1% stream fires `ParityMismatchConfirmed` and a stopped sampler fires
+  `ParitySamplerSilent`. Mutating the threshold to `> 1000` fails the test.
+
+### Measurements
+Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB VM), 2026-11-30, SYNTHETIC data (5,599,962 rows), quiet stores.
+
+| What | Result |
+|---|---|
+| `parity-scan`, both directions, no rate limit | 108-127 s per run (9 runs; 5,599,962 keys each way). With the default limit (20,000 rows/s per store) about 10 minutes |
+| `parity-sample` at the default 100 keys/s | 1,480 rounds in 1,480 s, 0 failed rounds, 148,000 keys per run |
+| One PostgreSQL sample (50 keys, hash order) | 0.968 ms, Index Scan using `entitlements_user_hash_idx`, 53 buffers |
+| Flyway V9 on 5,599,962 rows | 2.823 s (`CREATE INDEX CONCURRENTLY`, non-transactional); index 120 MB (primary key 168 MB) |
+| `reconcile --repair` of 4,989 stale rows | 62-63 s for the whole 5.6 million (two runs) |
+| Detection: 0.0891% stale | 0.037% measured with page sampling; 0.109% and 0.123% with hash order |
+| Detection: 12 bad rows | sampler: 0 in 60,000 keys (two runs); full scan: all 12, exactly |
+| Tests at the end of the phase | see the Start here status table |
+
+### Where it differs from production
+**The honest frame (the plan's words):** your dataset is millions of rows, not billions. You have no real
+hot-partition traffic, no multi-datacenter replication and no data-governance review. Your parity checker is the
+same idea as production's, but it runs against a table you generated yourself, so say what you did to make the test
+adversarial: injected stale rows (lost writes), stray rows, a write in flight, an outage, and a rare case the sampler
+was predicted to miss.
+- **The drills ran on quiet stores.** No service and no events ran during them, so no transient appeared outside the
+  tests. Under live dual writes the recheck is what keeps in-flight writes out of the mismatch count; that is shown in
+  tests with simulated time, and in Phase 8's failure drills with real traffic.
+- **One sampler, one node of each store, one laptop.** Production runs the sampler as a long-lived service with
+  restarts and an owner, and sends the alerts to a pager (here they only show at `/alerts`; there is no Alertmanager).
+- **The full scan of 5.6 million rows takes about 2 minutes unlimited here.** Billions of rows need parallel key and
+  token ranges and a checkpoint, like the backfill. One scan here is one process with no checkpoint.
+- **The hash index is an extra cost on the production table** (one more index entry per write, 120 MB here) until the
+  migration ends. Some teams sample the write stream instead (the keys being written), which finds lag faster but
+  misses old rows that were never touched.
+- **The gate is a convention.** Nothing yet stops a cutover step without a recent PASS; Phase 6 must enforce it.
+- **The checker shares the comparison with the sweep.** A bug in `RowComparison` would hide the same rows from both.
+  It is tested by injecting every class against real stores, not by an independent second implementation.
+
+### Defend it
+1. **How do you know the data matches?** Two ways. A sampler compares 100 random keys per second, forever, and
+   Prometheus shows the confirmed mismatch rate. Before each cutover step a full scan compares every key in both
+   directions; it passes only if nothing differs after a recheck. On my 5.6 million rows the scan takes about two
+   minutes.
+2. **What could your checker have missed?** A sampler can never prove zero: 12 bad rows in 5.6 million at 100 keys/s
+   take about 78 minutes to show up, and in my drill the sampler saw none of them in 10 minutes. The full scan found
+   exactly those 12. The scan is not a snapshot: a row created behind it is not compared until the next run. And both
+   use one comparison function, so a bug there hides the same rows from both.
+3. **Why recheck?** During dual writes, the two reads of one comparison are milliseconds apart and a write can land
+   in between. A difference that has gone 10 seconds later was a write in flight; one that is still there is real.
+4. **Why sample both stores?** A row missing in ScyllaDB can only be drawn from PostgreSQL, and a row only in
+   ScyllaDB only from ScyllaDB.
+5. **What did you get wrong?** I sampled PostgreSQL with `TABLESAMPLE SYSTEM`, which picks whole pages. Updated rows
+   end up together in a few pages, so the sampler saw less than half of the stale rows. Measuring it against a known
+   injection showed it; sampling in hash order fixed it (the same injection then measured 0.109% and 0.123% against 0.089%; the PostgreSQL side's excess is still unexplained).
+6. **Why five classes?** Each points somewhere else: missing in new is the backfill or a lost delivery, stale is the
+   outbox or a lost write, same-version-different is a writer bug or corruption, and so on.
+
+Easy to get wrong: (1) a ratio panel at zero when the checker has stopped (hence the silence alert); (2) counting a
+write in flight as a mismatch; (3) sampling in a way that is correlated with how recently a row was written.
+
 ---
 
 ## Glossary
 
 | Term | Meaning |
 |---|---|
+| `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
 | A/A test | An experiment whose arms are identical; about α of them should look "significant" by chance, which checks the analysis |
 | Advertised listener (Kafka) | The address a broker tells clients to connect to; it must be reachable, never `0.0.0.0` |
 | Advisory lock (PostgreSQL) | A lock on a number the application chooses, not on a row; `pg_try_advisory_xact_lock` takes it until the transaction ends or answers false at once. Here it stops two seeds running together |
@@ -2745,6 +2965,7 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
 | Correlation ID | An ID attached to one request and printed in every log line it produces |
 | Coverage floor | The minimum share of lines and branches the tests must execute, or the build fails (JaCoCo here: 93% / 78%) |
 | cpuset | Pinning a container to specific CPU cores, instead of a CPU-time limit (`cpus:`) that throttles in 100 ms periods |
+| CREATE INDEX CONCURRENTLY | Builds an index without blocking writes to the table, in several passes; it cannot run in a transaction and waits for every older transaction to finish |
 | Dead tuple / table bloat | Under MVCC an UPDATE or DELETE leaves the old row version behind until VACUUM. VACUUM makes the space reusable but does not shrink the file; `VACUUM FULL` rewrites the table under an exclusive lock |
 | Dead-letter topic (DLT) | Where messages go after they fail permanently, with the error in the headers |
 | Deadlock | Two transactions each waiting for a lock the other holds; avoided by a consistent lock order |
@@ -2755,6 +2976,7 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
 | Exactly-once effects | The result is as if each message was applied once, even if it was delivered several times |
 | Expand and contract | Migrating in reversible steps: add the new thing alongside the old (expand), move traffic over, then remove the old (contract) |
 | Exposure | The record that a user was assigned to a variant (here: one row per user per experiment) |
+| Expression index | An index on the result of an expression (here `hashtextextended(user_id, 0)`), so a query that filters or sorts by that expression can use it; the function must be IMMUTABLE |
 | Failsafe / Surefire | Maven plugins: Surefire runs unit tests (`*Test`, `*Tests`), Failsafe runs `*IT` integration tests in `verify` |
 | Failure detector | How nodes decide another node is down from missed heartbeats; here it took about 23 s, and until then requests to the dead node wait for timeouts |
 | Feature flag | A setting read at runtime that switches behaviour without a deploy; here a row in `feature_flags` (`rollout_pct`, `shadow`) |
@@ -2797,20 +3019,23 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
 | Open model (load test) | Requests start at a fixed rate whatever the server does, like independent real users |
 | p-value | How likely a difference at least this large would be if there were really no difference |
 | p50 / p95 / p99 | Latency that 50% / 95% / 99% of requests are faster than |
+| Parity checker | A job that compares the old and the new store, key by key, and reports differences by class. Sampling mode gives a rate; full-scan mode gives a complete answer |
 | Partition (Kafka) | An ordered slice of a topic; messages with the same key go to the same partition |
 | Partition key | The part of a CQL primary key that is hashed to choose the replicas; all rows with the same partition key live together |
 | Permutation by multiplication | `k -> k * P mod N` visits every number from 0 to N-1 exactly once when P and N share no factor; used to scatter hot users over the ID space |
 | Poison pill | A message that can never be processed and blocks its partition if not handled |
 | Power | The chance a test detects a real effect of a given size (0.92 here for 10.0% vs 11.5% at 10,000 per arm) |
 | Problem details (RFC 7807) | A standard JSON error body: `type`, `title`, `status`, `detail` |
+| promtool | Prometheus's command-line checker: validates the configuration and runs unit tests of recording and alerting rules against synthetic series |
 | Proof-of-concept benchmark | A comparison of candidate technologies on production-shaped data and workload before choosing one |
 | Quorum, R + W > RF | With RF replicas, reading R and writing W replicas where R + W > RF guarantees the read overlaps the latest acknowledged write (2 + 2 > 3) |
 | Ramp | Raising an experiment's traffic in steps (10% → 50% → 100%) |
 | Read committed | PostgreSQL's default isolation: each statement sees data committed before it began |
 | Read repair | A read that finds replicas disagreeing writes the newest value back to the stale ones |
 | Read timeout | How long to wait for a response once connected (500 ms for the order service); after it, the call is given up |
+| Recheck (parity) | Reading both stores again some seconds after a difference was found: a difference that is gone was a write in flight (transient), one that stays is a confirmed mismatch |
 | Reconciliation sweep | A job that compares two stores row by row and repairs what differs |
-| `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
+| Recording rule (Prometheus) | A PromQL expression Prometheus evaluates on a schedule and stores as a new series (here `parity:sample_mismatch_ratio:rate5m`), so dashboards and alerts read one cheap series |
 | Replication factor (RF) | How many copies of each row the cluster keeps (1 on the laptop, 3 in production) |
 | Row lock | A lock PostgreSQL holds on a row being updated, until the transaction ends |
 | Safepoint (JVM) | A moment when all Java threads are stopped, e.g. for a GC pause; its length is time no request makes progress |
@@ -2829,7 +3054,9 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
 | Stochastic rounding | Round x up with probability equal to its fractional part (2.3 becomes 3 30% of the time), so the average of the rounded values is exactly x |
 | Strategy pattern | One interface, one class per variant, chosen at runtime |
 | Synthetic data | Data generated by a model, not taken from real users; every figure computed from it describes the model |
+| TABLESAMPLE (PostgreSQL) | A random sample of a table. `SYSTEM` picks whole pages (cheap, but rows that sit together are picked together); `BERNOULLI` picks rows (but reads every page) |
 | Testcontainers | Starts real Docker containers (PostgreSQL, Redis, Kafka) for tests |
+| Token (Cassandra-style) | The hash of a row's partition key (Murmur3 in ScyllaDB); it decides which node owns the row, and neighbouring tokens belong to unrelated keys |
 | Token bucket | A rate limiter that adds permits at a fixed rate up to a cap; a caller waits when none are left |
 | Tombstone | The marker a delete (or an expired TTL) writes in a Cassandra-style store; it shadows older data until compaction removes it after gc_grace_seconds |
 | Transactional outbox | Recording a message or write you owe another system in the same database transaction as the change itself, and delivering it afterwards; both commit or neither does |
@@ -2878,13 +3105,18 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
 | Benchmark gaps: one node per store, data in memory, 2 runs, assumed 95/5 mix, untuned PostgreSQL, no scale-out, no money cost; neither CQL store used both cores at 40,000/s ([UNVERIFIED] why) | The store decision rests partly on the plan's premise, not on our numbers | I2 Phase 2 |
 | ScyllaDB's ONE vs LOCAL_QUORUM latency not measured | [TBD]; needs separate machines | I2 Phase 2 |
 | PostgreSQL p99 stalls at >= 20,000/s on 2 cores overlapped a checkpoint | Cause [UNVERIFIED] (checkpoint and full-page writes likely) | I2 Phase 2 |
-| The backfill has no metrics (logs and the checkpoint row only) | Progress cannot be graphed or alerted on; add with the Phase 5 metrics endpoint | I2 Phase 3 → Phase 5 |
+| The backfill has no metrics (logs and the checkpoint row only) | Resolved in Phase 5: `backfill_rows_copied_total` and `backfill_pages_total` on the toolkit's `/metrics`; no alert on a stalled backfill yet | I2 Phase 3 → Phase 5 |
 | The backfill's rate limit was shown only against an idle source; page size and rate not tuned | Its effect on live p99 is [TBD] | I2 Phase 3 |
 | One backfill job copies the whole key space sequentially | About 280 s here; billions of rows need parallel key ranges | I2 Phase 3 |
 | ScyllaDB runs as one replica with `commitlog_sync: periodic` | An unclean stop lost 225 acknowledged writes (repaired by the sweep); production needs RF 3 + quorum, or batch sync | I2 Phase 4 |
+| The parity sampler's PostgreSQL side confirmed more stale rows than expected (40 over two drills against 25.4; the ScyllaDB side matched) | The sampling method was checked unbiased in SQL (177 against 178.2); the cause is [UNVERIFIED] (chance at about 2%, or a sampler effect not found). Re-measure with more keys before trusting the ratio to better than about ±30% | I2 Phase 5 |
+| The full scan is one process with no checkpoint, and not a snapshot | About 2 minutes for 5.6 million rows here; billions need parallel ranges and a resumable checkpoint. A row created behind the scan is compared only by the next run | I2 Phase 5 |
+| Nothing enforces "a recent `parity-scan` PASS" before a cutover step | The gate is an exit code and a convention; Phase 6 must require it | I2 Phase 5 → Phase 6 |
+| Index `entitlements_user_hash_idx` (V9) exists only for the sampler | One more index write per entitlement write, 120 MB; drop it when the migration is finished | I2 Phase 5 → decommission |
+| The parity alerts go nowhere (no Alertmanager locally) | Visible at http://127.0.0.1:9090/alerts only | I2 Phase 5 / Initiative 4 |
 | `NEW_ONLY` can be set before reads are cut over (only a warning log) | Reads from PostgreSQL would go stale; Phase 6 must add the guard | I2 Phase 4 → Phase 6 |
 | The strategy gauge shows the strategy of the last event, not of the database row (the switch loads on use) | After a switch, an idle instance's gauge lags until its next event | I2 Phase 4 |
-| The reconcile sweep is driven by PostgreSQL and runs on demand; its repair counter counts writes sent | Rows only in ScyllaDB are not visited; a shadowed repair still counts (verify with a dry run). Phase 5 adds the full scan and continuous checks | I2 Phase 4 → Phase 5 |
+| The reconcile sweep is driven by PostgreSQL and runs on demand; its repair counter counts writes sent | Partly resolved in Phase 5: `parity-scan` finds rows only in ScyllaDB and `parity-sample` checks continuously. The sweep still neither visits nor repairs rows only in ScyllaDB (deliberately: a person decides), and a shadowed repair still counts (verify with a scan) | I2 Phase 4 → Phase 5 |
 | VS Code's Java extension compiles into the same `target/classes` and lacked the new dependency | It wrote broken classes that Maven then tested or packaged; drills and the final verification build in a separate git worktree. Refresh the editor's Java project | I2 Phase 4 |
 | No audit trail for strategy changes (a SQL UPDATE) | Who switched, and why, is not recorded | I2 Phase 4 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |
