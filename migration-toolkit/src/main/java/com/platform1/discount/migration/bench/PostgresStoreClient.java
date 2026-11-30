@@ -1,6 +1,7 @@
 package com.platform1.discount.migration.bench;
 
 import com.platform1.discount.migration.entitlement.EntitlementRow;
+import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -31,15 +32,18 @@ public final class PostgresStoreClient implements StoreClient {
 
     /** @param connections pool size; equal to the worker count, so no worker waits for a connection */
     public PostgresStoreClient(String jdbcUrl, String user, String password, int connections) {
-        pool = new HikariDataSource();
-        pool.setJdbcUrl(jdbcUrl);
-        pool.setUsername(user);
-        pool.setPassword(password);
-        pool.setMaximumPoolSize(connections);
-        pool.setMinimumIdle(connections);
-        pool.setConnectionTimeout(2_000);
-        pool.addDataSourceProperty("socketTimeout", "10");
-        pool.setPoolName("bench-postgres");
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl(jdbcUrl);
+        config.setUsername(user);
+        config.setPassword(password);
+        config.setMaximumPoolSize(connections);
+        config.setMinimumIdle(connections);
+        config.setConnectionTimeout(2_000);
+        config.addDataSourceProperty("socketTimeout", "10");
+        config.setPoolName("bench-postgres");
+        // The HikariConfig constructor starts the pool now; the no-argument one starts it lazily on the first request,
+        // which made the first benchmark requests wait for connections (HANDBOOK, I2 Phase 2, Errors).
+        pool = new HikariDataSource(config);
     }
 
     @Override

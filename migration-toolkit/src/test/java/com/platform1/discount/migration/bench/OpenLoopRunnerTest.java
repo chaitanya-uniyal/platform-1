@@ -19,7 +19,7 @@ class OpenLoopRunnerTest {
     static final ZipfKeys KEYS = new ZipfKeys(POP);
 
     /** A fake store that takes {@code serviceMillis} per call and counts what it was asked. */
-    static final class FakeStore implements StoreClient {
+    static class FakeStore implements StoreClient {
         final long serviceMillis;
         final boolean failWrites;
         final AtomicLong reads = new AtomicLong();
@@ -93,6 +93,30 @@ class OpenLoopRunnerTest {
         assertThat(r.saturated()).isTrue();
         assertThat(r.reads().p99()).isGreaterThan(50_000);     // > 50 ms: queueing, far above the 5 ms service time
         assertThat(r.maxBacklog()).isGreaterThan(100);
+    }
+
+    @Test
+    void queueingDuringTheWarmupDoesNotCountAsSaturation() {
+        // Slow (20 ms per call) for the first 300 ms, like a pool still opening connections, then instant.
+        long slowUntil = System.nanoTime() + 300_000_000L;
+        StoreClient slowStart = new FakeStore(0, false) {
+            @Override
+            public boolean read(String userId) {
+                if (System.nanoTime() < slowUntil) {
+                    try {
+                        Thread.sleep(20);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return true;
+            }
+        };
+        OpenLoopRunner.Result r = new OpenLoopRunner().run(slowStart, POP, KEYS,
+                new OpenLoopRunner.Settings(1_000, Duration.ofMillis(800), Duration.ofMillis(500), 1.0, 2, 1));
+
+        assertThat(r.saturated()).as(r.line()).isFalse();
+        assertThat(r.maxBacklog()).isLessThan(100);
     }
 
     @Test

@@ -94,7 +94,9 @@ public final class OpenLoopRunner {
                 writes.reset();
             }
             long backlog = pool.getQueue().size();
-            maxBacklog = Math.max(maxBacklog, backlog);
+            if (due >= measureFrom) {
+                maxBacklog = Math.max(maxBacklog, backlog);   // the warm-up may queue (connections opening, JIT)
+            }
             if (backlog > backlogLimit) {
                 stoppedEarly = true;
                 break;

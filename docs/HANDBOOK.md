@@ -2097,6 +2097,13 @@ experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this s
   (548/583, which JaCoCo truncates to 0.93) and 94.15% branches. The rest is the runner's timeout and interrupt
   paths. Floors set to 93% / 93%, just below the measurement, as the POM's rule says (Phase 1 had set 94% / 95% from a
   smaller codebase).
+- 2026-11-30, step 5, run poc-1 (`infra/bench/poc.sh poc-1 postgres 2000 5000 10000 20000 40000`): every PostgreSQL
+  line said `saturated=true` although read p99 was 190 us at 5,000/s (`maxBacklog=610`). Two harness bugs: (1)
+  `new HikariDataSource()` plus setters starts the pool lazily, so the first requests of the warm-up waited for 64
+  connections to open; (2) `maxBacklog`, which drives the saturated flag, was counted over the warm-up too. The latency
+  numbers were unaffected (recorded only after the warm-up). Fix: `new HikariDataSource(config)` (starts at once) and the
+  backlog counted in the measured window only (test `queueingDuringTheWarmupDoesNotCountAsSaturation`). All stores
+  re-run as poc-2 with the fixed harness; poc-1 kept as the second sample of the latencies.
 
 ---
 
