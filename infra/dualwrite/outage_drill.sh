@@ -32,12 +32,14 @@ processed() { psql "SELECT count(*) FROM processed_events WHERE event_id LIKE 'd
 wait_processed() { local t=0; until [ "$(processed "$1")" -ge "$N" ] || [ $t -ge 300 ]; do sleep 1; t=$((t+1)); done; echo "$t"; }
 
 say "code $(git -C "$REPO" rev-parse --short HEAD) harness_dirty=$(git -C "$REPO" status --porcelain -- discount-service migration-core migration-toolkit infra | wc -l | tr -d ' ') events/batch=$N"
-psql "DELETE FROM processed_events WHERE event_id LIKE 'drill-%'; DELETE FROM entitlement_outbox" > /dev/null
-strategy DUAL_OLD_PRIMARY
+# The app first: its Flyway creates migration_settings and entitlement_outbox (V8) on a database that predates them.
 "$JAVA_HOME/bin/java" -jar "$REPO/discount-service/target/discount-service-0.1.0-SNAPSHOT.jar" --spring.profiles.active=local \
   > "$OUT/app.log" 2>&1 &
 APP=$!; trap 'kill $APP 2>/dev/null || true' EXIT
-until curl -sf localhost:8080/actuator/health/readiness > /dev/null; do sleep 1; done; say "discount-service ready (pid $APP), strategy DUAL_OLD_PRIMARY"
+until curl -sf localhost:8080/actuator/health/readiness > /dev/null; do sleep 1; done
+psql "DELETE FROM processed_events WHERE event_id LIKE 'drill-%'; DELETE FROM entitlement_outbox" > /dev/null
+strategy DUAL_OLD_PRIMARY; sleep 6   # every instance follows within dual-write.strategy-refresh-after (5 s)
+say "discount-service ready (pid $APP), strategy DUAL_OLD_PRIMARY, gauge=$(metric 'entitlement_write_strategy{strategy=\"DUAL_OLD_PRIMARY\"')"
 
 produce A 1; say "batch A ($N events) processed in $(wait_processed A) s with ScyllaDB up; outbox pending=$(psql 'SELECT count(*) FROM entitlement_outbox')"
 "${COMPOSE[@]}" stop scylla > /dev/null 2>&1; say "ScyllaDB STOPPED"

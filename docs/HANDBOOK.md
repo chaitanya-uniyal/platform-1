@@ -2490,6 +2490,9 @@ library module, `migration-core`, and the dual-write repository lives in discoun
   best-effort write after commit. Exactly one test failed:
   `DualWriteIT.dualOldPrimaryWithScyllaDownStillCommitsPostgresAndTheRelayCatchesUpLater:149` (no outbox row: the write owed
   to ScyllaDB was lost). Restored.
+- 2026-11-30, step 5, `infra/dualwrite/outage_drill.sh drill-1` (code c7537a1): `ERROR: relation "entitlement_outbox"
+  does not exist`. The script cleaned the outbox before starting discount-service, whose Flyway creates the V8 tables on
+  the local database (it predates them). Fix: start the app, then reset, switch the strategy and wait 6 s.
 
 ---
 
