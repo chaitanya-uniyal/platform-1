@@ -49,11 +49,11 @@ services:
       timeout: 3s
       retries: 10
 
-  # Single-node KRaft broker. 3.8.1 matches the test image (see ADR 0007).
+  # Single-node KRaft broker. 3.9.1 matches the test image (TestcontainersConfig; 3.9.0 failed there, 3.9.1 passes).
   # Two client listeners: localhost:9092 for the app on the host and tests, kafka:29092 for containers on this network
   # (a client is told to reconnect to the ADVERTISED address, so containers cannot use "localhost").
   kafka:
-    image: apache/kafka:3.8.1
+    image: apache/kafka:3.9.1
     cpuset: "4"
     ports: ["127.0.0.1:9092:9092"]
     environment:

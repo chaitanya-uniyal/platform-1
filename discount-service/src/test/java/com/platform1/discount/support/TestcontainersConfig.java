@@ -41,8 +41,9 @@ public class TestcontainersConfig {
     @Bean
     @ServiceConnection
     KafkaContainer kafka() {
-        // Pinned to 3.8.1: with 3.9.0, Testcontainers 1.21.4's listener setup fails at broker start with
-        // "advertised.listeners cannot use the nonroutable meta-address 0.0.0.0" (reproduced 2026-11-23).
-        return new KafkaContainer("apache/kafka:3.8.1");
+        // 3.9.1. With 3.9.0, Testcontainers 1.21.4's listener setup failed at broker start with "advertised.listeners
+        // cannot use the nonroutable meta-address 0.0.0.0" (2026-11-23); 3.9.1 passes with the same Testcontainers
+        // (2026-12-01, open-issue sweep). Keep it equal to infra/docker-compose.yml.
+        return new KafkaContainer("apache/kafka:3.9.1");
     }
 }
