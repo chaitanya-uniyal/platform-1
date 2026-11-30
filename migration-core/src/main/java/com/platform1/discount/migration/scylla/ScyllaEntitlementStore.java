@@ -47,6 +47,14 @@ public final class ScyllaEntitlementStore implements EntitlementWriter {
         return row == null ? Optional.empty() : Optional.of(map(row));
     }
 
+    /** The same read, asynchronous: page-sized comparisons send all lookups at once. */
+    public CompletionStage<Optional<EntitlementRow>> findAsync(String userId) {
+        return session.executeAsync(select.bind(userId)).thenApply(rs -> {
+            Row row = rs.one();
+            return row == null ? Optional.<EntitlementRow>empty() : Optional.of(map(row));
+        });
+    }
+
     /** Writes the row with cell timestamp = version: applied if newer than what is stored, otherwise a no-op. */
     public void upsert(EntitlementRow e) {
         session.execute(bind(e));

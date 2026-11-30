@@ -51,6 +51,8 @@ class ScyllaEntitlementStoreIT {
 
         assertThat(store.find("u-roundtrip")).contains(row("u-roundtrip", 7));
         assertThat(store.find("u-nobody")).isEmpty();
+        assertThat(store.findAsync("u-roundtrip").toCompletableFuture().join()).contains(row("u-roundtrip", 7));
+        assertThat(store.findAsync("u-nobody").toCompletableFuture().join()).isEmpty();
     }
 
     @Test

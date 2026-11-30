@@ -54,6 +54,7 @@ class BackfillCommandsIT {
         assertThat(run("backfill")).isEqualTo(ToolkitCommand.OK);
         assertThat(run("backfill")).isEqualTo(ToolkitCommand.OK);           // already DONE: nothing to do
         assertThat(run("backfill-verify")).isEqualTo(ToolkitCommand.OK);
+        assertThat(run("reconcile")).isEqualTo(ToolkitCommand.OK);                // a dry run finds nothing to do
 
         // Corrupt 100 rows (a different tier, written with a newer timestamp). A 20% sample misses all 100 with
         // probability 0.8^100 = 2e-10; it would miss ONE corrupted row 80% of the time, which is why Phase 5 adds a
@@ -65,6 +66,8 @@ class BackfillCommandsIT {
             }
         }
         assertThat(run("backfill-verify")).isEqualTo(ToolkitCommand.FAILED);
+        // Same version, different tier: a conflict, which the sweep reports and never repairs.
+        assertThat(run("reconcile", "--reconcile.repair=true")).isEqualTo(ToolkitCommand.FAILED);
         try (CqlSession session = TestScylla.session(scylla)) {               // lose rows behind the tool's back
             session.execute("TRUNCATE backfill_cmd_it.entitlements");
         }
