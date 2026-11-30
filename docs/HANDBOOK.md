@@ -45,7 +45,9 @@ Load (Phase 8, Compose profile `load`): k6 (open model, Zipf users, 40 items; co
   1 core) ──► Prometheus (5 s) ──► Grafana; run.sh: VALID/INVALID per run; ab.sh: interleaved A/B; StallProbe per core
 CI: .github/workflows/ci.yml (build, all tests, JaCoCo floor 93% lines / 78% branches, Python tests, image), never run on GitHub
 Initiative 2 (in progress): migration-toolkit (command line) ── seed ──COPY, one transaction──► entitlements + known_users
-  (5,000,000 SYNTHETIC usr-* users, Zipf s = 1.0 activity; next: ScyllaDB schema, backfill, dual write, parity, cutover)
+  (5,000,000 SYNTHETIC usr-* users, Zipf s = 1.0 activity)
+  scylla-migrate ──► ScyllaDB discount.entitlements (key user_id; every write USING TIMESTAMP = version; LOCAL_QUORUM)
+  bench / bench-load: proof-of-concept PostgreSQL vs Cassandra vs ScyllaDB (infra/bench/poc.sh); next: backfill, dual write
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -124,12 +126,20 @@ $JAVA_HOME/bin/java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSH
   --seed.as-of=2026-11-30T00:00:00Z                     # --seed.users=N, --seed.replace=true (then VACUUM FULL: a replace doubles the table)
 docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -v n=5000000 -f - < migration-toolkit/sql/workload-profile.sql
 ```
+ScyllaDB (Phase 2; checked 2026-11-30: healthy in 7 s, V1 applied, a second run applied nothing):
+```bash
+docker compose -f infra/docker-compose.yml --profile scylla up -d --wait scylla
+$JAVA_HOME/bin/java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar scylla-migrate --spring.profiles.active=local
+docker exec infra-scylla-1 cqlsh -e "SELECT * FROM discount.schema_history"
+# experiments (from migration-toolkit/): mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=ConsistencyExperiment|TombstoneExperiment -Djacoco.skip=true
+# benchmark: see the header of docs/data/i2-phase-2-poc-benchmark-2026-11-30.txt and infra/bench/poc.sh (PostgreSQL runs change rows: re-seed afterwards)
+```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
 first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 MODE=steady RATE=1000 WARMUP=10s
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-11-30 14:22 IST, `mvn -B clean verify` at fdd1cde, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-11-30 16:37 IST, `mvn -B clean verify` at 60f0ea6, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -142,7 +152,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I1 P8 Load testing and tuning | done | 173 / 89 (+ 18 Python); coverage 94.46% lines, 81.55% branches |
 | I1 completion audit (2026-11-28) | done: 67 of 72 plan requirements VERIFIED, 5 PARTIAL (see "Initiative 1 completion audit") | 175 / 90 (+ 18 Python); coverage 94.62% lines, 81.82% branches |
 | I2 P1 Seed realistic data | done: 5,000,000 SYNTHETIC users, top 1% hold 53.67% of writes | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 16 / 10, coverage 95.20% lines, 97.37% branches |
-| I2 P2-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
+| I2 P2 Schema design on ScyllaDB | done: V1 table (user_id, write timestamp = version), LOCAL_QUORUM, tombstone policy, benchmark → ScyllaDB | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 28 / 27, coverage 94.02% lines, 94.20% branches (+ 2 experiments run by name) |
+| I2 P3-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -2051,17 +2062,128 @@ alternative.
 
 ## Initiative 2, Phase 2: Schema design on ScyllaDB
 
-> WORK IN PROGRESS (started 2026-11-30). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+The target store's schema, the rules for writing to it, the consistency choice, the tombstone policy, and the
+evidence behind choosing ScyllaDB at all. In `migration-toolkit/`:
+- `cql/V1__entitlements.cql`: the query-first table, with the design reasons in its comments.
+- `scylla/CqlMigrator`, `scylla/CqlMigration`: versioned CQL migrations, the CQL counterpart of Flyway (which does not
+  support CQL); `scylla-migrate` command.
+- `scylla/ScyllaEntitlementStore` and `entitlement/EntitlementRow`: point read and "upsert if newer" by write timestamp.
+- `ConsistencyExperiment` (3 nodes) and `TombstoneExperiment`: run by name, evidence in `docs/data/`.
+- `bench/`: the proof-of-concept benchmark (open-model runner, Zipf keys, one client per store, a CQL loader; commands
+  `bench-load`, `bench`), `infra/bench/poc.sh` and `infra/bench/bench.override.yml`.
+- `infra/docker-compose.yml`: profiles `scylla` (ScyllaDB 2026.3.6, 2 shards) and `cassandra` (5.0.9, benchmark only).
+- Driver: `com.scylladb:java-driver-core` 4.19.4.0; `org.hdrhistogram:HdrHistogram` 2.2.2 for the benchmark.
 
-Plan: a query-first table keyed by `user_id` with the entitlement fields and a version; the consistency-level choice
-for reads and writes, with reasons; how TTLs and deletes (tombstones) behave and what the migration does about them.
-The plan's narrative also asks for a proof-of-concept benchmark of two or three candidates before choosing; it is done
-here, because a schema should not be committed to before the store is chosen.
+### Why it exists
+In a Cassandra-style store the schema IS the query: a table is designed for one access pattern and nothing else is
+cheap. Mistakes here are expensive later (a wrong partition key means rewriting every row). The plan asks for three
+written decisions (table, consistency level, tombstones); its narrative asks the team to benchmark candidates before
+choosing. Both rest on Phase 1's finding: every query is "get by user_id" or "upsert by user_id".
 
-Steps: (1) ScyllaDB in Compose, the driver, a versioned CQL migrator, the `V1` table; (2) the ScyllaDB entitlement
-repository ("newest version wins" via `USING TIMESTAMP`); (3) consistency levels on a 3-node cluster; (4) tombstone
-experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this section.
+### How it works
+**The table** (one partition = one user = one ~64-byte row):
+```
+CREATE TABLE discount.entitlements (user_id text PRIMARY KEY, first_order_eligible boolean, repeat_tier text,
+                                    version bigint, updated_at timestamp)
+  WITH compaction = {'class': 'LeveledCompactionStrategy'};
+```
+- **Partition key `user_id`, no clustering column.** The partitioner hashes `user_id` to a token, which picks the
+  replicas, so the hot 1% of users are spread over the cluster; no partition can grow without bound. A single very hot
+  user is still a hot partition (one key always lives on the same replicas); Redis absorbs its reads.
+- **"Only if newer" without a read.** Every write is `INSERT ... USING TIMESTAMP <version>`. The store keeps, per cell,
+  the value with the highest write timestamp (last-write-wins), so the highest version wins in any arrival order and a
+  replay changes nothing: PostgreSQL's `ON CONFLICT ... WHERE version < new`, in one round trip, with no
+  lightweight transaction. Two rules come with it, each shown by a test: (1) every writer must use `USING TIMESTAMP =
+  version` (a write stamped with the server clock, ~1.7e15 microseconds, silently beat a later version 50); (2) one
+  version must mean one content (two different rows with version 7 merged cell by cell into `(true, SILVER)`, a row
+  nobody wrote). The same rule makes the Phase 3 backfill safe: it writes old versions with old timestamps, so it can
+  never overwrite a newer dual write.
+- **Leveled compaction.** Reads dominate and hot rows are overwritten many times; size-tiered compaction (the default)
+  lets one row's versions sit in many SSTables that a read must merge. Leveled keeps it in about one per level, at the
+  cost of more compaction writes.
+- **Migrations.** The keyspace is created from configuration (replication is per environment: 1 on a laptop, 3 in
+  production); each `V<n>__*.cql` is applied in order and recorded with a SHA-256 checksum in `schema_history`. An
+  edited applied file, a missing applied version, an out-of-order or duplicate version are refused. CQL schema changes
+  are not transactional, so every statement must be idempotent (`IF NOT EXISTS`), enforced when the file is parsed.
 
+**Consistency.** With replication factor 3, `ONE` waits for one replica, `QUORUM` for two. If reads and writes both
+use a quorum, R + W > RF (2 + 2 > 3): every read overlaps at least one replica that has the latest acknowledged write.
+`LOCAL_QUORUM` counts replicas in the local datacenter only. The experiment (3 real nodes, hinted handoff off):
+
+| Step | Result |
+|---|---|
+| v1 at ALL; node3 frozen; v2 at ONE through node1; node3 back; read at ONE through node3 | **v1 (stale)** |
+| read at QUORUM through node3 | **v2**, and the read repaired node3 (ONE then returned v2) |
+| 1 of 3 nodes down | QUORUM reads and writes succeed |
+| 2 of 3 nodes down | QUORUM fails at once: `Cannot achieve consistency level for cl QUORUM. Requires 2, alive 1`; ONE still works |
+| time until a frozen node is marked down | 23.3 s (23,335 / 23,229 / 23,273 ms); until then requests to it wait for timeouts |
+
+**Deletes, TTLs and tombstones.** A delete in a Cassandra-style store writes a marker (a tombstone) with a timestamp; it
+shadows any older write and is removed by compaction only after `gc_grace_seconds` (default 10 days), the time all
+replicas have to learn about it (through repair). A TTL makes cells expire into the same kind of marker. Measured:
+
+| Case | Result |
+|---|---|
+| v5, DELETE @6, compaction, then a late write of v3 @3 (a backfill that read the row before the delete) | no row: the tombstone shadows it |
+| the same with `gc_grace_seconds = 0` and `propagation_delay_in_seconds = 0` | still no row: the tombstone survived a major compaction (cause [UNVERIFIED]) |
+| ScyllaDB's default `tombstone_gc` | mode `timeout` plus `propagation_delay_in_seconds = 3600`: an hour more than Cassandra |
+| `USING TTL 2` | the row is gone 3 s later, with no delete |
+
+**The proof-of-concept benchmark.** Each store alone on the same 2 cores with 2 GB, the same 5,000,000 users, Zipf
+s = 1.0 keys, 95% point reads and 5% "upsert if newer" (an assumption), an open model with latency measured from the
+scheduled start, the client in a container on other cores, two runs per configuration (raw data and the two-run table
+in `docs/data/i2-phase-2-poc-benchmark-2026-11-30.txt`):
+
+| | PostgreSQL 16 | Cassandra 5.0.9 | ScyllaDB 2026.3.6 |
+|---|---|---|---|
+| read p99 at 5,000 / 10,000 per s (two runs) | **190-195 us / 151-154 us** | 369-465 us / 419-537 us | 419-460 us / 568 us |
+| read p99 at 20,000 per s | 191 us **or 313.6 ms** (a checkpoint overlapped the second run) | 1.3-3.9 ms | **1.4-1.5 ms** |
+| read p99 at 40,000 per s | 17.9-58.6 ms, **saturated both runs** | 6.0-12.0 ms (saturated in one) | **2.7-6.6 ms**, never saturated |
+| store CPU at 10,000 per s (of 200%) | **28-30%** | 63-64% | 40-41% |
+| bytes per row on disk | 99.6 (heap + index, no compression) | 39.5 | **32.0** |
+| load of 5,000,000 rows | 18.9 s (COPY, with known_users) | 47.7 s | 29.5 s |
+| time to healthy after start | seconds | 59 s | 7 s |
+| upsert if newer | `ON CONFLICT ... WHERE` | `USING TIMESTAMP` | `USING TIMESTAMP`; an LWT costs 3-4x at p50 and 4-17x at p99 |
+
+**The decision: ScyllaDB, for reasons the laptop can only partly show.** At this size and below about 10,000 requests
+per second on 2 cores, PostgreSQL is the fastest and cheapest of the three: the benchmark does NOT show PostgreSQL
+failing today. What it shows is where it starts to hurt (20,000/s and up: an unstable tail and stalls that line up with
+checkpoints), that ScyllaDB keeps its tail there with less CPU per request than Cassandra, and that it stores a row in a
+third of the bytes. The rest of the case is the plan's premise and cannot be measured here: growth beyond one machine
+(ScyllaDB adds nodes for both reads and writes; PostgreSQL has one primary for writes), and cost at billions of rows.
+Cassandra lost to ScyllaDB on CPU per request, tail latency at 40,000/s, startup and JVM tuning, with the same CQL.
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| ScyllaDB as the new store | Stay on PostgreSQL (scale up, partition, read replicas); Cassandra | PostgreSQL wins at today's size, but one primary takes every write and its tail broke first at 20,000/s on 2 cores; Cassandra needs about 1.6x ScyllaDB's CPU per request here and had a worse tail at 40,000/s. Scale-out and money cost are not measured ([TBD]) |
+| `LOCAL_QUORUM` for reads AND writes (the session default) | `ONE` for reads (faster); `ALL`; plain `QUORUM` | `ONE` returned stale data in the experiment, and a stale "first-order eligible" costs money; the parity checker (Phase 5) needs reads that see the latest write or it reports false mismatches. Quorum survives one node down; `ALL` fails with one down; `LOCAL_` avoids waiting on another datacenter. The read latency cost is hidden behind Redis. The ONE vs QUORUM latency gap was not measured (all replicas on one laptop): [TBD] |
+| Write timestamp = version (`USING TIMESTAMP`) | Lightweight transaction `IF version < ?`; read then write | An LWT is Paxos (several round trips) and needs a separate `INSERT IF NOT EXISTS` for a new row; measured 3-4x slower at p50, 4-17x at p99. Read-then-write races. Cost: two rules every writer must keep (tested), and the upsert cannot report whether it won |
+| Partition key `user_id`, no clustering column | Bucketed keys; a wide partition per something | The only queries are by `user_id`; one row per partition can never grow unbounded |
+| Leveled compaction | Size-tiered (default); ScyllaDB's incremental | Read-heavy and overwrite-heavy; bounded SSTables per read. Not benchmarked against the alternatives ([TBD]) |
+| No TTL on entitlements, ever | A TTL to clean up inactive users | An expiry would silently turn a repeat buyer back into "first-order eligible": a money bug |
+| Deletes: none today; if added (e.g. account erasure): `DELETE ... USING TIMESTAMP` >= the deleting event's version, dual-written, `gc_grace_seconds` longer than the backfill plus repair window, repair at least once per `gc_grace_seconds` | Plain deletes; a short `gc_grace_seconds` | discount-service never deletes or expires an entitlement (grep), so the migration carries no deletes. A late older write (a backfill) is shadowed only while the tombstone exists; once it is purged, the row comes back |
+| Own CQL migrator with Flyway's rules | Flyway (no CQL support); `cassandra-migration` libraries; hand-run DDL | CLAUDE.md requires versioned migrations; the rules are ~150 lines we can test; no extra dependency |
+| Keyspace replication from configuration | Replication inside V1 | Replication differs per environment (1 locally, 3 in production); the table schema does not |
+| ScyllaDB's driver fork 4.19.4.0 | Apache driver 4.19.3 (in the Boot BOM) | Shard-aware: sends a request to the core that owns the key; same API, so the benchmark used it for Cassandra too. Pinned outside the BOM |
+| ScyllaDB 2026.3.6 | 2026.4.0 (4 days old); an older open-source 6.x | A patch release on a mature line, older than two weeks. ScyllaDB is source-available since 2025.1 (not AGPL); licence terms for production use [UNVERIFIED] |
+| `--max-networking-io-control-blocks 1000` on every node | Raise `fs.aio-max-nr` in the Docker VM with a privileged container | The VM's 65,536 AIO contexts are shared; a default node held 64,512. Changing the VM's kernel is outside this repository |
+| Benchmark: open model, latency from the scheduled start, client in a container on other cores, every store on the same 2 cores and 2 GB, one at a time, two runs | A closed-model loop; client on the host | A closed loop hides a slow store by slowing down (coordinated omission); the host path crosses Docker Desktop's port proxy. Two runs show the noise |
+| PostgreSQL benchmarked on its real table, then restored by `seed --seed.replace=true` | A copy table | A copy would need DDL outside Flyway; the restore is checked by the Phase 1 fingerprint |
+| HdrHistogram dependency | Store every latency; Micrometer timers | Exact percentiles with fixed memory; the standard tool; already Micrometer's |
+
+### Wrong assumptions and what actually happened
+| Assumed | What was true |
+|---|---|
+| A 2 GB container can give ScyllaDB `--memory 1536M` | Seastar keeps an OS reserve out of the limit; only 500 MB was left. `--reserve-memory 256M` |
+| Several ScyllaDB nodes can run side by side in Docker Desktop | The VM's AIO contexts (65,536) are shared; one default node used 64,512 |
+| `gc_grace_seconds = 0` plus a major compaction purges a tombstone at once, so the textbook resurrection can be shown | ScyllaDB adds a 1-hour propagation delay by default, and even with it at 0 the tombstone survived a compaction (cause [UNVERIFIED]); the experiment records that |
+| The benchmark would show PostgreSQL losing | Up to 10,000/s on 2 cores it had the best read latency and the lowest CPU. It lost only at 20,000/s and above, and on storage |
+| One run per configuration would do | Two runs of the same configuration differed up to 1,600x in the tail (PostgreSQL p99 at 20,000/s: 191 us vs 313.6 ms) |
+| The saturation flag was trustworthy | It counted the warm-up, and the PostgreSQL pool opened lazily (harness bugs, fixed) |
+
+### Errors and problems faced
 - 2026-11-30, step 1, `docker compose -f infra/docker-compose.yml --profile scylla up -d --wait scylla`:
   `container infra-scylla-1 is unhealthy`; the log said `Could not initialize seastar: std::runtime_error (insufficient
   physical memory: needed 1505755136 available 500000000)`. With `mem_limit: 2g`, Seastar's default OS reserve left
@@ -2105,6 +2227,64 @@ experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this s
   backlog counted in the measured window only (test `queueingDuringTheWarmupDoesNotCountAsSaturation`). All stores
   re-run as poc-2 with the fixed harness; poc-1 kept as the second sample of the latencies.
 
+### Failure experiments
+- **A replica misses a write** (`ConsistencyExperiment`): a frozen node misses v2; a read at ONE through it returns
+  v1; QUORUM returns v2 and repairs it. Two of three nodes down: QUORUM refuses, ONE answers.
+- **Writes out of order, replayed, raced** (`ScyllaEntitlementStoreIT`): 16 threads writing 2,000 shuffled versions end
+  at 2,000. Mutation check: without `USING TIMESTAMP`, 5 of 7 tests fail.
+- **The two ways to break the timestamp rule** are tests that show the damage (server-clock write; same version, two contents).
+- **A late older write after a delete** (`TombstoneExperiment`): shadowed while the tombstone exists.
+- **A migration file edited after it ran, missing, out of order, or dying half-way** (`CqlMigratorIT`): refused, or safe to re-run.
+- **A store that cannot keep up** (`OpenLoopRunnerTest`): a 200/s fake store at 1,000/s shows queueing latency > 50 ms
+  instead of a quieter client.
+
+### Measurements
+All on Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB VM), 2026-11-30, SYNTHETIC data:
+- Consistency: `docs/data/i2-phase-2-consistency-2026-11-30.txt` (commit fa8361a + the experiment; 2 of 2 passed).
+- Tombstones: `docs/data/i2-phase-2-tombstones-2026-11-30.txt` (commit f9ce5d9 + the experiment; 3 of 3 passed).
+- Benchmark: `docs/data/i2-phase-2-poc-benchmark-2026-11-30.txt` (poc-1 at 589e2fb, poc-2 at a766b71, harness_dirty=0;
+  the tables above come from it). Command: `infra/bench/poc.sh <run> <store> 2000 5000 10000 20000 40000`.
+- Neither CQL store used both of its cores even at 40,000/s (102-118% of 200%); what limited them is [UNVERIFIED].
+- Tests at the end of the phase: see the Start here status table.
+
+### Where it differs from production
+**First, the honest frame (the plan's words):** your dataset is millions of rows, not billions. You have no real
+hot-partition traffic, no multi-datacenter replication and no data-governance review. The production version:
+- **The benchmark is one node per store, on one laptop, with all data in memory** (532 MB, 197 MB, 160 MB against
+  2 GB limits). Production compares clusters, at data far larger than memory, on production disks; ScyllaDB ran in
+  developer mode, which skips its disk checks and tuning. Two runs per configuration showed that the tail varies up
+  to 1,600x between runs; a real decision needs many runs, longer runs (hours, to include compaction and
+  checkpoints), and the real read/write mix (ours, 95/5, is assumed).
+- **Cost and operations** are judged here only by bytes per row, CPU per request and start-up time. A real decision
+  document prices instances, licences (ScyllaDB is source-available, not open source) and the team's skills.
+- **PostgreSQL was not tuned** (shared_buffers 128 MB, default checkpoints); a tuned PostgreSQL, partitioning or read
+  replicas are the real alternative a team would test before migrating.
+- **Consistency was shown with three nodes in one datacenter**, and `LOCAL_QUORUM`'s latency cost was not measured.
+- **The resurrection after a purged tombstone** was not reproduced on this version; production relies on repair
+  schedules, which this project has none of.
+
+### Defend it
+1. **Why `user_id` as the partition key?** It is the only key any query uses; one ~64-byte row per partition can never
+   grow without bound, and hashing spreads the hot users over the cluster. A single hot user stays on its replicas, so
+   the cache in front absorbs its reads.
+2. **How do you keep "apply only if newer" without a transaction?** The write timestamp is the version: the store keeps
+   the highest timestamp per cell. Order and duplicates stop mattering, in one round trip. The price: every writer must
+   follow the rule, and one version must mean one content; I have tests that show what breaks otherwise.
+3. **Which consistency level, and why?** `LOCAL_QUORUM` for both: R + W > RF gives read-your-writes and survives one
+   replica down. I showed `ONE` returning stale data on a real 3-node cluster. A stale entitlement is a wrong discount.
+4. **What are tombstones and what does the migration do about them?** A delete writes a marker that shadows older data
+   until compaction removes it after `gc_grace_seconds`. If a backfill writes an old copy after the marker is gone, the
+   row comes back. Today nothing is deleted or expires; if a delete path is added, it is timestamped, dual-written, and
+   `gc_grace_seconds` stays longer than any backfill or repair window. No TTL, because expiry would hand out first-order discounts.
+5. **Did the benchmark prove ScyllaDB is faster?** No, and I can say exactly what it showed: at this size PostgreSQL
+   was faster below 10,000/s; from 20,000/s its tail broke, ScyllaDB's did not, and ScyllaDB stored rows in a third of
+   the space with less CPU than Cassandra. The scale-out argument is the plan's premise, not my measurement.
+6. **How did you make the benchmark fair?** Same cores, memory, data and workload; one store at a time; open model
+   with latency from the scheduled start; the client on other cores; two runs each, and I report both.
+
+Easy to get wrong: (1) a write without `USING TIMESTAMP` that silently wins forever; (2) reading at `ONE` and calling
+the store "eventually consistent enough"; (3) reporting one benchmark run, or a closed-loop latency.
+
 ---
 
 ## Glossary
@@ -2125,10 +2305,12 @@ experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this s
 | Circuit breaker | Stops calling a dependency for a while after it fails repeatedly, then tries again; not built here (only a bulkhead and timeouts) |
 | Closed model (load test) | A fixed number of virtual users, each waiting for its reply before the next request; it sends less when the server slows down |
 | Collation | The rules a database uses to sort text. This one is `en_US.utf8`, not byte order, so "key order" means the collation's order (it matters for key-ordered paging) |
+| Compaction (LSM stores) | Background merging of SSTables into fewer, larger ones, dropping overwritten and expired data. Size-tiered merges similar-sized files; leveled keeps each row in about one file per level (fewer files per read, more rewriting) |
 | Compensation | Undoing a step that already happened (here: `release` a Redis reservation) |
 | Conditional update | An `UPDATE ... WHERE <condition>` whose affected-row count tells you if the condition held |
 | Confidence interval (95%) | A range built so that 95% of such ranges contain the true difference |
 | Connect timeout | How long to wait for a TCP connection to open (200 ms for the order service) |
+| Consistency level (CQL) | How many replicas must answer before a read or write succeeds: ONE, QUORUM (a majority), ALL; LOCAL_ variants count the local datacenter only |
 | Coordinated omission | A load generator that waits for slow replies stops measuring exactly the slow moments; an open model avoids it |
 | COPY (PostgreSQL) | Bulk load: rows are streamed as one CSV or binary stream instead of one INSERT each |
 | Correlation ID | An ID attached to one request and printed in every log line it produces |
@@ -2143,12 +2325,15 @@ experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this s
 | Exactly-once effects | The result is as if each message was applied once, even if it was delivered several times |
 | Exposure | The record that a user was assigned to a variant (here: one row per user per experiment) |
 | Failsafe / Surefire | Maven plugins: Surefire runs unit tests (`*Test`, `*Tests`), Failsafe runs `*IT` integration tests in `verify` |
+| Failure detector | How nodes decide another node is down from missed heartbeats; here it took about 23 s, and until then requests to the dead node wait for timeouts |
 | Feature flag | A setting read at runtime that switches behaviour without a deploy; here a row in `feature_flags` (`rollout_pct`, `shadow`) |
 | Flyway | Runs versioned SQL migration files (`V1__...sql`) in order, once each |
+| gc_grace_seconds | How long a tombstone is kept before compaction may drop it (default 10 days): the window in which every replica must learn about the delete, through repair |
 | Graceful shutdown | On stop, finish in-flight requests before exiting |
 | HALF_UP | Rounding where .5 goes up (0.025 → 0.03); what customers expect |
 | Hash tag (Redis) | `{...}` in a key name; keys with the same tag go to the same cluster slot |
 | Hikari | The JDBC connection pool (max 10 connections here) |
+| Hinted handoff | A coordinator keeps writes for a down replica and replays them when it returns; narrows the stale window but guarantees nothing |
 | Hot key / hot partition | A key (or the partition holding it) that gets far more traffic than average, so one node, shard or cache slot does a disproportionate share of the work |
 | Idempotency key | A client-chosen ID for a request, so retries can be recognised |
 | Idempotent | Doing it twice has the same effect as doing it once |
@@ -2158,6 +2343,8 @@ experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this s
 | Jitter | Random spread added to a value (here ±20% on TTLs) |
 | Kill switch | A flag change that moves all traffic back to the old path at once; here `rollout_pct = 0`, seen by each instance within about the 5 s flag refresh |
 | Knee | The load at which latency stops being flat and starts climbing steeply; capacity is usually quoted just below it |
+| Last-write-wins (write timestamp) | Cassandra-style stores keep, per cell, the value with the highest write timestamp; here the timestamp is set to the entitlement version |
+| Lightweight transaction (LWT) | A conditional CQL write (`IF ...`) made safe by Paxos: several round trips; measured 3-4x slower at p50 than a plain write |
 | Little's law | Items in a system = arrival rate × time each spends; e.g. 3,000/s × 0.25 ms = 0.75 requests in flight on average |
 | Liveness / readiness probe | Health endpoints: "restart me if this fails" / "don't send me traffic yet" |
 | Lost update | Two writers read the same value and the second write overwrites the first |
@@ -2177,29 +2364,37 @@ experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this s
 | p-value | How likely a difference at least this large would be if there were really no difference |
 | p50 / p95 / p99 | Latency that 50% / 95% / 99% of requests are faster than |
 | Partition (Kafka) | An ordered slice of a topic; messages with the same key go to the same partition |
+| Partition key | The part of a CQL primary key that is hashed to choose the replicas; all rows with the same partition key live together |
 | Permutation by multiplication | `k -> k * P mod N` visits every number from 0 to N-1 exactly once when P and N share no factor; used to scatter hot users over the ID space |
 | Poison pill | A message that can never be processed and blocks its partition if not handled |
 | Power | The chance a test detects a real effect of a given size (0.92 here for 10.0% vs 11.5% at 10,000 per arm) |
 | Problem details (RFC 7807) | A standard JSON error body: `type`, `title`, `status`, `detail` |
+| Proof-of-concept benchmark | A comparison of candidate technologies on production-shaped data and workload before choosing one |
+| Quorum, R + W > RF | With RF replicas, reading R and writing W replicas where R + W > RF guarantees the read overlaps the latest acknowledged write (2 + 2 > 3) |
 | Ramp | Raising an experiment's traffic in steps (10% → 50% → 100%) |
 | Read committed | PostgreSQL's default isolation: each statement sees data committed before it began |
+| Read repair | A read that finds replicas disagreeing writes the newest value back to the stale ones |
 | Read timeout | How long to wait for a response once connected (500 ms for the order service); after it, the call is given up |
 | `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
+| Replication factor (RF) | How many copies of each row the cluster keeps (1 on the laptop, 3 in production) |
 | Row lock | A lock PostgreSQL holds on a row being updated, until the transaction ends |
 | Safepoint (JVM) | A moment when all Java threads are stopped, e.g. for a GC pause; its length is time no request makes progress |
 | Sample-ratio mismatch (SRM) | The observed split between arms differs from the configured one more than chance allows; the result is then not trustworthy |
 | SCAN vs KEYS (Redis) | SCAN iterates in small batches; KEYS walks everything at once and blocks Redis |
 | Sentinel | A special value meaning "known absent" (here `__absent__`) |
 | Shadow traffic | Running the new path on real requests in the background, serving the old answer, and counting where they disagree (`discount_shadow_mismatch_total`) |
+| Shard (ScyllaDB/Seastar) | One CPU core with its own memory and slice of the data; requests are best sent straight to the owning shard (a shard-aware driver does) |
 | Single-flight | Only one caller loads a missing key; concurrent callers wait for that result |
 | Snapshot event | An event carrying the full current state (count + version), not a change |
 | SplitMix64 | A small, fast 64-bit mixing function. Hashing (seed, rank, purpose) with it gives each user its own repeatable random numbers |
+| SSTable | An immutable sorted file on disk in an LSM store; writes go to memory, then are flushed to new SSTables |
 | Stampede (thundering herd) | Many requests missing one cache key at once and all hitting the database |
 | Statement timeout | A limit on how long one SQL statement may run before the driver cancels it |
 | Stochastic rounding | Round x up with probability equal to its fractional part (2.3 becomes 3 30% of the time), so the average of the rounded values is exactly x |
 | Strategy pattern | One interface, one class per variant, chosen at runtime |
 | Synthetic data | Data generated by a model, not taken from real users; every figure computed from it describes the model |
 | Testcontainers | Starts real Docker containers (PostgreSQL, Redis, Kafka) for tests |
+| Tombstone | The marker a delete (or an expired TTL) writes in a Cassandra-style store; it shadows older data until compaction removes it after gc_grace_seconds |
 | TTL | Time to live: how long a cache entry is kept |
 | Two-proportion z-test | Compares two conversion rates using the normal approximation |
 | Unique constraint | A database rule that no two rows share a value; the last line of defence against duplicates |
@@ -2237,7 +2432,14 @@ experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this s
 | The entitlement upsert shares a PostgreSQL transaction with the `processed_events` dedupe insert | ScyllaDB has no multi-table transactions; the dual-write design must keep "applied once" another way | I2 Phase 1 → Phase 4 |
 | `seed --seed.replace=true` doubles both tables until `VACUUM FULL` | Local disk only; the storage numbers must be read after a fresh seed or a `VACUUM FULL` | I2 Phase 1 |
 | The database collation is `en_US.utf8`, so primary-key order is not byte order | The backfill must page with the database's own ordering (`ORDER BY user_id`, `WHERE user_id > :last`) and never compare keys in Java | I2 Phase 1 → Phase 3 |
-| Read-to-write ratio of the workload unknown | The read skew is the model's, not measured traffic ([TBD]) | I2 Phase 1 |
+| Read-to-write ratio of the workload unknown | The read skew is the model's, not measured traffic ([TBD]); the Phase 2 benchmark assumed 95/5 | I2 Phase 1 |
+| Every writer of `discount.entitlements` must use `USING TIMESTAMP = version`, and one version must mean one content | A server-timestamped write wins forever; a same-version conflict merges cells. Only convention and tests enforce it | I2 Phase 2 → Phase 3, 4 |
+| The ScyllaDB upsert cannot report whether it won (PostgreSQL's does) | discount-service uses that result to decide cache invalidation; the dual-write path must invalidate always | I2 Phase 2 → Phase 4 |
+| Tombstone purge on ScyllaDB 2026.3.6 not understood: a tombstone survived compaction with `gc_grace_seconds = 0` and no propagation delay | The resurrection risk was not reproduced; cause [UNVERIFIED] | I2 Phase 2 |
+| No repair schedule | Needed at least once per `gc_grace_seconds` with RF > 1 | I2 Phase 2 → Initiative 4 |
+| Benchmark gaps: one node per store, data in memory, 2 runs, assumed 95/5 mix, untuned PostgreSQL, no scale-out, no money cost; neither CQL store used both cores at 40,000/s ([UNVERIFIED] why) | The store decision rests partly on the plan's premise, not on our numbers | I2 Phase 2 |
+| ScyllaDB's ONE vs LOCAL_QUORUM latency not measured | [TBD]; needs separate machines | I2 Phase 2 |
+| PostgreSQL p99 stalls at >= 20,000/s on 2 cores overlapped a checkpoint | Cause [UNVERIFIED] (checkpoint and full-page writes likely) | I2 Phase 2 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |
 | Large campaigns: `load.lua` loads every user key in one call | Needs batching; the size where it becomes a problem is not measured ([TBD]) | Phase 5 |
 | Only one RUNNING experiment (V5 index); no layers | Experiments run one after another | Phase 6 |
