@@ -2660,6 +2660,15 @@ Easy to get wrong: (1) writing the new store before the old store's commit (an o
 
 ---
 
+## Initiative 2, Phase 5: Parity checker
+
+> WORK IN PROGRESS (started 2026-11-30). Steps: (1) the comparison also classifies rows that exist only in ScyllaDB;
+> (2) a Prometheus endpoint for the toolkit; (3) `parity-scan`: the full scan in both directions, the gate before a
+> cutover step; (4) `parity-sample`: continuous random sampling with a mismatch rate in Prometheus; (5) Prometheus and
+> Grafana wiring; (6) drills on the local stack. Errors go here as they happen.
+
+---
+
 ## Glossary
 
 | Term | Meaning |

@@ -101,6 +101,7 @@ public final class ReconcileJob {
                         }
                     }
                     case EQUAL -> { }
+                    case MISSING_IN_OLD -> throw new IllegalStateException("a PostgreSQL row cannot be missing in PostgreSQL");
                 }
             }
             scanned += page.size();

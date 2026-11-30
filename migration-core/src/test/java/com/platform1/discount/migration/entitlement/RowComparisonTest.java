@@ -28,4 +28,20 @@ class RowComparisonTest {
         assertThat(RowComparison.compare(OLD, Optional.of(neu("SILVER", 7, millis.plusMillis(1)))))
                 .isEqualTo(Difference.SAME_VERSION_DIFFERENT);
     }
+
+    @Test
+    void eitherSideMayBeAbsent() {
+        Instant millis = Instant.parse("2026-11-30T11:24:53.491Z");
+        assertThat(RowComparison.compare(Optional.empty(), Optional.of(neu("SILVER", 7, millis)))).isEqualTo(Difference.MISSING_IN_OLD);
+        assertThat(RowComparison.compare(Optional.of(OLD), Optional.empty())).isEqualTo(Difference.MISSING_IN_NEW);
+        // A key that vanished from both stores between being chosen and being compared: nothing differs.
+        assertThat(RowComparison.compare(Optional.empty(), Optional.empty())).isEqualTo(Difference.EQUAL);
+    }
+
+    @Test
+    void everyClassButEqualIsAMismatch() {
+        for (Difference d : Difference.values()) {
+            assertThat(d.isMismatch()).as(d.name()).isEqualTo(d != Difference.EQUAL);
+        }
+    }
 }

@@ -20,13 +20,33 @@ public final class RowComparison {
         /** ScyllaDB has a newer version: expected while ScyllaDB is primary and PostgreSQL lags, otherwise a bug. */
         NEWER_IN_NEW,
         /** Same version, different content: a writer broke "one version = one content", or the data was corrupted. */
-        SAME_VERSION_DIFFERENT
+        SAME_VERSION_DIFFERENT,
+        /**
+         * In ScyllaDB only. Nothing deletes entitlements (Phase 2), so while PostgreSQL is written this is a bug: a
+         * writer that skipped PostgreSQL, a stray test or tool write, or a row deleted in PostgreSQL by hand. Only a
+         * scan driven by ScyllaDB can find it.
+         */
+        MISSING_IN_OLD;
+
+        /** Every class except {@link #EQUAL}. */
+        public boolean isMismatch() {
+            return this != EQUAL;
+        }
     }
 
     private RowComparison() {
     }
 
     public static Difference compare(EntitlementRow old, Optional<EntitlementRow> neu) {
+        return compare(Optional.of(old), neu);
+    }
+
+    /** The general form: either side may be absent (a key looked up in both stores and found in neither is EQUAL). */
+    public static Difference compare(Optional<EntitlementRow> oldRow, Optional<EntitlementRow> neu) {
+        if (oldRow.isEmpty()) {
+            return neu.isEmpty() ? Difference.EQUAL : Difference.MISSING_IN_OLD;
+        }
+        EntitlementRow old = oldRow.get();
         if (neu.isEmpty()) {
             return Difference.MISSING_IN_NEW;
         }
