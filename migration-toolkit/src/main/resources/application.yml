@@ -1,0 +1,35 @@
+# Credentials come from the environment (no defaults, no secrets in code). For local use the "local" profile
+# (application-local.yml, infra/docker-compose.yml).
+spring:
+  main:
+    web-application-type: none   # a batch tool: no HTTP server, the process ends when the command ends
+    banner-mode: off
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 2
+      connection-timeout: 5000
+      data-source-properties:
+        # pgjdbc, seconds. Longer than discount-service's 30 s: one seed transaction deletes and rewrites millions of
+        # rows, and the server answers only at the end of each statement. Still bounded, so a dead server cannot
+        # hang the tool forever.
+        socketTimeout: 600
+  application:
+    name: migration-toolkit
+
+logging:
+  pattern:
+    correlation: "[%X{runId:-}] "
+
+# Synthetic population for Initiative 2 (seed command). Every value can be overridden: --seed.users=20000
+seed:
+  users: 5000000              # rows in entitlements (and known_users)
+  exponent: 1.0               # Zipf s for activity; the same s as the Phase 8 read traffic (infra/k6)
+  mean-orders: 4.0            # orders placed per user, on average
+  cancel-probability: 0.10    # share of orders cancelled (cancelled orders do not count, Initiative 1 Phase 1)
+  history-days: 730           # the oldest activity is this many days before as-of
+  random-seed: 20261130       # same seed and as-of -> the same rows, byte for byte
+  # as-of: 2026-11-30T00:00:00Z   # default: the start of today (UTC)
+  replace: false              # true deletes the existing synthetic rows (usr-*) first, in the same transaction

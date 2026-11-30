@@ -27,8 +27,8 @@ jobs:
           java-version: "21"
           cache: maven
 
-      # Unit tests (Surefire), integration tests against real PostgreSQL, Redis and Kafka (Failsafe +
-      # Testcontainers; the runner has Docker), and the JaCoCo coverage floor (discount-service/pom.xml).
+      # Every module: unit tests (Surefire), integration tests against real PostgreSQL, Redis and Kafka (Failsafe +
+      # Testcontainers; the runner has Docker), and each module's JaCoCo coverage floor (its pom.xml).
       - name: Build and test
         run: mvn -B verify
 
@@ -44,5 +44,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: jacoco-report
-          path: discount-service/target/site/jacoco/
+          path: |
+            discount-service/target/site/jacoco/
+            migration-toolkit/target/site/jacoco/
           if-no-files-found: ignore

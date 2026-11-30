@@ -1826,6 +1826,19 @@ L = actionlint; C = CI replayed locally; F = fresh-volume check; G = code or doc
 
 ---
 
+## Initiative 2, Phase 1: Seed realistic data
+
+> WORK IN PROGRESS (started 2026-11-30). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+
+Plan: generate several million entitlement rows in PostgreSQL, with a skewed user distribution so that a minority of
+users generate most reads and writes (this is what exposes hot-key behaviour later).
+
+Steps: (1) `migration-toolkit` module skeleton; (2) a deterministic synthetic population model with unit tests;
+(3) a `COPY`-based seeder with Testcontainers tests against the real Flyway schema; (4) seed 5,000,000 users into the
+local stack and characterise the workload; (5) finish this section.
+
+---
+
 ## Glossary
 
 | Term | Meaning |

@@ -1,0 +1,6 @@
+# Local development only. These credentials match infra/docker-compose.yml and protect nothing real.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/discount
+    username: discount
+    password: discount
