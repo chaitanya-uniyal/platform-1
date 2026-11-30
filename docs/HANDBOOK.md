@@ -2049,6 +2049,27 @@ alternative.
 
 ---
 
+## Initiative 2, Phase 2: Schema design on ScyllaDB
+
+> WORK IN PROGRESS (started 2026-11-30). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+
+Plan: a query-first table keyed by `user_id` with the entitlement fields and a version; the consistency-level choice
+for reads and writes, with reasons; how TTLs and deletes (tombstones) behave and what the migration does about them.
+The plan's narrative also asks for a proof-of-concept benchmark of two or three candidates before choosing; it is done
+here, because a schema should not be committed to before the store is chosen.
+
+Steps: (1) ScyllaDB in Compose, the driver, a versioned CQL migrator, the `V1` table; (2) the ScyllaDB entitlement
+repository ("newest version wins" via `USING TIMESTAMP`); (3) consistency levels on a 3-node cluster; (4) tombstone
+experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this section.
+
+- 2026-11-30, step 1, `docker compose -f infra/docker-compose.yml --profile scylla up -d --wait scylla`:
+  `container infra-scylla-1 is unhealthy`; the log said `Could not initialize seastar: std::runtime_error (insufficient
+  physical memory: needed 1505755136 available 500000000)`. With `mem_limit: 2g`, Seastar's default OS reserve left
+  only about 500 MB for `--memory 1536M`. (The Testcontainers node started because it has no cgroup memory limit.)
+  Fix: `--reserve-memory 256M`.
+
+---
+
 ## Glossary
 
 | Term | Meaning |

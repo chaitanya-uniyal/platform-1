@@ -69,6 +69,30 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
 
+  # ---- profile "scylla" (Initiative 2) ----
+
+  # The entitlement store being migrated to. One node, 2 shards (--smp 2 = 2 cores, one shard per core, each with its
+  # own memory and data: ScyllaDB's shared-nothing design). --developer-mode 1 skips the production checks (XFS,
+  # I/O scheduler tuning) that Docker Desktop's file system cannot pass, so its disk numbers are not production ones.
+  # --overprovisioned 1: the cores are shared with other containers, so do not busy-poll them.
+  # Cores 5-6 overlap k6's range (5-9): do not run a load test and ScyllaDB work at the same time without re-pinning.
+  scylla:
+    profiles: [scylla]
+    image: scylladb/scylla:2026.3.6
+    cpuset: "5-6"
+    mem_limit: 2g
+    # --reserve-memory: Seastar keeps a reserve for the OS out of the container limit; its default left 500 MB of the
+    # 2 GB, less than --memory, and ScyllaDB refused to start (HANDBOOK, I2 Phase 2, Errors).
+    command: ["--smp", "2", "--memory", "1536M", "--reserve-memory", "256M", "--overprovisioned", "1",
+              "--developer-mode", "1", "--api-address", "0.0.0.0"]
+    ports: ["127.0.0.1:9042:9042"]
+    volumes: [scylladata:/var/lib/scylla]
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'SELECT now() FROM system.local' > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+
   # ---- profile "load" (Phase 8) ----
 
   # The service under test, from discount-service/Dockerfile (run `mvn -B package -DskipTests` first).
@@ -148,3 +172,4 @@ services:
 volumes:
   pgdata:
   promdata:
+  scylladata:

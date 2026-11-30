@@ -18,6 +18,23 @@ spring:
         socketTimeout: 600
   application:
     name: migration-toolkit
+  # ScyllaDB connection (Spring Boot's Cassandra auto-configuration; the session is created only when a command uses it).
+  cassandra:
+    contact-points: ${SCYLLA_CONTACT_POINTS:localhost:9042}
+    local-datacenter: ${SCYLLA_DATACENTER:datacenter1}
+    connection:
+      connect-timeout: 5s
+      init-query-timeout: 5s
+    request:
+      timeout: 2s                   # a request that has not answered in 2 s fails instead of hanging
+      consistency: local_quorum     # Phase 2 decision (HANDBOOK); statements may not override it without a reason
+      serial-consistency: local_serial
+    controlconnection:
+      timeout: 5s
+
+scylla:
+  keyspace: discount
+  replication-factor: ${SCYLLA_REPLICATION_FACTOR:1}   # 1 on a laptop (one node); 3 in production
 
 logging:
   pattern:
