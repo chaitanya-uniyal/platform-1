@@ -2067,6 +2067,19 @@ experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this s
   physical memory: needed 1505755136 available 500000000)`. With `mem_limit: 2g`, Seastar's default OS reserve left
   only about 500 MB for `--memory 1536M`. (The Testcontainers node started because it has no cgroup memory limit.)
   Fix: `--reserve-memory 256M`.
+- 2026-11-30, step 2, `mvn -B clean verify` (migration-toolkit) while the Compose node was running: both ScyllaDB
+  integration tests failed with `ContainerLaunch Container startup failed for image scylladb/scylla:2026.3.6`; the
+  container log said `Could not initialize seastar: std::runtime_error (Your system does not satisfy minimum AIO
+  requirements. Set /proc/sys/fs/aio-max-nr to at least 66563 (minimum) or 116562 (recommended for networking
+  performance).)`. Measured in the Docker VM: `aio-max-nr=65536 aio-nr=64512`. The Compose node (2 shards, default
+  `--max-networking-io-control-blocks` 50,000 per shard) held almost the whole VM-wide budget. Fix:
+  `--max-networking-io-control-blocks 1000` on every ScyllaDB we start, instead of raising the VM's kernel limit with
+  a privileged container. (Also: `docker run --rm scylladb/scylla:2026.3.6 --help-seastar` does not just print help, it
+  started a server and hung; stopped.)
+- 2026-11-30, step 2, mutation check of the store: `USING TIMESTAMP ?` removed from the insert. 5 of 7 tests failed
+  (`theHighestVersionWinsInEitherArrivalOrder:64`, `replayingAVersionChangesNothing:75`,
+  `concurrentWritersInRandomOrderEndAtTheHighestVersion:97`, and both hazard tests). Command: `mvn -B verify -Dtest=NONE
+  -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=ScyllaEntitlementStoreIT -Djacoco.skip=true`. Restored.
 
 ---
 

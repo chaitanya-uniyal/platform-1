@@ -20,14 +20,13 @@ class CqlMigratorIT {
 
     @BeforeAll
     static void start() {
-        scylla = TestScylla.start();
+        scylla = TestScylla.shared();
         session = TestScylla.session(scylla);
     }
 
     @AfterAll
     static void stop() {
         session.close();
-        scylla.stop();
     }
 
     /** Each test gets its own keyspace, so the tests are independent on one node. */

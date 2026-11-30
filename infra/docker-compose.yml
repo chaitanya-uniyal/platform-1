@@ -83,8 +83,12 @@ services:
     mem_limit: 2g
     # --reserve-memory: Seastar keeps a reserve for the OS out of the container limit; its default left 500 MB of the
     # 2 GB, less than --memory, and ScyllaDB refused to start (HANDBOOK, I2 Phase 2, Errors).
+    # --max-networking-io-control-blocks: each shard reserves this many kernel AIO contexts for network I/O (default
+    # 50,000). The Docker Desktop VM allows 65,536 in total (fs.aio-max-nr) for ALL containers, so one default node
+    # used 64,512 and a second ScyllaDB (a test, the 3-node cluster) could not start. 1,000 is plenty for a few
+    # dozen connections; raising the VM's kernel limit instead would change Docker Desktop outside this repository.
     command: ["--smp", "2", "--memory", "1536M", "--reserve-memory", "256M", "--overprovisioned", "1",
-              "--developer-mode", "1", "--api-address", "0.0.0.0"]
+              "--developer-mode", "1", "--api-address", "0.0.0.0", "--max-networking-io-control-blocks", "1000"]
     ports: ["127.0.0.1:9042:9042"]
     volumes: [scylladata:/var/lib/scylla]
     healthcheck:
