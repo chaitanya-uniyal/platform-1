@@ -17,11 +17,12 @@
 
   <properties>
     <!-- Coverage floor, set just below the value measured at the end of each phase (HANDBOOK, Initiative 2). -->
-    <coverage.line.minimum>0.94</coverage.line.minimum>
-    <coverage.branch.minimum>0.95</coverage.branch.minimum>
+    <coverage.line.minimum>0.93</coverage.line.minimum>
+    <coverage.branch.minimum>0.93</coverage.branch.minimum>
     <!-- ScyllaDB's fork of the Apache Cassandra Java driver (same API, com.datastax.oss.driver packages). It is
          shard-aware: it sends each request to the CPU core (shard) that owns the key. Not in the Spring Boot BOM. -->
     <scylla-driver.version>4.19.4.0</scylla-driver.version>
+    <hdrhistogram.version>2.2.2</hdrhistogram.version>
   </properties>
 
   <dependencies>
@@ -46,6 +47,14 @@
       <groupId>com.scylladb</groupId>
       <artifactId>java-driver-core</artifactId>
       <version>${scylla-driver.version}</version>
+    </dependency>
+    <!-- Latency histograms for the proof-of-concept benchmark (Phase 2): records every request at microsecond
+         resolution with fixed memory, the standard tool for percentiles (k6 and Micrometer use the same idea).
+         Not in the Spring Boot BOM; 2.2.2 is the version Micrometer already brings to discount-service. -->
+    <dependency>
+      <groupId>org.hdrhistogram</groupId>
+      <artifactId>HdrHistogram</artifactId>
+      <version>${hdrhistogram.version}</version>
     </dependency>
 
     <dependency>

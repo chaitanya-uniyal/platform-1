@@ -36,6 +36,20 @@ scylla:
   keyspace: discount
   replication-factor: ${SCYLLA_REPLICATION_FACTOR:1}   # 1 on a laptop (one node); 3 in production
 
+# Proof-of-concept benchmark (Initiative 2, Phase 2): `bench-load` and `bench`. Override any value: --bench.rate=5000
+bench:
+  store: scylla                        # postgres | cassandra | scylla | scylla-lwt
+  rate: 2000                           # requests started per second (open model)
+  warmup: 20s
+  duration: 60s
+  read-share: 0.95                     # an ASSUMPTION: the real read/write ratio is unknown (Phase 1)
+  workers: 64                          # concurrent requests at most; also the PostgreSQL pool size
+  seed: 1                              # key and read/write choices
+  cql-contact-point: localhost:9042    # ScyllaDB; Cassandra is published on 9043
+  cql-datacenter: datacenter1
+  keyspace: discount
+  load-in-flight: 256                  # bench-load: asynchronous writes in flight at most
+
 logging:
   pattern:
     correlation: "[%X{runId:-}] "

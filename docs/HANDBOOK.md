@@ -2090,6 +2090,13 @@ experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this s
   [UNVERIFIED] (likely a guard that keeps tombstones while the commit log may hold data they shadow). Also a bug in my
   experiment: its RESULT line said "RESURRECTED" unconditionally; the messages now depend on the outcome, and the test
   asserts what was observed.
+- 2026-11-30, step 5, `mvn -B clean verify` (migration-toolkit) after adding the benchmark: all tests passed, then
+  `Rule violated for bundle migration-toolkit: lines covered ratio is 0.88, but expected minimum is 0.94` and `branches
+  covered ratio is 0.89, but expected minimum is 0.95`. Nothing exercised the new commands. Added `BenchCommandsIT`
+  (the real application per command), a server-rejected row for the loader, and validation tests: 94.00% lines
+  (548/583, which JaCoCo truncates to 0.93) and 94.15% branches. The rest is the runner's timeout and interrupt
+  paths. Floors set to 93% / 93%, just below the measurement, as the POM's rule says (Phase 1 had set 94% / 95% from a
+  smaller codebase).
 
 ---
 
