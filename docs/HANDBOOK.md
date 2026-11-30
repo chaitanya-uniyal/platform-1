@@ -2080,6 +2080,16 @@ experiment; (5) benchmark PostgreSQL vs Cassandra vs ScyllaDB; (6) finish this s
   (`theHighestVersionWinsInEitherArrivalOrder:64`, `replayingAVersionChangesNothing:75`,
   `concurrentWritersInRandomOrderEndAtTheHighestVersion:97`, and both hazard tests). Command: `mvn -B verify -Dtest=NONE
   -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=ScyllaEntitlementStoreIT -Djacoco.skip=true`. Restored.
+- 2026-11-30, step 4, `mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=TombstoneExperiment
+  -Djacoco.skip=true`: `TombstoneExperiment.onceTheTombstoneIsPurgedTheDeletedRowComesBack:92 expected: "v3" but was:
+  "no row"`. Wrong assumption: `gc_grace_seconds = 0` plus a major compaction purges a tombstone at once. Two findings:
+  (1) ScyllaDB fills in `tombstone_gc = {'mode': 'timeout', 'propagation_delay_in_seconds': '3600'}`, an extra hour
+  Cassandra does not have (seen with `DESCRIBE TABLE`); (2) even with the delay at 0, `nodetool flush` + `nodetool compact`
+  2 s after the delete kept it. `scylla sstable dump-data --keyspace dbg --table p <file>` on the Compose node printed
+  `"tombstone":{"timestamp":6,"deletion_time":"2026-11-30 09:23:45z"}`, and the late v3 write stayed invisible. Cause
+  [UNVERIFIED] (likely a guard that keeps tombstones while the commit log may hold data they shadow). Also a bug in my
+  experiment: its RESULT line said "RESURRECTED" unconditionally; the messages now depend on the outcome, and the test
+  asserts what was observed.
 
 ---
 

@@ -1,0 +1,15 @@
+# Initiative 2, Phase 2: deletes, tombstones and TTL on ScyllaDB 2026.3.6 (one node, Testcontainers, 1 shard)
+# 2026-11-30 14:54 IST, commit f9ce5d9 + TombstoneExperiment (committed with this file). Apple M4, 16 GB, Docker Desktop (8 GB VM).
+# Command (from migration-toolkit/): mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=TombstoneExperiment -Djacoco.skip=true
+# Result: Tests run: 3, Failures: 0. Writes and deletes carry USING TIMESTAMP = version, as in V1.
+
+RESULT gc_grace_seconds=864000: v5, DELETE @6 -> no row; flush + compaction; late write v3 @3 -> no row (the tombstone still shadows it)
+RESULT gc_grace_seconds=0, propagation_delay_in_seconds=0: v5, DELETE @6 -> no row; flush + major compaction; late write v3 @3 -> no row (the tombstone survived; not resurrected)
+RESULT INSERT v9 USING TTL 2 -> v9 (TTL left 2 s); 3 s later -> no row (expired cells act as tombstones until compaction after gc_grace)
+
+# Manual check on the Compose node (same image), keyspace dbg (dropped afterwards):
+#  DESCRIBE TABLE after CREATE ... WITH gc_grace_seconds=0 AND tombstone_gc={'mode':'timeout'} showed
+#    tombstone_gc = {'mode': 'timeout', 'propagation_delay_in_seconds': '3600'}   (ScyllaDB adds a 1-hour delay by default)
+#  with the delay ALTERed to 0: v5 @5, DELETE @6, sleep 2, nodetool flush, nodetool compact; scylla sstable dump-data --keyspace dbg --table p <file>:
+#    {"key":{"token":"8330233586929153525","raw":"00027531","value":"u1"},"tombstone":{"timestamp":6,"deletion_time":"2026-11-30 09:23:45z"}}
+#  then INSERT v3 USING TIMESTAMP 3 -> SELECT returned 0 rows. Why the tombstone was not purged: [UNVERIFIED].
