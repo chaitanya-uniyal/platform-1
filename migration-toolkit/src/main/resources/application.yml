@@ -66,6 +66,9 @@ bench:
   load-in-flight: 256                  # bench-load: asynchronous writes in flight at most
 
 logging:
+  # Off as well: Spring Boot's logging shutdown hook stopped Logback at SIGTERM while the backfill was still finishing
+  # its page, so its "STOPPED" and RESULT lines were lost (HANDBOOK, I2 Phase 3, Errors). Console output is synchronous.
+  register-shutdown-hook: false
   pattern:
     correlation: "[%X{runId:-}] "
 

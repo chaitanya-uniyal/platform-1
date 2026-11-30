@@ -2317,6 +2317,12 @@ fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a
   code=2200 [Invalid query] message="IN on the partition key is not supported with conditional deletions"`. A
   lightweight transaction works on one partition; the script deleted three job checkpoints with one `IN`. Fix: one
   `DELETE ... IF EXISTS` per job. (The pipeline hid the script's non-zero exit: the background task reported 0.)
+- 2026-11-30, step 4, drill-1 (`infra/backfill/kill_drill.sh drill-1`, code c8727d8): after `docker stop` every
+  SIGTERM'd backfill logged `SIGTERM: finishing the current page, then saving the checkpoint` and then nothing: no
+  "STOPPED on request", no RESULT line. The stop itself was graceful (checkpoint 1,152,000 rows = 1,152,000 rows in
+  ScyllaDB). Cause: Spring Boot's separate logging shutdown hook (`logging.register-shutdown-hook`, on by default) runs
+  at the same time as ours and stopped Logback while the page was being finished. Fix:
+  `logging.register-shutdown-hook: false`; the drill re-run as drill-2.
 
 ---
 
