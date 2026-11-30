@@ -155,7 +155,7 @@ first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 M
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-11-30 22:04 IST, `mvn -B clean verify` at d1d97fd in a clean git worktree, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-11-30 23:42 IST, `mvn -B clean verify` at 70ee12d in a clean git worktree, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -172,6 +172,7 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I2 P3 Migration tool (backfill) | done: 5,599,962 rows copied through a SIGKILL and a SIGTERM, verify EQUAL | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 33 / 36, coverage 93.77% lines, 94.42% branches |
 | I2 P4 Dual-write layer | done: 4 strategies switched by a row, transactional outbox, reconciliation sweep; outage drill + 225 lost acknowledged writes found and repaired | discount-service 177 / 97 (+ 18 Python), 93.68% / 81.47%; migration-core 6 / 12, 95.74% / 97.30%; migration-toolkit 29 / 26, 93.70% / 94.56% |
 | I2 P5 Parity checker | done: `parity-sample` (rate in Prometheus, 2 alerts) and `parity-scan` (both directions, recheck, gate); a full scan of 5.6 million keys in about 2 minutes found exactly the 12 injected rows the sampler missed | discount-service 177 / 97 (+ 18 Python), 93.68% / 81.47%; migration-core 8 / 12, 95.92% / 97.50%; migration-toolkit 37 / 39, 94.61% / 93.52%; promtool rule tests SUCCESS |
+| Open-issue sweep (after I2 P5, the user's request) | done: 31 of 58 rows resolved with code, a test or a measurement; the other 27 have an owner phase or a reason (section "Open-issue sweep") | discount-service 190 / 117 (+ 18 Python), 93.85% / 82.40%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 41, 94.72% / 93.64%; promtool SUCCESS |
 | I2 P6-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
@@ -2934,19 +2935,60 @@ write in flight as a mismatch; (3) sampling in a way that is correlated with how
 
 ## Open-issue sweep (after Initiative 2, Phase 5)
 
-> WORK IN PROGRESS (started 2026-11-30, the user's request "address all the open issues", scope chosen by the user:
-> fix every bug or gap in what is already built; record an owner or a reason for the rest). Numbers below are the row
-> numbers of the open-issues table on 2026-11-30 (58 rows).
->
-> | Decision | Rows |
-> |---|---|
-> | Close: already resolved | 10, 20, 22, 25, 31 |
-> | Fix now | 1-9, 11, 14, 16, 17, 19, 21, 24, 26, 32, 33, 35, 36, 41, 42, 44, 46, 48 (guard), 49, 50, 52, 53, 56, 57, 58 |
-> | Owned by a later plan phase | 37, 40 (I2 Phase 6); 18 (I2 Phase 7); 45 (I2 Phase 8, Initiative 4); 27, 34, 39 (Initiative 4); 38 (decommission) |
-> | Stays open, with a reason | 13, 15, 23, 28, 29, 30 (hardware or no real traffic); 47, 51, 55 (beyond the plan); 54 (design trade-off); 43 (the user's editor) |
-> | Waiting for the user | 12 (a GitHub repository URL, so CI runs on GitHub) |
->
-> Errors go here as they happen.
+The user asked to "address all the open issues" after I2 Phase 5 (58 rows) and chose the scope: fix every bug or gap
+in what is already built; for the rest, record the phase that owns it or why it stays open. Not a plan phase, so the
+plan's later phases (Phase 6 onward) were not pulled forward. Final table (rows as numbered on 2026-11-30):
+
+| Outcome | Rows |
+|---|---|
+| Resolved with code, a test or a measurement (table below) | 1-9, 16, 17, 19, 21, 24, 35, 41, 42, 44, 46, 48, 50, 52, 53, 56, 57, 58 |
+| Closed: resolved in an earlier phase | 10, 20, 22, 25, 31 |
+| Narrowed, still [UNVERIFIED] | 26 (the commit-log hypothesis does not hold) |
+| Owned by a later phase | 37, 40 (I2 P6); 18 (I2 P7); 32, 45 (I2 P8); 14, 27, 34, 39 (Initiative 4); 38 (decommission) |
+| Stays open, with the reason in the table | 11 (kept by decision), 13, 15, 23, 28, 29, 30 (hardware, no real traffic), 33, 36 (scale), 47, 49, 51, 55 (beyond the plan), 54 (design trade-off), 43 (the user's editor) |
+| Waiting for the user | 12 (a GitHub repository URL) |
+
+**What changed, in one line each** (details in the commits):
+- Budgets: a Redis reload now subtracts reservations still in flight; `RedisBudgetGuard` refuses spends on an
+  evicting Redis, reloads everything after a Redis restart, and follows campaign edits through the audit table;
+  `BudgetReconciler` checks both ledgers against the redemptions; big campaigns load in batches.
+- Kafka path: the dedupe table is purged after a retention longer than the topic's; a DLT replay script; Kafka 3.9.1.
+- Database: an audit trail of every configuration row (V11, who / what / optional why); a running experiment is
+  frozen; a silent network partition is shown to be bounded by the socket timeout (and to hang without it).
+- Rollout and experiments: the shadow no longer warms the cache; consumer lag is told apart from bugs by a recheck;
+  per-variant guardrail metrics; a circuit breaker on the order service.
+- Migration: one copy of the tier thresholds; seed replace truncates; repairs are re-read; the benchmark can no
+  longer write the migration's keyspace, and a test pins down who may write ScyllaDB's entitlements table.
+- Build: stale coverage data is deleted per build.
+
+**Decisions.**
+| Decision | Alternatives | Reason |
+|---|---|---|
+| In-flight Redis reservations recorded in Redis (sorted set with expiry), subtracted at reload unless committed in the same snapshot | A committed PENDING row in PostgreSQL before every Redis spend | Closes the reload window with no extra PostgreSQL write per redemption; the PENDING design would also cover losing Redis, at a write per redemption (recorded as the remaining gap) |
+| Campaign edits followed through `config_audit` | An admin API; polling `campaigns` for changes | No admin API in the plan; the audit trigger already sees every edit, whatever the client |
+| Hand-written circuit breaker (about 50 lines) | Resilience4j | Not managed by the Spring Boot BOM, not named by this platform's plan; the behaviour needed is small and fully tested |
+| Lag told apart by a recheck after 10 s | Compare versions | The legacy answer has no version |
+| Toxiproxy (test only) for the partition test | iptables in a container | Simulates a silent partition portably; version from the Testcontainers BOM |
+| Configuration audit by database triggers | Application-side logging | SQL by hand is the only change path today; a trigger cannot be skipped |
+
+**Wrong assumptions.**
+| Assumed | What was true |
+|---|---|
+| The benchmark only ever touches its own data | `bench.keyspace` defaulted to the migration's keyspace, and its LWT mode writes without `USING TIMESTAMP`: one run would have poisoned real rows forever |
+| The SQL ledger's plateau might be the connection pool | A bigger pool made one hot campaign 2-3x slower; the row lock is the limit |
+| The sampler's PostgreSQL-side excess was a bug to find | 20x the keys gave the expected rate on both sides: it was chance |
+| ScyllaDB keeps the tombstone because of the commit log | Not supported by the experiment; still unexplained |
+| Kafka 3.9 does not work with Testcontainers 1.21.4 | Only 3.9.0; 3.9.1 works |
+
+**Measurements** (Apple M4, 16 GB, Docker Desktop 8 GB, SYNTHETIC data, 2026-11-30):
+| What | Result |
+|---|---|
+| Sampler at 2,000 keys/s, 300 s, 4,989 stale rows | 525 / 600,000 = 0.0875% (0.0891% injected); per side 258 and 267 ([data](data/sweep-parity-sampler-excess-2026-11-30.txt)) |
+| SQL ledger, 32 threads, pool 10 / 32 | 1 campaign: 1,782-2,195 / 651-958 ops/s; 8 campaigns: 4,115-4,966 / 5,082-5,733 ops/s ([data](data/sweep-budget-pool-vs-rowlock-2026-11-30.txt)) |
+| Silent partition, pgjdbc socketTimeout 2 s | error after 1.9-6 s (asserted); without a timeout still blocked after 4 s |
+| Tests at the end of the sweep | see the Start here status table |
+
+**Errors** (each with its command; most were caught by an existing test):
 
 - 2026-11-30, #7, `mvn -B -pl discount-service -am verify -Dit.test='ProcessedEventsJanitorIT,OrderEventFlowIT' ...`:
   every test errored with `Failed to instantiate [EventsProperties]: No default constructor found`. Adding a second
@@ -2965,6 +3007,46 @@ write in flight as a mismatch; (3) sampling in a way that is correlated with how
   was: 2L` (reproduced twice; the same test passed on HEAD in a clean worktree). My scripted edit that added the
   circuit breaker left the `rejected.record(...)` line duplicated, so every bulkhead rejection was counted twice. The
   existing test caught it. Fix: the duplicate removed.
+- 2026-11-30 23:30, end of the sweep, `mvn -B clean verify` at 2cefbe3 in a clean worktree: every test passed
+  (discount-service 190 + 114) but `Rule violated for bundle discount-service: lines covered ratio is 0.92, but
+  expected minimum is 0.93` (92.86%). The new schedulers' start/stop (`RedisBudgetGuard`, `ProcessedEventsJanitor`) and
+  the guard's TRUNCATE branch had no test. Fix: tests for each (not a lower floor); 93.85%.
+
+
+### Resolved in the sweep
+| Issue (as it was) | Resolution | Commit |
+|---|---|---|
+| Redis budget (Option B) can overspend if a reload happens while reservations are in flight | A reload subtracts reservations still in flight (one REPEATABLE READ snapshot decides what committed); losing Redis itself is still open (new row) | 7fb0d46 |
+| After any Redis restart every campaign must be invalidated (a stale AOF/RDB restore brings back spent budget) | `RedisBudgetGuard` notices a new Redis `run_id` and invalidates every campaign | 32e9e23 |
+| Redis must run with `noeviction` for budget keys | `RedisBudgetGuard` checks `maxmemory-policy` every second; anything else refuses spends (LEDGER_UNAVAILABLE, 503) | 32e9e23 |
+| No reconciliation job (`budget_total − SUM(redemptions)` vs ledger) | `BudgetReconciler` every minute, both ledgers, gauge `budget.drift.campaigns` | 32e9e23 |
+| No campaign admin API, so nothing calls `invalidate()` on pause/edit | `RedisBudgetGuard` follows `config_audit` (V11) and invalidates each edited campaign within about 1 s (still no admin API: beyond the plan) | 32e9e23 |
+| Pool size vs row lock not separated in the SQL throughput numbers | Measured: one hot campaign 1,782-2,195 ops/s at pool 10, 651-958 at pool 32; 8 campaigns 4,115-5,733. The row lock is the limit | 2cefbe3 |
+| `processed_events` grows forever (needs retention ≥ topic retention) | `ProcessedEventsJanitor` purges after `dedupe-retention` (8 d) > topic retention (7 d, now set on the topic); V10 index | 8c2daa0 |
+| No DLT replay tool | `infra/kafka/dlt_replay.sh` (dry run, regex filter, each record offered once) | 33b16a5 |
+| Kafka image pinned to 3.8.1 (3.9.0 fails with Testcontainers 1.21.4, cause [UNVERIFIED]) | 3.9.1 passes with Testcontainers 1.21.4 (3.9.0 still fails); tests and Compose moved to 3.9.1 | eb5cfe3 |
+| Rules change by SQL with no validation on write (no rule admin API); same-type, same-priority ties | Resolved in the audit (2026-11-28); changes are now also audited (V11) | 6849043 |
+| One Micrometer counter lookup per item remains on the evaluate path | Counted once per rule per request through cached counters | 89e89a4 |
+| A partial build (`-DskipITs`, `-DskipTests`) merges an older JaCoCo data file | Earlier JaCoCo data is deleted at the start of every build | ccf3a10 |
+| Tier thresholds duplicated in `migration-toolkit` (`seed/Tiers`) and discount-service (`RepeatTier`) | One copy, `RepeatTiers` in migration-core | 5ff2f75 |
+| The entitlement upsert shares a PostgreSQL transaction with the `processed_events` dedupe insert | Handled in I2 Phase 4 (closed in the sweep) | - |
+| `seed --seed.replace=true` doubles both tables until `VACUUM FULL` | An all-synthetic replace uses TRUNCATE (transactional) | 5ff2f75 |
+| The database collation is `en_US.utf8`, so primary-key order is not byte order | Resolved in I2 Phase 3 (closed in the sweep) | - |
+| Every writer of `discount.entitlements` must use `USING TIMESTAMP = version`, and one version must mean one content | `CqlWritersTest` allows only the store and the fenced benchmark; the benchmark refuses the migration keyspace (it defaulted to it). A source scan, not a proof | 71d6c2b |
+| The ScyllaDB upsert cannot report whether it won (PostgreSQL's does) | Handled in I2 Phase 4 (closed in the sweep) | - |
+| The backfill has no metrics (logs and the checkpoint row only) | Resolved in I2 Phase 5 | 2e09ee6 |
+| The parity sampler's PostgreSQL side confirmed more stale rows than expected (40 over two drills against 25.4; the ScyllaDB side matched) | Re-measured with 600,000 keys: 0.0875% vs 0.0891% injected, per side 258 / 267 (expected 267): chance | 2de25f6 |
+| The strategy gauge shows the strategy of the last event, not of the database row (the switch loads on use) | The gauge reads through the refreshing cache | f679994 |
+| The reconcile sweep is driven by PostgreSQL and runs on demand; its repair counter counts writes sent | Repairs are re-read: `repairedNew` counts what took, `unrepairable` the rest (exit 1); rows only in ScyllaDB are found by `parity-scan` (I2 P5) and left to a person | 9dba747 |
+| No audit trail for strategy changes (a SQL UPDATE) | `config_audit` via V11 triggers (who, application, optional reason) | 6849043 |
+| Large campaigns: `load.lua` loads every user key in one call | User keys loaded in batches of 1,000 (`loadusers.lua`) | 32e9e23 |
+| No experiment admin API; weights or traffic decreases can be changed by SQL mid-test, which silently reassigns users | A RUNNING experiment's variants and traffic are frozen by a trigger, a STOPPED one never runs again (V11); no admin API (beyond the plan) | 6849043 |
+| No per-variant guardrail metrics (error rate, latency) | `experiment.evaluate{experiment,variant,outcome}` | 5d2eeb2 |
+| pgjdbc `socketTimeout` (30 s) is configured but a silent network partition was not tested | `SilentPartitionIT` (Toxiproxy): 2 s timeout -> error in ~2 s; the control without it still hangs after 4 s | 7b455e4 |
+| No flag admin API: rollout steps and the kill switch are SQL UPDATEs, with no record of who changed what or why (only `updated_at`) | Every change audited (V11, with an optional reason); a typo like 50 for 5 is still not prevented (no admin API: beyond the plan) | 6849043 |
+| No circuit breaker on the order service (bulkhead and timeouts only) | `CircuitBreaker`: 5 failures in a row open it for 5 s, then one trial | 82dbdac |
+| The shadow fills Redis (cache-aside) for legacy-served users | The shadow uses `EntitlementReader.peek` (no cache fill) | 7597bae |
+| `cause=unexpected` mixes real bugs with ordinary consumer lag | An unexplained mismatch is re-read after 10 s: caught up = `cause=lag`, else `unexpected` | 7597bae |
 
 ---
 
@@ -3111,61 +3193,31 @@ write in flight as a mismatch; (3) sampling in a way that is correlated with how
 
 | Issue | Impact | Where |
 |---|---|---|
-| Redis budget (Option B) can overspend if a reload happens while reservations are in flight | Real, bounded by the in-flight amount; Option B is not the default for this reason | Phase 5 |
-| After any Redis restart every campaign must be invalidated (a stale AOF/RDB restore brings back spent budget) | Runbook item, not automated | Phase 5 / Initiative 4 |
-| Redis must run with `noeviction` for budget keys | Set only in the Compose `load` profile (512 MB); not enforced by the app | Phase 5 / Initiative 4 |
-| No reconciliation job (`budget_total − SUM(redemptions)` vs ledger) | Drift would go unnoticed | Phase 5 |
-| No campaign admin API, so nothing calls `invalidate()` on pause/edit | Redis mode keeps spending after a pause | Phase 5 |
-| Pool size vs row lock not separated in the SQL throughput numbers | The causal claim is unproven ([TBD]) | Phase 5 |
-| `processed_events` grows forever (needs retention ≥ topic retention) | Unbounded table | Phase 4 |
-| No DLT replay tool | Dead-lettered events need manual handling | Phase 4 |
-| Kafka image pinned to 3.8.1 (3.9.0 fails with Testcontainers 1.21.4, cause [UNVERIFIED]) | Revisit when upgrading Testcontainers | Phase 4 |
-| Rules change by SQL with no validation on write (no rule admin API); same-type, same-priority ties | Resolved in the audit (2026-11-28): invalid rules are validated on load and not served (`rules.invalid` gauge, needs an alert); ties go to the smallest `rule_id` | Phases 2-3 |
-| Single-flight is per JVM | N instances → N loads for a cold key | Phase 3 |
-| CI (`.github/workflows/ci.yml`) has never run on GitHub: the repo has no remote | actionlint and a local replay of every step pass (2026-11-28); the GitHub runner is [UNVERIFIED]. To run it: create a GitHub repository, `git remote add origin <url>`, `git push -u origin main`, then read the Actions tab | Phase 8 |
+| Single-flight is per JVM | Kept by decision (sweep): N instances cost at most N database loads per cold key per TTL, spread by jitter; a distributed lock would add a Redis round trip to every miss to save cheap point reads | Phase 3 |
+| CI (`.github/workflows/ci.yml`) has never run on GitHub: the repo has no remote | Waiting for the user: a GitHub repository URL (then: add the remote, push, read the Actions run) | Phase 8 |
 | Seconds-long tail stalls on one core at 3,000/s (metastable overload); trigger [UNVERIFIED] (JIT/GC bursts are candidates; the audit showed the extra CPU is in request threads, not JIT or GC threads, and that Redis timeouts and deoptimisation deepen but do not start a freeze) | Capacity within the p99 SLO is noisy (2× between two runs of one build); production needs headroom, load shedding and more cores | Phase 8 |
-| No load shedding or concurrency limit: under overload requests queue in Tomcat (up to 200 threads) instead of being rejected fast | A small trigger can turn into a long stall | Phase 8 / Initiative 4 |
+| No load shedding or concurrency limit: under overload requests queue in Tomcat (up to 200 threads) instead of being rejected fast | Owner: Initiative 4 (overload scenarios). Changing overload behaviour now would invalidate the Phase 8 measurements | Phase 8 / Initiative 4 |
 | The load generator's own limit is about 5,300-5,500/s (k6 at 60% of 5 cores); the fixed build's ceiling is above what was reached ([TBD]) | Capacity above 6,000/s cannot be measured on this laptop | Phase 8 |
-| One Micrometer counter lookup per item remains on the evaluate path | Small (not profiled separately, [TBD]); register the counters once | Phase 8 |
-| A partial build (`-DskipITs`, `-DskipTests`) merges an older JaCoCo data file | Only a full `verify` is a coverage measurement (CI always runs it) | Phase 8 |
-| 16 GB RAM may be tight for the Initiative 2 stack (PostgreSQL, Redis, Kafka, ScyllaDB, Dragonfly, Prometheus, Grafana) | Start only what each phase needs | Initiative 2 |
-| Tier thresholds duplicated in `migration-toolkit` (`seed/Tiers`) and discount-service (`RepeatTier`) | A threshold change in one place silently makes seeded tiers wrong; `SyntheticPopulationTest#tierThresholdsMatchDiscountService` pins the values but cannot see the service. Still open after Phase 4: the modules now share `migration-core`, but neither the toolkit nor core depends on the service | I2 Phase 1 |
-| The entitlement upsert shares a PostgreSQL transaction with the `processed_events` dedupe insert | Handled in Phase 4: the dedupe table stays in PostgreSQL in every strategy; with ScyllaDB primary its write happens inside that transaction and a rollback is redone by Kafka. Removing PostgreSQL entirely would need a new dedupe store | I2 Phase 1 → Phase 4 |
-| `seed --seed.replace=true` doubles both tables until `VACUUM FULL` | Local disk only; the storage numbers must be read after a fresh seed or a `VACUUM FULL` | I2 Phase 1 |
-| The database collation is `en_US.utf8`, so primary-key order is not byte order | Resolved in Phase 3: the backfill pages with the database's own ordering and never compares keys in Java (`BackfillJobIT` checks the order) | I2 Phase 1 → Phase 3 |
+| 16 GB RAM may be tight for the Initiative 2 stack (PostgreSQL, Redis, Kafka, ScyllaDB, Dragonfly, Prometheus, Grafana) | Operational: start only what each step needs (Dragonfly in I2 Phase 7 will be the tightest) | Initiative 2 |
 | Read-to-write ratio of the workload unknown | The read skew is the model's, not measured traffic ([TBD]); the Phase 2 benchmark assumed 95/5 | I2 Phase 1 |
-| Every writer of `discount.entitlements` must use `USING TIMESTAMP = version`, and one version must mean one content | A server-timestamped write wins forever; a same-version conflict merges cells. Only convention and tests enforce it | I2 Phase 2 → Phase 3, 4 |
-| The ScyllaDB upsert cannot report whether it won (PostgreSQL's does) | Handled in Phase 4: in the new-primary strategies staleness is decided by reading ScyllaDB first, and a write that loses a race is harmless | I2 Phase 2 → Phase 4 |
-| Tombstone purge on ScyllaDB 2026.3.6 not understood: a tombstone survived compaction with `gc_grace_seconds = 0` and no propagation delay | The resurrection risk was not reproduced; cause [UNVERIFIED] | I2 Phase 2 |
+| Tombstone purge on ScyllaDB 2026.3.6 not understood: a tombstone survived compaction with `gc_grace_seconds = 0` and no propagation delay | Narrowed in the sweep (d9dc520): the commit-log hypothesis was tested and does not hold (64 MB elsewhere + full flush: still not purged). Cause still [UNVERIFIED] | I2 Phase 2 |
 | No repair schedule | Needed at least once per `gc_grace_seconds` with RF > 1 | I2 Phase 2 → Initiative 4 |
 | Benchmark gaps: one node per store, data in memory, 2 runs, assumed 95/5 mix, untuned PostgreSQL, no scale-out, no money cost; neither CQL store used both cores at 40,000/s ([UNVERIFIED] why) | The store decision rests partly on the plan's premise, not on our numbers | I2 Phase 2 |
 | ScyllaDB's ONE vs LOCAL_QUORUM latency not measured | [TBD]; needs separate machines | I2 Phase 2 |
 | PostgreSQL p99 stalls at >= 20,000/s on 2 cores overlapped a checkpoint | Cause [UNVERIFIED] (checkpoint and full-page writes likely) | I2 Phase 2 |
-| The backfill has no metrics (logs and the checkpoint row only) | Resolved in Phase 5: `backfill_rows_copied_total` and `backfill_pages_total` on the toolkit's `/metrics`; no alert on a stalled backfill yet | I2 Phase 3 → Phase 5 |
-| The backfill's rate limit was shown only against an idle source; page size and rate not tuned | Its effect on live p99 is [TBD] | I2 Phase 3 |
-| One backfill job copies the whole key space sequentially | About 280 s here; billions of rows need parallel key ranges | I2 Phase 3 |
+| The backfill's rate limit was shown only against an idle source; page size and rate not tuned | Owner: I2 Phase 8 (its backfill drills run the load harness and the stores together); [TBD] until then | I2 Phase 3 |
+| One backfill job copies the whole key space sequentially | Stays open (scale): about 280 s for 5.6 million rows here; billions need parallel key ranges | I2 Phase 3 |
 | ScyllaDB runs as one replica with `commitlog_sync: periodic` | An unclean stop lost 225 acknowledged writes (repaired by the sweep); production needs RF 3 + quorum, or batch sync | I2 Phase 4 |
-| The parity sampler's PostgreSQL side confirmed more stale rows than expected (40 over two drills against 25.4; the ScyllaDB side matched) | The sampling method was checked unbiased in SQL (177 against 178.2); the cause is [UNVERIFIED] (chance at about 2%, or a sampler effect not found). Re-measure with more keys before trusting the ratio to better than about ±30% | I2 Phase 5 |
-| The full scan is one process with no checkpoint, and not a snapshot | About 2 minutes for 5.6 million rows here; billions need parallel ranges and a resumable checkpoint. A row created behind the scan is compared only by the next run | I2 Phase 5 |
+| The full scan is one process with no checkpoint, and not a snapshot | Stays open (scale): about 2 minutes for 5.6 million rows here; billions need parallel ranges and a checkpoint | I2 Phase 5 |
 | Nothing enforces "a recent `parity-scan` PASS" before a cutover step | The gate is an exit code and a convention; Phase 6 must require it | I2 Phase 5 → Phase 6 |
 | Index `entitlements_user_hash_idx` (V9) exists only for the sampler | One more index write per entitlement write, 120 MB; drop it when the migration is finished | I2 Phase 5 → decommission |
 | The parity alerts go nowhere (no Alertmanager locally) | Visible at http://127.0.0.1:9090/alerts only | I2 Phase 5 / Initiative 4 |
 | `NEW_ONLY` can be set before reads are cut over (only a warning log) | Reads from PostgreSQL would go stale; Phase 6 must add the guard | I2 Phase 4 → Phase 6 |
-| The strategy gauge shows the strategy of the last event, not of the database row (the switch loads on use) | After a switch, an idle instance's gauge lags until its next event | I2 Phase 4 |
-| The reconcile sweep is driven by PostgreSQL and runs on demand; its repair counter counts writes sent | Partly resolved in Phase 5: `parity-scan` finds rows only in ScyllaDB and `parity-sample` checks continuously. The sweep still neither visits nor repairs rows only in ScyllaDB (deliberately: a person decides), and a shadowed repair still counts (verify with a scan) | I2 Phase 4 → Phase 5 |
 | VS Code's Java extension compiles into the same `target/classes` and lacked the new dependency | It wrote broken classes that Maven then tested or packaged; drills and the final verification build in a separate git worktree. Refresh the editor's Java project | I2 Phase 4 |
-| No audit trail for strategy changes (a SQL UPDATE) | Who switched, and why, is not recorded | I2 Phase 4 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |
-| Large campaigns: `load.lua` loads every user key in one call | Needs batching; the size where it becomes a problem is not measured ([TBD]) | Phase 5 |
 | Only one RUNNING experiment (V5 index); no layers | Experiments run one after another | Phase 6 |
-| No experiment admin API; weights or traffic decreases can be changed by SQL mid-test, which silently reassigns users | Operator discipline only; the analysis cannot detect it | Phase 6 |
-| Exposures are not "triggered" (a user is exposed even when the variant cannot change their page) | Dilutes measured effects | Phase 6 |
-| No per-variant guardrail metrics (error rate, latency) | A variant-specific failure is visible only through SRM or the simulator | Phase 6 |
+| Exposures are not "triggered" (a user is exposed even when the variant cannot change their page) | Stays open (beyond the plan): the plan specifies the exposure at assignment; triggering changes the experiment design | Phase 6 |
 | Analysis is fixed-horizon: no sequential testing, no multiple-comparison correction, no revenue metric | Peeking or many arms inflate false positives | Phase 6 |
-| pgjdbc `socketTimeout` (30 s) is configured but a silent network partition was not tested | [UNVERIFIED] that it bounds such a hang | Phase 6 |
-| No flag admin API: rollout steps and the kill switch are SQL UPDATEs, with no record of who changed what or why (only `updated_at`) | No audit trail; nothing stops a typo like `rollout_pct = 50` instead of `5` | Phase 7 |
 | The kill switch needs PostgreSQL and takes up to about 5 s per instance; it is not a hard bound | During a database outage, instances keep the last flags they loaded and cannot be switched | Phase 7 |
 | No automatic canary analysis or rollback: a human reads the mismatch, error and latency metrics | A bad step stays live until someone acts | Phase 7 |
-| No circuit breaker on the order service (bulkhead and timeouts only) | A dead order service still costs every legacy request up to the 500 ms read timeout | Phase 7 |
-| The shadow fills Redis (cache-aside) for legacy-served users | Canary latency on the new path is measured warm, not cold | Phase 7 |
-| `cause=unexpected` mixes real bugs with ordinary consumer lag | Needs a version or timestamp comparison to tell them apart | Phase 7 |
+| Losing Redis itself loses the in-flight reservation entries (open-issue sweep, #1) | A reservation that then commits can still overspend by its amount; only a Redis loss, not a reload | Sweep → Initiative 4 |

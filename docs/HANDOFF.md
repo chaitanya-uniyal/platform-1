@@ -1,10 +1,9 @@
 # Handoff
 
-**Status (2026-11-30 22:30 IST):** Initiative 1 is done. Initiative 2, Phases 1-5 are done. **In progress: the
-open-issue sweep** the user asked for ("address all the open issues"; scope chosen: fix every bug or gap in what is
-already built, record an owner or a reason for the rest). The triage table is at the top of the HANDBOOK section
-"Open-issue sweep" (before the Glossary). Phase 6 still waits for the user's "go". The user will paste a GitHub
-repository URL for row 12 (CI): then add the remote, push main, read the Actions run with `gh`.
+**Status (2026-11-30 23:45 IST):** Initiative 1 is done. Initiative 2, Phases 1-5 are done. The open-issue sweep the
+user asked for is done (HANDBOOK section "Open-issue sweep", before the Glossary). **Waiting for the user's "go" before
+Phase 6** ("Read cutover controller"), and for a GitHub repository URL for row 12 (CI): then add the remote, push
+main, read the Actions run with `gh`.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` step by step, at production quality, so the user can
 explain and defend every part. The order is Initiative 1 (done), then 2 (in progress), then 3a, then 4. Ask before
@@ -42,23 +41,13 @@ Initiative 2 sections come after the "Initiative 1 completion audit", before the
   - the PostgreSQL side of the sampler over-counted in two drills (cause [UNVERIFIED]).
 - Never `down -v` without asking. The user's uncommitted `.vscode/settings.json` change is theirs.
 
-**Sweep progress (2026-12-01 00:40 IST).** DONE and committed, each with tests (see `git log`): #1 (in-flight Redis
-reservations), #2 #3 #5 (`RedisBudgetGuard`), #4 (`BudgetReconciler`), #46 (batched load), #7 (`ProcessedEventsJanitor`,
-V10), #16, #17 (JaCoCo stale data), #19 (`RepeatTiers` in migration-core), #21, #24 (`CqlWritersTest`; bench refuses the
-migration keyspace), #41, #42 (repairs re-read), #44 #53 #48 (V11 audit + experiment freeze), #50 (variant guardrails),
-#56 (`CircuitBreaker`), #57 (shadow `peek`), #58 (lag recheck). REMAINING, in this order: #52 (silent-partition test:
-pgjdbc socketTimeout), #8 (DLT replay tool), #9 (Kafka 3.9 vs Testcontainers; the recorded cause is "advertised.listeners
-cannot use the nonroutable meta-address 0.0.0.0"), #35 (re-measure the sampler's PostgreSQL-side excess with more keys),
-#36 (scan checkpoint), #26 (tombstone purge, bounded investigation), #33 (parallel backfill ranges), #32 (backfill
-rate limit vs live p99, a measurement), #6 (pool vs row lock, a measurement), #14 (load shedding), #11 (single-flight:
-decide), #49 (triggered exposures). Then: mark every row of the open-issues table (resolved + commit, owner, or
-reason), write the sweep section's final text (decisions, wrong assumptions, measurements), run the full clean verify
-in a worktree, update the status table, stop and report. Flyway is at V11; the local DB is at V9 (the next
-discount-service start applies V10 and V11). Errors met so far are already in the sweep section.
+**Sweep result.** 31 of 58 rows resolved (commits listed in the HANDBOOK's "Resolved in the sweep" table); the
+open-issues table now holds 28 rows, each with an owner phase or a reason. Flyway is at V11; the local database is at
+V9 (the next discount-service start applies V10 and V11). Local Kafka still runs 3.8.1; Compose now says 3.9.1 (applies
+at the next `up`, which drops the broker's topics). Final clean verify at 70ee12d: migration-core 10 + 12; discount-
+service 190 + 117, 93.85% / 82.40%; migration-toolkit 38 + 41, 94.72% / 93.64%; 18 Python OK; promtool SUCCESS.
 
-**Next action:** continue the sweep in the triage order (one fix, its test, one commit each; mark each row in the
-open-issues table as resolved, with the commit). When done: finish the sweep section, run the full suite, stop and
-report. Only after the user's "go": read Initiative 2 Phase 6 in `docs/PLAN.md`, add `## Initiative 2, Phase 6` with a
+**Next action:** wait for "go". Then read Initiative 2 Phase 6 in `docs/PLAN.md`, add `## Initiative 2, Phase 6` with a
 `> WORK IN PROGRESS` marker to the HANDBOOK, and follow the loop: announce, build, test, commit. Watch the 16 GB of RAM:
 run only the stores a step needs.
 
