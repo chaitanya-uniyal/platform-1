@@ -2948,6 +2948,11 @@ write in flight as a mismatch; (3) sampling in a way that is correlated with how
 >
 > Errors go here as they happen.
 
+- 2026-11-30, #7, `mvn -B -pl discount-service -am verify -Dit.test='ProcessedEventsJanitorIT,OrderEventFlowIT' ...`:
+  every test errored with `Failed to instantiate [EventsProperties]: No default constructor found`. Adding a second
+  (convenience) constructor to the `@ConfigurationProperties` record made Spring fall back to looking for a no-argument
+  one. Fix: `@ConstructorBinding` on the canonical constructor.
+
 ---
 
 ## Glossary

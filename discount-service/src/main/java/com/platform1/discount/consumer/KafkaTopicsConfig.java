@@ -1,6 +1,7 @@
 package com.platform1.discount.consumer;
 
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.common.config.TopicConfig;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
@@ -15,6 +16,8 @@ class KafkaTopicsConfig {
 
     @Bean
     NewTopic ordersPlaced(EventsProperties props) {
-        return TopicBuilder.name(props.topic()).partitions(props.partitions()).replicas(1).build();
+        // Retention set on the topic, not left to the broker default: the dedupe table's retention is checked against it.
+        return TopicBuilder.name(props.topic()).partitions(props.partitions()).replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, Long.toString(props.retention().toMillis())).build();
     }
 }

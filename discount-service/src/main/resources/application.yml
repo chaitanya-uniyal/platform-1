@@ -19,6 +19,8 @@ spring:
       transactional-lock: false
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    admin:
+      modify-topic-configs: true   # an EXISTING topic gets the configured retention too, not only a new one
     consumer:
       group-id: discount-service
       auto-offset-reset: earliest
@@ -129,6 +131,10 @@ events:
     partitions: 3
     max-attempts: 4            # 1 original + 3 retries, then dead-letter
     retry-delay-ms: 5000
+    retention: 7d              # set on the topic (retention.ms)
+    dedupe-retention: 8d       # processed_events rows older than this are purged; must be > retention (checked)
+    purge-interval: 1h
+    purge-batch: 10000
 
 # Initiative 2, Phase 4: dual writes to ScyllaDB. The strategy itself is DATA (migration_settings, V8), not config.
 dual-write:
