@@ -31,7 +31,7 @@ class BenchCommands {
         return command("bench-load", "load the synthetic population into a CQL store (Cassandra or ScyllaDB)", () -> {
             SyntheticPopulation population = new SyntheticPopulation(seed.toParameters(clock));
             try (CqlSession session = CqlStoreClient.session(bench.contactPoint(), bench.cqlDatacenter())) {
-                new CqlMigrator(session, new ScyllaProperties(bench.keyspace(), 1), bench.cqlDatacenter())
+                new CqlMigrator(session, bench.keyspace(), 1, bench.cqlDatacenter())
                         .migrate(CqlMigrator.load(CqlMigrator.DEFAULT_LOCATION, bench.keyspace()));
                 long started = System.nanoTime();
                 long rows = new BenchLoader().load(session, bench.keyspace(), population, bench.loadInFlight());

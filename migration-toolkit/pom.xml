@@ -19,9 +19,6 @@
     <!-- Coverage floor, set just below the value measured at the end of each phase (HANDBOOK, Initiative 2). -->
     <coverage.line.minimum>0.93</coverage.line.minimum>
     <coverage.branch.minimum>0.93</coverage.branch.minimum>
-    <!-- ScyllaDB's fork of the Apache Cassandra Java driver (same API, com.datastax.oss.driver packages). It is
-         shard-aware: it sends each request to the CPU core (shard) that owns the key. Not in the Spring Boot BOM. -->
-    <scylla-driver.version>4.19.4.0</scylla-driver.version>
     <hdrhistogram.version>2.2.2</hdrhistogram.version>
   </properties>
 
@@ -41,12 +38,15 @@
       <groupId>org.postgresql</groupId>
       <artifactId>postgresql</artifactId>
     </dependency>
-    <!-- CQL driver for ScyllaDB (Initiative 2, Phase 2). Plain driver, no Spring Data Cassandra: the access is
-         get/upsert by key with explicit write timestamps, as with JdbcClient on the PostgreSQL side. -->
+    <!-- The entitlement row, the ScyllaDB store and the CQL migrations, shared with discount-service (Phase 4). -->
+    <dependency>
+      <groupId>com.platform1</groupId>
+      <artifactId>migration-core</artifactId>
+    </dependency>
+    <!-- CQL driver (version in the parent POM): the toolkit uses it directly (bench, backfill checkpoints). -->
     <dependency>
       <groupId>com.scylladb</groupId>
       <artifactId>java-driver-core</artifactId>
-      <version>${scylla-driver.version}</version>
     </dependency>
     <!-- Latency histograms for the proof-of-concept benchmark (Phase 2): records every request at microsecond
          resolution with fixed memory, the standard tool for percentiles (k6 and Micrometer use the same idea).
@@ -80,6 +80,13 @@
     <dependency>
       <groupId>org.testcontainers</groupId>
       <artifactId>scylladb</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- TestScylla (the shared test node) -->
+    <dependency>
+      <groupId>com.platform1</groupId>
+      <artifactId>migration-core</artifactId>
+      <type>test-jar</type>
       <scope>test</scope>
     </dependency>
     <!-- Test only: the integration tests build the schema from discount-service's own Flyway migrations, so the toolkit

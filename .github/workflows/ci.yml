@@ -46,5 +46,6 @@ jobs:
           name: jacoco-report
           path: |
             discount-service/target/site/jacoco/
+            migration-core/target/site/jacoco/
             migration-toolkit/target/site/jacoco/
           if-no-files-found: ignore

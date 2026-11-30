@@ -31,7 +31,7 @@ class CqlMigratorIT {
 
     /** Each test gets its own keyspace, so the tests are independent on one node. */
     static CqlMigrator migrator(String keyspace) {
-        return new CqlMigrator(session, new ScyllaProperties(keyspace, 1), TestScylla.DATACENTER);
+        return new CqlMigrator(session, keyspace, 1, TestScylla.DATACENTER);
     }
 
     static String freshKeyspace() {

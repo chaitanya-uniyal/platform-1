@@ -29,7 +29,7 @@ class ScyllaEntitlementStoreIT {
     @BeforeAll
     static void start() {
         session = TestScylla.session(TestScylla.shared());
-        new CqlMigrator(session, new ScyllaProperties(KS, 1), TestScylla.DATACENTER)
+        new CqlMigrator(session, KS, 1, TestScylla.DATACENTER)
                 .migrate(CqlMigrator.load(CqlMigrator.DEFAULT_LOCATION, KS));
         store = new ScyllaEntitlementStore(session, KS);
     }

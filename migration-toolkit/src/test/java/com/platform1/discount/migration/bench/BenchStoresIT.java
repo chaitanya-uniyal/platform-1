@@ -36,7 +36,7 @@ class BenchStoresIT {
         new EntitlementSeeder(TestDatabase.dataSource(postgres)).seed(POP, false);
         scylla = TestScylla.shared();
         try (var session = TestScylla.session(scylla)) {   // the schema must exist before a client prepares statements
-            new CqlMigrator(session, new ScyllaProperties(KS, 1), TestScylla.DATACENTER)
+            new CqlMigrator(session, KS, 1, TestScylla.DATACENTER)
                     .migrate(CqlMigrator.load(CqlMigrator.DEFAULT_LOCATION, KS));
         }
     }

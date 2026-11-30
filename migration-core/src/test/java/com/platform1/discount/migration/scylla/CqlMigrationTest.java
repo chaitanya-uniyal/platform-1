@@ -59,10 +59,11 @@ class CqlMigrationTest {
     }
 
     @Test
-    void propertiesRejectUnsafeKeyspacesAndBadReplication() {
-        assertThatThrownBy(() -> new ScyllaProperties("discount; DROP KEYSPACE x", 1)).hasMessageContaining("keyspace");
-        assertThatThrownBy(() -> new ScyllaProperties(null, 1)).hasMessageContaining("keyspace");
-        assertThatThrownBy(() -> new ScyllaProperties("discount", 0)).hasMessageContaining("replication");
-        assertThat(new ScyllaProperties("discount_2", 3).replicationFactor()).isEqualTo(3);
+    void theMigratorRejectsUnsafeKeyspacesBadReplicationAndDatacenters() {
+        assertThatThrownBy(() -> new CqlMigrator(null, "discount; DROP KEYSPACE x", 1, "dc1")).hasMessageContaining("keyspace");
+        assertThatThrownBy(() -> new CqlMigrator(null, null, 1, "dc1")).hasMessageContaining("keyspace");
+        assertThatThrownBy(() -> new CqlMigrator(null, "discount", 0, "dc1")).hasMessageContaining("replication");
+        assertThatThrownBy(() -> new CqlMigrator(null, "discount", 1, "dc1'}; DROP")).hasMessageContaining("datacenter");
+        assertThatThrownBy(() -> new CqlMigrator(null, "discount", 1, null)).hasMessageContaining("datacenter");
     }
 }

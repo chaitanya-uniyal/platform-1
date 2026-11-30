@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.Resource;
@@ -31,21 +32,38 @@ public final class CqlMigrator {
     public static final String DEFAULT_LOCATION = "classpath:cql/V*__*.cql";
     private static final Logger log = LoggerFactory.getLogger(CqlMigrator.class);
 
+    private static final Pattern IDENTIFIER = Pattern.compile("[a-z][a-z0-9_]{0,47}");
+
     private final CqlSession session;
-    private final ScyllaProperties properties;
+    private final String keyspace;
+    private final int replicationFactor;
     private final String datacenter;
 
-    public CqlMigrator(CqlSession session, ScyllaProperties properties, String datacenter) {
+    /**
+     * @param keyspace          validated: it is concatenated into DDL
+     * @param replicationFactor copies of each row in the local datacenter: 1 on a laptop, 3 in production
+     */
+    public CqlMigrator(CqlSession session, String keyspace, int replicationFactor, String datacenter) {
+        if (keyspace == null || !IDENTIFIER.matcher(keyspace).matches()) {
+            throw new IllegalArgumentException("keyspace must match " + IDENTIFIER + ", was " + keyspace);
+        }
+        if (replicationFactor < 1) {
+            throw new IllegalArgumentException("replication factor must be >= 1, was " + replicationFactor);
+        }
+        if (datacenter == null || !datacenter.matches("[A-Za-z0-9_-]+")) {
+            throw new IllegalArgumentException("datacenter must be a plain name, was " + datacenter);
+        }
         this.session = session;
-        this.properties = properties;
+        this.keyspace = keyspace;
+        this.replicationFactor = replicationFactor;
         this.datacenter = datacenter;
     }
 
     /** @return the versions applied by this run, in order (empty if the schema was already current) */
     public List<Integer> migrate(List<CqlMigration> migrations) {
-        String ks = properties.keyspace();
+        String ks = keyspace;
         execute("CREATE KEYSPACE IF NOT EXISTS " + ks + " WITH replication = {'class': 'NetworkTopologyStrategy', '"
-                + datacenter + "': " + properties.replicationFactor() + "}");
+                + datacenter + "': " + replicationFactor + "}");
         execute("CREATE TABLE IF NOT EXISTS " + ks + ".schema_history (version int PRIMARY KEY, description text, "
                 + "checksum text, applied_at timestamp)");
 

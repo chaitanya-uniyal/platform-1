@@ -2453,6 +2453,26 @@ transactions and plain writes on one row; (3) letting the framework close the co
 
 ---
 
+## Initiative 2, Phase 4: Dual-write layer
+
+> WORK IN PROGRESS (started 2026-11-30). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+
+Plan: a repository abstraction with pluggable write strategies (old only, dual with old primary, dual with new
+primary, new only); partial failure handled by a retry queue or a transactional outbox plus a reconciliation sweep that
+repairs divergence; the strategy switched by configuration with no redeploy.
+
+Steps: (1) `migration-core` library module (the code discount-service and the toolkit share); (2) the strategy switch
+and the dual-write repository in discount-service's write path, with a transactional outbox; (3) the outbox relay and
+metrics; (4) the reconciliation sweep (toolkit command); (5) failure drill on the local stack (ScyllaDB stopped while
+order events flow); (6) finish this section.
+
+Deviation from the plan's module table (recorded as a decision): the plan puts the dual-write repository in
+`migration-toolkit`, but it must run inside discount-service (the Kafka consumer is the write path), and the toolkit is
+an executable Spring Boot application whose components the service would scan. So the shared code moved to a new
+library module, `migration-core`, and the dual-write repository lives in discount-service, built on it.
+
+---
+
 ## Glossary
 
 | Term | Meaning |

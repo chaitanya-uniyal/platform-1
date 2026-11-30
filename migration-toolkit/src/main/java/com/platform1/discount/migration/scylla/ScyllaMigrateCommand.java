@@ -34,7 +34,7 @@ public class ScyllaMigrateCommand implements ToolkitCommand {
 
     @Override
     public int run() {
-        new CqlMigrator(session.getObject(), properties, cassandra.getLocalDatacenter())
+        new CqlMigrator(session.getObject(), properties.keyspace(), properties.replicationFactor(), cassandra.getLocalDatacenter())
                 .migrate(CqlMigrator.load(CqlMigrator.DEFAULT_LOCATION, properties.keyspace()));
         return OK;
     }

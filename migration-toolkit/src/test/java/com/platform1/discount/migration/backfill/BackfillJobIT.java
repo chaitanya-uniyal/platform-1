@@ -56,7 +56,7 @@ class BackfillJobIT {
         execute("ANALYZE entitlements");
         total = (int) count("SELECT count(*) FROM entitlements");
         session = TestScylla.session(TestScylla.shared());
-        new CqlMigrator(session, new ScyllaProperties(KS, 1), TestScylla.DATACENTER)
+        new CqlMigrator(session, KS, 1, TestScylla.DATACENTER)
                 .migrate(CqlMigrator.load(CqlMigrator.DEFAULT_LOCATION, KS));
         target = new ScyllaEntitlementStore(session, KS);
         checkpoints = new CheckpointStore(session, KS, Clock.systemUTC());
