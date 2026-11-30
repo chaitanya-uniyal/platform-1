@@ -47,7 +47,9 @@ CI: .github/workflows/ci.yml (build, all tests, JaCoCo floor 93% lines / 78% bra
 Initiative 2 (in progress): migration-toolkit (command line) ── seed ──COPY, one transaction──► entitlements + known_users
   (5,000,000 SYNTHETIC usr-* users, Zipf s = 1.0 activity)
   scylla-migrate ──► ScyllaDB discount.entitlements (key user_id; every write USING TIMESTAMP = version; LOCAL_QUORUM)
-  bench / bench-load: proof-of-concept PostgreSQL vs Cassandra vs ScyllaDB (infra/bench/poc.sh); next: backfill, dual write
+  bench / bench-load: proof-of-concept PostgreSQL vs Cassandra vs ScyllaDB (infra/bench/poc.sh)
+  backfill: keyset pages ──rate limit──► ScyllaDB (USING TIMESTAMP = version) ──► checkpoint (LWT, fenced); backfill-verify
+  next: dual write, parity, read cutover
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -139,7 +141,7 @@ first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 M
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-11-30 16:37 IST, `mvn -B clean verify` at 60f0ea6, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-11-30 17:24 IST, `mvn -B clean verify` at 06b2855, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -153,7 +155,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I1 completion audit (2026-11-28) | done: 67 of 72 plan requirements VERIFIED, 5 PARTIAL (see "Initiative 1 completion audit") | 175 / 90 (+ 18 Python); coverage 94.62% lines, 81.82% branches |
 | I2 P1 Seed realistic data | done: 5,000,000 SYNTHETIC users, top 1% hold 53.67% of writes | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 16 / 10, coverage 95.20% lines, 97.37% branches |
 | I2 P2 Schema design on ScyllaDB | done: V1 table (user_id, write timestamp = version), LOCAL_QUORUM, tombstone policy, benchmark → ScyllaDB | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 28 / 27, coverage 94.02% lines, 94.20% branches (+ 2 experiments run by name) |
-| I2 P3-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
+| I2 P3 Migration tool (backfill) | done: 5,599,962 rows copied through a SIGKILL and a SIGTERM, verify EQUAL | discount-service 175 / 90 (+ 18 Python), unchanged; migration-toolkit 33 / 36, coverage 93.77% lines, 94.42% branches |
+| I2 P4-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -2289,16 +2292,81 @@ the store "eventually consistent enough"; (3) reporting one benchmark run, or a 
 
 ## Initiative 2, Phase 3: Migration tool (backfill)
 
-> WORK IN PROGRESS (started 2026-11-30). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+A job that copies every PostgreSQL entitlement into ScyllaDB while PostgreSQL stays live, and can be killed at any
+moment and simply run again. In `migration-toolkit/src/main/java/com/platform1/discount/migration/backfill/`:
+- `SourcePager`: key-ordered pages from PostgreSQL.
+- `RateLimiter`: a token bucket on rows read.
+- `CheckpointStore`: progress per job in ScyllaDB (`cql/V2__backfill_checkpoint.cql`), with compare-and-set fencing.
+- `BackfillJob`: the loop (page → limit → write → checkpoint), retries, graceful stop.
+- Commands `backfill` (`--backfill.restart=true` starts over) and `backfill-verify` (row counts and a random sample).
+- `infra/backfill/kill_drill.sh`: the kill drills against the local stack.
+- Small changes: `entitlement/EntitlementWriter` (the job's target interface); `ScyllaEntitlementStore.upsertAsync` and
+  `toCqlPrecision`; `spring.main.register-shutdown-hook` and `logging.register-shutdown-hook` off.
 
-Plan: read the source in key-ordered pages (never an unbounded `SELECT *`); a checkpoint after each page (last key and
-a count); a rate limiter so the source is not overloaded; idempotent writes (upserts by key and version) so a replayed
-page is harmless; kill the job mid-run and confirm it resumes from its checkpoint with no duplicates and no gaps.
+### Why it exists
+Expand-and-contract needs the new store to hold the old data before reads can move. 5,599,962 rows cannot be copied
+in one statement while the source serves traffic: a big copy would load the source, and any failure would mean
+starting from zero. A backfill copies in small, bounded steps, remembers where it is, and can be stopped, killed and
+resumed without harm.
 
-Steps: (1) V2 checkpoint table, rate limiter, source pager; (2) the backfill job with retries, graceful stop and
-fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a random sample); (4) kill drills on the
-5,599,962-row table (SIGKILL and SIGTERM); (5) finish this section.
+### How it works
+```
+claim job (compare-and-set owner = this run)
+loop:  page  = SELECT ... WHERE user_id > :last_key ORDER BY user_id LIMIT 1000      (primary-key index, short query)
+       rate limiter: take page.size tokens (20,000 rows/s by default)
+       write all rows concurrently: INSERT ... USING TIMESTAMP version (retry the whole page, backoff 200 ms x 2^n)
+       checkpoint: UPDATE ... SET last_key, rows_copied, pages ... IF owner = this run   (only after the writes are acked)
+until an empty page (status DONE) or a stop request (SIGTERM: finish this page, checkpoint, exit)
+```
+- **Keyset paging, not OFFSET or one big SELECT.** Each page continues from the last key, so each query does the
+  same small amount of work, wherever it is in the table. OFFSET rereads every skipped row. A single `SELECT *` (or a
+  server-side cursor) holds one snapshot for the whole copy: PostgreSQL cannot vacuum behind it, and a failure loses
+  everything. The database orders and compares the keys itself, so the `en_US.utf8` collation order is consistent; Java never compares keys.
+- **Why a crash is harmless.** The checkpoint is written after the page's writes are acknowledged. A crash before it
+  replays that one page; the writes are idempotent (`USING TIMESTAMP = version`: same cells, same timestamp), and an old
+  copy can never overwrite a newer row that a dual write already put there. `rows_copied` is saved together with
+  `last_key`, so a replay is not counted twice. That is at-least-once copying with exactly-once effects: the Initiative 1
+  consumer idea again.
+- **Fencing.** If an operator starts a second backfill, it takes the job over (compare-and-set of `owner`); the first
+  one's next checkpoint is rejected and it stops. Two copies never fight over `last_key`.
+- **What the backfill does not see.** A row inserted behind the cursor, or changed after its page was read: the dual
+  writes (Phase 4) cover changes, the parity checker (Phase 5) proves it. The drill ran on a quiet source.
 
+```bash
+docker compose -f infra/docker-compose.yml --profile scylla up -d --wait scylla
+java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar scylla-migrate --spring.profiles.active=local
+java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar backfill --spring.profiles.active=local
+java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar backfill-verify --spring.profiles.active=local
+infra/backfill/kill_drill.sh <run-name>      # empties discount.entitlements in ScyllaDB first
+```
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| Keyset pagination on the primary key | OFFSET pages; one `SELECT *` or a cursor in one transaction; logical replication / CDC | OFFSET gets slower with every page; one long snapshot blocks VACUUM and cannot resume. CDC is the production tool for catching changes, but the plan has dual writes do that |
+| Checkpoint in ScyllaDB (V2 table) | A local file; a table in PostgreSQL | A file dies with the container. PostgreSQL's schema belongs to discount-service's Flyway. The target store is where the copied data lives anyway |
+| Checkpoint after the page's writes are acknowledged | Before; per row | Before would skip a page after a crash (a gap). Per row costs one extra write per row |
+| Every checkpoint write is a compare-and-set on `owner` (LWT, including the delete) | Plain writes; an external lock | Fencing for a second instance at one LWT (~1 ms) per page. Mixing in a plain DELETE broke it (Errors) |
+| Token bucket on rows read, 20,000/s default | No limit; a sleep per page | Protects a busy source at a rate an operator chooses. Unlimited went about 6x faster here (118,653 vs 19,995 rows/s) |
+| Retry the whole page with exponential backoff, 5 attempts | Retry single rows; fail at once | The page is the unit of progress and writes are idempotent. After 5 failures the job stops before the checkpoint, so a re-run resumes there |
+| Page 1,000 rows | 100; 10,000 | A crash replays at most 1,000 rows; 5,600 checkpoints for the table. Not tuned ([TBD]) |
+| `updated_at` truncated to milliseconds, in one function, compared at that precision | Store microseconds in a bigint; leave it to the driver | `updated_at` is informational (ordering comes from version). One explicit function keeps every writer identical, which "one version = one content" requires |
+| Graceful SIGTERM: our own shutdown hook; Spring's context and logging hooks off | Let Spring close everything | Spring would close the connections mid-page, and its logging hook dropped the final log lines (Errors) |
+| `backfill-verify`: counts plus a TABLESAMPLE sample | A full comparison now | The full scan and the mismatch classes are Phase 5. A sample misses a single bad row 80% of the time at 20%, so it is a first check only |
+| Progress in logs and the checkpoint row, no Micrometer metrics yet | Metrics now | The toolkit has no HTTP server for Prometheus to scrape. Phase 5 needs one for the parity metrics, and the backfill gets counters then |
+
+### Wrong assumptions and what actually happened
+| Assumed | What was true |
+|---|---|
+| The V1 table (Phase 2) stores every value as it is | CQL `timestamp` keeps milliseconds, PostgreSQL microseconds. The synthetic rows hid it (the seeder makes milliseconds); a row written with `now()` showed it |
+| A plain `DELETE` and an `INSERT ... IF NOT EXISTS` on the same row can follow each other | Paxos ballot timestamps and normal timestamps do not order each other; the delete's tombstone hid the new row |
+| Turning off Spring's shutdown hook was enough for a graceful stop | Spring Boot has a second hook for logging, which dropped the last log lines |
+| A 20% sample notices a handful of corrupted rows | 15 corrupted rows are all missed 3.5% of the time (0.8^15); one row 80% of the time |
+| A conditional delete can name several keys with `IN` | A lightweight transaction works on one partition only |
+| SIGKILL at a random moment would hit "page written, checkpoint not" | Both real kills landed between pages; the worst moment is tested deterministically in `BackfillJobIT` instead |
+
+### Errors and problems faced
 - 2026-11-30, step 2, `mvn -B verify -Dtest=RateLimiterTest -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=BackfillJobIT
   -Djacoco.skip=true`: 5 of 8 failed at `assertTargetEqualsSource:233 [lt-1]`: expected `updatedAt=2026-11-30T11:24:53.491716Z`,
   ScyllaDB had `2026-11-30T11:24:53.491Z`. Wrong assumption from Phase 2: the V1 table keeps every value as is. CQL
@@ -2323,6 +2391,65 @@ fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a
   ScyllaDB). Cause: Spring Boot's separate logging shutdown hook (`logging.register-shutdown-hook`, on by default) runs
   at the same time as ours and stopped Logback while the page was being finished. Fix:
   `logging.register-shutdown-hook: false`; the drill re-run as drill-2.
+- 2026-11-30, step 3, `BackfillCommandsIT` first version: it corrupted 15 rows and expected a 20% sample to notice;
+  it passed (2 of the 15 were sampled), but it would fail in about 3.5% of runs (0.8^15). Changed to 100 rows (2e-10).
+
+### Failure experiments
+The plan: kill the job mid-run and confirm it resumes from its checkpoint with no duplicates and no gaps.
+- **SIGKILL on the real table** (`docs/data/i2-phase-3-backfill-drill-2026-11-30.txt`, drill-2): killed after 30 s with
+  574,000 rows checkpointed and exactly 574,000 rows in ScyllaDB; the next run resumed after `lt-960958`.
+- **SIGTERM on the real table**: "STOPPED on request after key 'usr-0550038' (1150000 rows copied)", and ScyllaDB held
+  exactly 1,150,000 rows. The final run resumed there and ended DONE with `rows_copied` = 5,599,962 = the source.
+- **No gaps, nothing different:** `backfill-verify`: 5,599,962 = 5,599,962 rows, 11,214 sampled, 0 missing, 0 different.
+- **No duplicates:** in a key-value store a duplicate row is impossible; what can go wrong is counting or applying twice.
+  `rows_copied` ended exactly at the source count after two interruptions, and a replayed page rewrote the same cells
+  with the same write timestamp (`BackfillJobIT`, crash between page write and checkpoint: resumed at page 7, total exact).
+- **Also tested** (`BackfillJobIT`): fencing of a second owner, transient write failures retried, persistent ones
+  stopping the job before its checkpoint, a newer row in the target kept, a restart, key order across prefixes.
+- **The verify command itself**: catches 100 corrupted rows and a truncated table (`BackfillCommandsIT`).
+
+### Measurements
+Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB VM), 2026-11-30, code 7c4701a, SYNTHETIC data; PostgreSQL on cores
+1-2, ScyllaDB (2 shards) on 5-6, the toolkit on 7-9.
+
+| What | Result |
+|---|---|
+| Rate limit enforced | 19,995-19,997 rows/s against a limit of 20,000 (three runs) |
+| Unlimited speed | 118,653 rows/s (drill-2; about 127,000 in drill-1) |
+| PostgreSQL CPU, one sample at 15 s | 5.22% unlimited, 2.99% limited (of 200%); drill-1: 6.52% and 1.58%. The source was otherwise idle, so the protection matters for a busy source, which was not tested |
+| Full copy of 5,599,962 rows at the limit | 4,449,962 rows in 222 s in the last run; about 280 s for the whole table |
+| Checkpoints | 5,600 pages of 1,000 rows, one LWT each |
+| Tests | migration-toolkit 33 unit + 36 integration; see the Start here status table for the end of the phase |
+
+### Where it differs from production
+**First, the honest frame (the plan's words):** your dataset is millions of rows, not billions. You have no real
+hot-partition traffic, no multi-datacenter replication and no data-governance review. The production version:
+- **The source was quiet.** Production backfills a live table: rows change behind the cursor. The dual writes (Phase 4)
+  and the parity checker (Phase 5) handle that; this phase did not test it.
+- **Billions of rows** would take days at 20,000 rows/s. Production splits the key space into ranges copied in
+  parallel (each with its own checkpoint) and adapts the rate to the source's load, not a fixed number.
+- **The rate limit protected an idle PostgreSQL**; its real value (protecting p99 for live traffic) was not measured.
+- **The SIGKILLs** landed between pages both times; the worst case was proven by a test, not by the drill.
+- **No metrics:** progress is in logs and the checkpoint row; production would graph rows/s, lag and retries.
+
+### Defend it
+1. **How do you read millions of rows without hurting the source?** Keyset pages on the primary key (each query is
+   small and the same cost anywhere in the table), no long transaction, and a token-bucket rate limit (measured
+   19,995 rows/s against 20,000).
+2. **What happens if the job dies?** It resumes from the last checkpoint. The checkpoint is written after the page's
+   writes are acknowledged, so at most one page is copied twice, and the copy is idempotent: same cells, same write
+   timestamp. Killed with SIGKILL and SIGTERM on 5.6 million rows: same count, verify EQUAL.
+3. **Can the backfill overwrite newer data?** No: it writes each row with its own version as the write timestamp, so a
+   newer row already in ScyllaDB (a dual write) wins. A test puts a newer row there first.
+4. **What if someone starts it twice?** The second run takes the job over with a compare-and-set; the first run's next
+   checkpoint is rejected and it stops.
+5. **Why not OFFSET, or one big query?** OFFSET rereads every skipped row; one long query holds a snapshot that blocks
+   VACUUM on the live table and loses everything on failure.
+6. **What did the backfill change in your data?** `updated_at` loses its microseconds (CQL keeps milliseconds). It is
+   deliberate, in one function, and the comparison uses the same precision.
+
+Easy to get wrong: (1) checkpointing before the writes are acknowledged (a gap after a crash); (2) mixing lightweight
+transactions and plain writes on one row; (3) letting the framework close the connections before the current page is finished.
 
 ---
 
@@ -2335,12 +2462,14 @@ fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a
 | Advisory lock (PostgreSQL) | A lock on a number the application chooses, not on a row; `pg_try_advisory_xact_lock` takes it until the transaction ends or answers false at once. Here it stops two seeds running together |
 | At-least-once delivery | Every message arrives one or more times; duplicates are normal |
 | Avalanche (hashing) | A small change in the input changes about half the output bits, so similar IDs land in unrelated buckets |
+| Backfill | Copying the existing data into a new store in bounded, resumable steps while the old store stays live |
 | BigDecimal | Java's exact decimal type; used for all money here |
 | Bucket | A number 0-99 computed from (user, experiment); a variant owns a range of buckets |
 | Bulkhead | A limit on how many calls to one dependency can be in flight, so a slow dependency cannot use up every thread (here a semaphore of 50 per instance; over it, an immediate 503) |
 | Cache-aside | The app reads the cache, on a miss reads the database, then fills the cache |
 | Caffeine | An in-process Java cache library; here used for single-flight loading and the rule cache |
 | Canary | Serving a new code path to a small share of real users first (1%, then 5%, ...) and watching errors, latency and mismatches before going further |
+| Checkpoint | The saved position of a long job (here: last key and row count), written after the work it records, so a restart continues instead of starting over |
 | Circuit breaker | Stops calling a dependency for a while after it fails repeatedly, then tries again; not built here (only a bulkhead and timeouts) |
 | Closed model (load test) | A fixed number of virtual users, each waiting for its reply before the next request; it sends less when the server slows down |
 | Collation | The rules a database uses to sort text. This one is `en_US.utf8`, not byte order, so "key order" means the collation's order (it matters for key-ordered paging) |
@@ -2366,6 +2495,7 @@ fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a
 | Failsafe / Surefire | Maven plugins: Surefire runs unit tests (`*Test`, `*Tests`), Failsafe runs `*IT` integration tests in `verify` |
 | Failure detector | How nodes decide another node is down from missed heartbeats; here it took about 23 s, and until then requests to the dead node wait for timeouts |
 | Feature flag | A setting read at runtime that switches behaviour without a deploy; here a row in `feature_flags` (`rollout_pct`, `shadow`) |
+| Fencing | Making a stale owner's writes fail once someone else has taken over (here: compare-and-set on the checkpoint's owner) |
 | Flyway | Runs versioned SQL migration files (`V1__...sql`) in order, once each |
 | gc_grace_seconds | How long a tombstone is kept before compaction may drop it (default 10 days): the window in which every replica must learn about the delete, through repair |
 | Graceful shutdown | On stop, finish in-flight requests before exiting |
@@ -2380,6 +2510,7 @@ fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a
 | JdbcClient | Spring's fluent API for plain SQL |
 | JFR (Java Flight Recorder) | The JVM's built-in low-overhead profiler; it samples stacks to show where CPU time goes |
 | Jitter | Random spread added to a value (here ±20% on TTLs) |
+| Keyset pagination | Paging by "key greater than the last one seen" instead of OFFSET; every page costs the same |
 | Kill switch | A flag change that moves all traffic back to the old path at once; here `rollout_pct = 0`, seen by each instance within about the 5 s flag refresh |
 | Knee | The load at which latency stops being flat and starts climbing steeply; capacity is usually quoted just below it |
 | Last-write-wins (write timestamp) | Cassandra-style stores keep, per cell, the value with the highest write timestamp; here the timestamp is set to the entitlement version |
@@ -2433,6 +2564,7 @@ fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a
 | Strategy pattern | One interface, one class per variant, chosen at runtime |
 | Synthetic data | Data generated by a model, not taken from real users; every figure computed from it describes the model |
 | Testcontainers | Starts real Docker containers (PostgreSQL, Redis, Kafka) for tests |
+| Token bucket | A rate limiter that adds permits at a fixed rate up to a cap; a caller waits when none are left |
 | Tombstone | The marker a delete (or an expired TTL) writes in a Cassandra-style store; it shadows older data until compaction removes it after gc_grace_seconds |
 | TTL | Time to live: how long a cache entry is kept |
 | Two-proportion z-test | Compares two conversion rates using the normal approximation |
@@ -2470,7 +2602,7 @@ fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a
 | Tier thresholds duplicated in `migration-toolkit` (`seed/Tiers`) and discount-service (`RepeatTier`) | A threshold change in one place silently makes seeded tiers wrong; `SyntheticPopulationTest#tierThresholdsMatchDiscountService` pins the values but cannot see the service. Add a cross-module test once the modules depend on each other (Phase 4) | I2 Phase 1 |
 | The entitlement upsert shares a PostgreSQL transaction with the `processed_events` dedupe insert | ScyllaDB has no multi-table transactions; the dual-write design must keep "applied once" another way | I2 Phase 1 → Phase 4 |
 | `seed --seed.replace=true` doubles both tables until `VACUUM FULL` | Local disk only; the storage numbers must be read after a fresh seed or a `VACUUM FULL` | I2 Phase 1 |
-| The database collation is `en_US.utf8`, so primary-key order is not byte order | The backfill must page with the database's own ordering (`ORDER BY user_id`, `WHERE user_id > :last`) and never compare keys in Java | I2 Phase 1 → Phase 3 |
+| The database collation is `en_US.utf8`, so primary-key order is not byte order | Resolved in Phase 3: the backfill pages with the database's own ordering and never compares keys in Java (`BackfillJobIT` checks the order) | I2 Phase 1 → Phase 3 |
 | Read-to-write ratio of the workload unknown | The read skew is the model's, not measured traffic ([TBD]); the Phase 2 benchmark assumed 95/5 | I2 Phase 1 |
 | Every writer of `discount.entitlements` must use `USING TIMESTAMP = version`, and one version must mean one content | A server-timestamped write wins forever; a same-version conflict merges cells. Only convention and tests enforce it | I2 Phase 2 → Phase 3, 4 |
 | The ScyllaDB upsert cannot report whether it won (PostgreSQL's does) | discount-service uses that result to decide cache invalidation; the dual-write path must invalidate always | I2 Phase 2 → Phase 4 |
@@ -2479,6 +2611,9 @@ fencing by compare-and-set on the checkpoint; (3) a verify command (counts and a
 | Benchmark gaps: one node per store, data in memory, 2 runs, assumed 95/5 mix, untuned PostgreSQL, no scale-out, no money cost; neither CQL store used both cores at 40,000/s ([UNVERIFIED] why) | The store decision rests partly on the plan's premise, not on our numbers | I2 Phase 2 |
 | ScyllaDB's ONE vs LOCAL_QUORUM latency not measured | [TBD]; needs separate machines | I2 Phase 2 |
 | PostgreSQL p99 stalls at >= 20,000/s on 2 cores overlapped a checkpoint | Cause [UNVERIFIED] (checkpoint and full-page writes likely) | I2 Phase 2 |
+| The backfill has no metrics (logs and the checkpoint row only) | Progress cannot be graphed or alerted on; add with the Phase 5 metrics endpoint | I2 Phase 3 → Phase 5 |
+| The backfill's rate limit was shown only against an idle source; page size and rate not tuned | Its effect on live p99 is [TBD] | I2 Phase 3 |
+| One backfill job copies the whole key space sequentially | About 280 s here; billions of rows need parallel key ranges | I2 Phase 3 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |
 | Large campaigns: `load.lua` loads every user key in one call | Needs batching; the size where it becomes a problem is not measured ([TBD]) | Phase 5 |
 | Only one RUNNING experiment (V5 index); no layers | Experiments run one after another | Phase 6 |
