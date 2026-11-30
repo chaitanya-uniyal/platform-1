@@ -42,14 +42,19 @@ Initiative 2 sections come after the "Initiative 1 completion audit", before the
   - the PostgreSQL side of the sampler over-counted in two drills (cause [UNVERIFIED]).
 - Never `down -v` without asking. The user's uncommitted `.vscode/settings.json` change is theirs.
 
-**Sweep progress (2026-11-30 23:10 IST):** done and committed: #16 (counters), #41 (strategy gauge), #19 (tier
-thresholds in migration-core `RepeatTiers`), #21 (seed replace truncates), #7 (`ProcessedEventsJanitor`, V10, topic
-retention), #44 + #53 (`config_audit`, V11 triggers), #48 (running-experiment freeze, V11), #1 (in-flight reservations), #2 #3 #5 (`RedisBudgetGuard`), #4 (`BudgetReconciler`), #46 (batched load). #57 #58 (shadow peek + lag recheck), #50 (variant guardrails), #56 (circuit breaker). Next (was: the Redis budget
-group #1-#5 + #46 (design: track in-flight reservations in Redis so a reload subtracts them; detect a Redis restart by
-`run_id`; check `maxmemory-policy`; a drift reconciler; poll `campaigns` for edits; batch `load.lua`, all DONE), then #57, #58,
-#50, #56, #52, #8, #9, #17, #35, #36, #42, #24, #26, #33, #32, #6, #14, #11, #49. Flyway is at V11 (local DB at V9:
-the next discount-service start applies V10 and V11). The janitor/guard/audit decisions and errors are in the sweep
-section; it still needs its final write-up.
+**Sweep progress (2026-12-01 00:40 IST).** DONE and committed, each with tests (see `git log`): #1 (in-flight Redis
+reservations), #2 #3 #5 (`RedisBudgetGuard`), #4 (`BudgetReconciler`), #46 (batched load), #7 (`ProcessedEventsJanitor`,
+V10), #16, #17 (JaCoCo stale data), #19 (`RepeatTiers` in migration-core), #21, #24 (`CqlWritersTest`; bench refuses the
+migration keyspace), #41, #42 (repairs re-read), #44 #53 #48 (V11 audit + experiment freeze), #50 (variant guardrails),
+#56 (`CircuitBreaker`), #57 (shadow `peek`), #58 (lag recheck). REMAINING, in this order: #52 (silent-partition test:
+pgjdbc socketTimeout), #8 (DLT replay tool), #9 (Kafka 3.9 vs Testcontainers; the recorded cause is "advertised.listeners
+cannot use the nonroutable meta-address 0.0.0.0"), #35 (re-measure the sampler's PostgreSQL-side excess with more keys),
+#36 (scan checkpoint), #26 (tombstone purge, bounded investigation), #33 (parallel backfill ranges), #32 (backfill
+rate limit vs live p99, a measurement), #6 (pool vs row lock, a measurement), #14 (load shedding), #11 (single-flight:
+decide), #49 (triggered exposures). Then: mark every row of the open-issues table (resolved + commit, owner, or
+reason), write the sweep section's final text (decisions, wrong assumptions, measurements), run the full clean verify
+in a worktree, update the status table, stop and report. Flyway is at V11; the local DB is at V9 (the next
+discount-service start applies V10 and V11). Errors met so far are already in the sweep section.
 
 **Next action:** continue the sweep in the triage order (one fix, its test, one commit each; mark each row in the
 open-issues table as resolved, with the commit). When done: finish the sweep section, run the full suite, stop and
