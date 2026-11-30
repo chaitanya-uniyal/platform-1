@@ -56,4 +56,22 @@ class WriteStrategyTest {
         assertThat(metrics.counter("entitlement.write.strategy.load.failures").count()).isEqualTo(2);
         assertThat(metrics.get("entitlement.write.strategy").tag("strategy", "DUAL_OLD_PRIMARY").gauge().value()).isEqualTo(1);
     }
+
+    @Test
+    void anIdleInstancesGaugeFollowsTheRowWithoutAnyEvent() {
+        JdbcClient jdbc = mock(JdbcClient.class, RETURNS_DEEP_STUBS);
+        when(jdbc.sql(anyString()).param(anyString(), any()).query(String.class).single())
+                .thenReturn("OLD_ONLY", "DUAL_OLD_PRIMARY");
+        AtomicLong nanos = new AtomicLong();
+        SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+        new WriteStrategySwitch(jdbc, metrics, props(), nanos::get, Runnable::run);   // nothing calls current()
+
+        double oldOnly = metrics.get("entitlement.write.strategy").tag("strategy", "OLD_ONLY").gauge().value();
+        nanos.addAndGet(Duration.ofSeconds(6).toNanos());                             // the row changed meanwhile
+        metrics.get("entitlement.write.strategy").tag("strategy", "OLD_ONLY").gauge().value();   // a scrape: refresh
+
+        assertThat(oldOnly).isEqualTo(1);
+        assertThat(metrics.get("entitlement.write.strategy").tag("strategy", "DUAL_OLD_PRIMARY").gauge().value()).isEqualTo(1);
+        assertThat(metrics.get("entitlement.write.strategy").tag("strategy", "OLD_ONLY").gauge().value()).isZero();
+    }
 }
