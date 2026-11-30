@@ -88,9 +88,26 @@
       <groupId>commons-codec</groupId>
       <artifactId>commons-codec</artifactId>
     </dependency>
+    <!-- Initiative 2, Phase 4: dual writes to ScyllaDB. The entitlement row, the ScyllaDB store (USING TIMESTAMP =
+         version, millisecond timestamps) and the CQL migrations, shared with migration-toolkit. Brings the driver. -->
+    <dependency>
+      <groupId>com.platform1</groupId>
+      <artifactId>migration-core</artifactId>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.platform1</groupId>
+      <artifactId>migration-core</artifactId>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>scylladb</artifactId>
       <scope>test</scope>
     </dependency>
     <!-- Integration tests against real PostgreSQL / Redis / Kafka, not mocks or H2. -->

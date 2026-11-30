@@ -2471,6 +2471,26 @@ Deviation from the plan's module table (recorded as a decision): the plan puts t
 an executable Spring Boot application whose components the service would scan. So the shared code moved to a new
 library module, `migration-core`, and the dual-write repository lives in discount-service, built on it.
 
+- 2026-11-30, step 2, `mvn -B verify -pl discount-service -Dit.test=DualWriteIT ...`: `Could not find artifact
+  com.platform1:platform-1:pom:0.1.0-SNAPSHOT`. A module built alone resolves its sibling `migration-core` from
+  `~/.m2`, where it is not installed. Fix: build in the reactor (`-pl discount-service -am`). The same applied to
+  Phase 8's `infra/load/run.sh` (`mvn -pl discount-service package`): changed to `-am`.
+- 2026-11-30, step 2: `DualWriteIT.schema:58 » NullPointer ... because "scylla" is null`. `@BeforeAll` runs before Spring
+  calls `@DynamicPropertySource`, where I had started the container. Fix: start it in a static field initializer.
+- 2026-11-30, step 2: intermittently (2 of 4 runs, with and without `clean`) every `DualWriteIT` test failed with
+  `Failed to load ApplicationContext ... Caused by: java.lang.NoClassDefFoundError: CqlSession` while Spring introspected
+  `ScyllaConnection`. First explanation (WRONG): a stale incremental compile, because one clean run passed. Real cause,
+  found with `javap -v target/classes/.../ScyllaConnection.class`: the class file held `Unresolved compilation problems:
+  The type com.datastax.oss.driver.api.core.CqlSession cannot be resolved` and a field descriptor `LCqlSession;`. That
+  is the Eclipse compiler of VS Code's Java extension (`.vscode/settings.json`: `java.configuration.updateBuildConfiguration:
+  automatic`), which builds into the same `target/classes` and did not yet have the new dependency on its classpath. When
+  it wrote after Maven, the tests loaded its broken class. Not a project bug; the editor setup is the user's. Guard: a
+  test run counts only if `grep -rl 'Unresolved compilation' */target/classes` finds nothing.
+- 2026-11-30, step 2, mutation check (guarded run, 0 editor-compiled classes): the outbox insert replaced by a
+  best-effort write after commit. Exactly one test failed:
+  `DualWriteIT.dualOldPrimaryWithScyllaDownStillCommitsPostgresAndTheRelayCatchesUpLater:149` (no outbox row: the write owed
+  to ScyllaDB was lost). Restored.
+
 ---
 
 ## Glossary

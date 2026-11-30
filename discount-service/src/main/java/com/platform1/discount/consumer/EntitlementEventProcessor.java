@@ -1,8 +1,10 @@
 package com.platform1.discount.consumer;
 
+import com.platform1.discount.dualwrite.DualWriteEntitlementRepository;
+import com.platform1.discount.dualwrite.WriteStrategy;
+import com.platform1.discount.dualwrite.WriteStrategySwitch;
 import com.platform1.discount.cache.CachingEntitlementReader;
 import com.platform1.discount.entitlement.Entitlement;
-import com.platform1.discount.entitlement.EntitlementRepository;
 import com.platform1.discount.entitlement.KnownUsers;
 import com.platform1.discount.entitlement.OrderStateChange;
 import java.time.Clock;
@@ -30,16 +32,18 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class EntitlementEventProcessor {
 
     private final KnownUsers knownUsers;
-    private final EntitlementRepository entitlements;
+    private final DualWriteEntitlementRepository entitlements;
+    private final WriteStrategySwitch strategy;
     private final CachingEntitlementReader cache;
     private final JdbcClient jdbc;
     private final Clock clock;
 
     public EntitlementEventProcessor(
-            KnownUsers knownUsers, EntitlementRepository entitlements, CachingEntitlementReader cache,
-            JdbcClient jdbc, Clock clock) {
+            KnownUsers knownUsers, DualWriteEntitlementRepository entitlements, WriteStrategySwitch strategy,
+            CachingEntitlementReader cache, JdbcClient jdbc, Clock clock) {
         this.knownUsers = knownUsers;
         this.entitlements = entitlements;
+        this.strategy = strategy;
         this.cache = cache;
         this.jdbc = jdbc;
         this.clock = clock;
@@ -57,15 +61,16 @@ public class EntitlementEventProcessor {
             return ProcessResult.DUPLICATE;
         }
 
+        WriteStrategy writes = strategy.current();   // once per event: a switch never splits one event
         Instant now = clock.instant();
-        Entitlement current = entitlements.find(change.userId())
+        Entitlement current = entitlements.find(change.userId(), writes)
                 .orElseGet(() -> Entitlement.initial(change.userId(), now));
         var next = current.apply(change, now);
         if (next.isEmpty()) {
             return ProcessResult.STALE;
         }
         // The SQL also guards "version < new", so even a racing consumer cannot move the version backwards.
-        if (!entitlements.upsertIfNewer(next.get())) {
+        if (!entitlements.write(next.get(), writes)) {
             return ProcessResult.STALE;
         }
         invalidateAfterCommit(change.userId());

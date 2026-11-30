@@ -74,7 +74,7 @@ if [[ "${BUILD:-1}" == 1 ]]; then
     || refuse "uncommitted changes under discount-service/ or infra/ (a result must name the code it measured). ALLOW_DIRTY=1 to override."
   sha=$(git -C "$REPO" rev-parse --short=12 HEAD)
   [[ "$dirty" == 0 ]] || sha="$sha-dirty"
-  (cd "$REPO" && JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -B -q -pl discount-service package -DskipTests)
+  (cd "$REPO" && JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -B -q -pl discount-service -am package -DskipTests)
   APP_IMAGE="platform1/discount-service:$sha"
   docker build -q --build-arg GIT_SHA="$sha" -t "$APP_IMAGE" "$REPO/discount-service" > /dev/null
 fi
