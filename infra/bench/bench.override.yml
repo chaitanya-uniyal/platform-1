@@ -1,0 +1,14 @@
+# Proof-of-concept benchmark (Initiative 2, Phase 2): every candidate store gets the SAME 2 cores and the SAME 2 GB
+# limit, and only one runs at a time (infra/bench/poc.sh starts and stops them). The client runs in a container on
+# cores 5-9, so it never shares cores with the store and never crosses Docker Desktop's host port proxy.
+#   docker compose -f infra/docker-compose.yml -f infra/bench/bench.override.yml --profile scylla up -d scylla
+services:
+  postgres:
+    cpuset: "1-2"
+    mem_limit: 2g
+  scylla:
+    cpuset: "1-2"
+    mem_limit: 2g
+  cassandra:
+    cpuset: "1-2"
+    mem_limit: 2g

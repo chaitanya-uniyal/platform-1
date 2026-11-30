@@ -97,6 +97,24 @@ services:
       timeout: 5s
       retries: 36
 
+  # Candidate store for the Initiative 2 proof-of-concept benchmark only (HANDBOOK, I2 Phase 2). Same CQL as ScyllaDB.
+  # Fixed 1 GB heap (otherwise sized from the VM), same cores and limit as ScyllaDB under infra/bench/bench.override.yml.
+  cassandra:
+    profiles: [cassandra]
+    image: cassandra:5.0.9
+    cpuset: "5-6"
+    mem_limit: 2g
+    environment:
+      MAX_HEAP_SIZE: 1G
+      HEAP_NEWSIZE: 256M      # cassandra-env.sh requires both or neither
+    ports: ["127.0.0.1:9043:9042"]
+    volumes: [cassandradata:/var/lib/cassandra]
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'SELECT now() FROM system.local' > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
   # ---- profile "load" (Phase 8) ----
 
   # The service under test, from discount-service/Dockerfile (run `mvn -B package -DskipTests` first).
@@ -177,3 +195,4 @@ volumes:
   pgdata:
   promdata:
   scylladata:
+  cassandradata:

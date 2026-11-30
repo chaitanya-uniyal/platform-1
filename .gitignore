@@ -9,3 +9,4 @@ __pycache__/
 
 # Phase 8 load-test output (the runs that are kept are copied to docs/data/)
 infra/k6/results/
+infra/bench/results/
