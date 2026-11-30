@@ -1,0 +1,58 @@
+# promtool unit tests for rules.yml (SYNTHETIC series). Run:
+#   docker run --rm --entrypoint promtool -v "$PWD/infra/prometheus:/etc/prometheus:ro" prom/prometheus:v3.5.0 \
+#     test rules /etc/prometheus/rules_test.yml
+rule_files: [rules.yml]
+evaluation_interval: 15s
+tests:
+  # 100 keys/s compared; one confirmed mismatch per 100 keys of class stale_in_new, none of the others.
+  - interval: 15s
+    input_series:
+      - series: 'parity_sample_keys_total{side="old"}'
+        values: '0+750x40'            # 50 keys/s
+      - series: 'parity_sample_keys_total{side="new"}'
+        values: '0+750x40'            # 50 keys/s
+      - series: 'parity_sample_mismatches_total{class="stale_in_new"}'
+        values: '0+15x40'             # 1 per s = 1% of 100 keys/s
+      - series: 'parity_sample_mismatches_total{class="missing_in_new"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: parity:sample_mismatch_ratio:rate5m
+        eval_time: 10m
+        exp_samples: [{labels: 'parity:sample_mismatch_ratio:rate5m', value: 0.01}]
+      - expr: parity:sample_mismatch_ratio_by_class:rate5m
+        eval_time: 10m
+        exp_samples:
+          - {labels: 'parity:sample_mismatch_ratio_by_class:rate5m{class="stale_in_new"}', value: 0.01}
+          - {labels: 'parity:sample_mismatch_ratio_by_class:rate5m{class="missing_in_new"}', value: 0}
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ParityMismatchConfirmed
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "The stores differ: 300 confirmed mismatches in 5 minutes"
+              description: "See parity:sample_mismatch_ratio_by_class:rate5m for the class, and the parity-sample log for examples."
+      - eval_time: 10m
+        alertname: ParitySamplerSilent
+        exp_alerts: []
+
+  # Clean and sampling: no alert. Then the sampler stops: silent after 2 minutes of no increase, plus the 2 m "for".
+  - interval: 15s
+    input_series:
+      - series: 'parity_sample_keys_total{side="old"}'
+        values: '0+1500x20 30000x40'     # 100 keys/s for 5 minutes, then flat
+      - series: 'parity_sample_mismatches_total{class="stale_in_new"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ParityMismatchConfirmed
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ParitySamplerSilent
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ParitySamplerSilent
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "parity-sample is not comparing keys (not running, not scraped, or every round failing)"

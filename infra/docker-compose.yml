@@ -159,7 +159,8 @@ services:
               "--web.enable-remote-write-receiver",   # k6 pushes its client-side metrics here
               "--enable-feature=native-histograms"]   # k6 latency as histograms, so Grafana can window them
     ports: ["127.0.0.1:9090:9090"]
-    volumes: ["./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "promdata:/prometheus"]
+    volumes: ["./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "./prometheus/rules.yml:/etc/prometheus/rules.yml:ro",
+              "promdata:/prometheus"]
 
   # Local only: anonymous read access, no login (see HANDBOOK Phase 8, "differs from production").
   grafana:

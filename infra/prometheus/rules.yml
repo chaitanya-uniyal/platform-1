@@ -1,0 +1,29 @@
+# Initiative 2, Phase 5: the parity checker's mismatch rate, and the two conditions a person must look at.
+# Alerting rules are evaluated and shown at http://127.0.0.1:9090/alerts; there is no Alertmanager locally, so nothing
+# is sent (HANDBOOK, I2 Phase 5, "differs from production").
+groups:
+  - name: parity
+    rules:
+      # Confirmed mismatches per key compared, by the sampler. The numerator is counted at the recheck (10 s after the
+      # first look), the denominator at the first look: over 5 minutes the lag is negligible.
+      - record: parity:sample_mismatch_ratio:rate5m
+        expr: sum(rate(parity_sample_mismatches_total[5m])) / sum(rate(parity_sample_keys_total[5m]))
+      - record: parity:sample_mismatch_ratio_by_class:rate5m
+        expr: sum by (class) (rate(parity_sample_mismatches_total[5m])) / scalar(sum(rate(parity_sample_keys_total[5m])))
+
+      # Any confirmed mismatch. A cutover step waits until this has been quiet for a sustained period
+      # (parity_sample_clean_seconds) AND a full scan (parity-scan) passed.
+      - alert: ParityMismatchConfirmed
+        expr: sum(increase(parity_sample_mismatches_total[5m])) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "The stores differ: {{ $value | humanize }} confirmed mismatches in 5 minutes"
+          description: "See parity:sample_mismatch_ratio_by_class:rate5m for the class, and the parity-sample log for examples."
+
+      # A checker that stopped sampling looks exactly like a clean one on the ratio panel: alert on silence.
+      - alert: ParitySamplerSilent
+        expr: (sum(rate(parity_sample_keys_total[2m])) == 0) or absent(parity_sample_keys_total)
+        for: 2m
+        labels: {severity: ticket}
+        annotations:
+          summary: "parity-sample is not comparing keys (not running, not scraped, or every round failing)"
