@@ -4,7 +4,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.platform1.discount.entitlement.Entitlement;
 import com.platform1.discount.entitlement.EntitlementReader;
-import com.platform1.discount.entitlement.EntitlementRepository;
+import com.platform1.discount.entitlement.EntitlementSource;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -19,7 +19,8 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 
 /**
- * Cache-aside read path: Redis, then PostgreSQL on a miss, then write back.
+ * Cache-aside read path: Redis, then the store on a miss ({@link EntitlementSource}: PostgreSQL, or ScyllaDB for the
+ * users the read cutover has moved), then write back.
  *
  * <p><b>Single-flight.</b> When a hot key expires, hundreds of concurrent requests miss it at once and
  * would all query the database (a cache stampede). The Caffeine LoadingCache runs the loader for a key
@@ -40,7 +41,7 @@ public class CachingEntitlementReader implements EntitlementReader {
 
     private static final Logger log = LoggerFactory.getLogger(CachingEntitlementReader.class);
 
-    private final EntitlementRepository repository;
+    private final EntitlementSource source;
     private final EntitlementCache cache;
     private final LoadingCache<String, Optional<Entitlement>> singleFlight;
     /** Every call to find(), so lookups minus entitlement.cache loads = callers that shared another's load. */
@@ -56,8 +57,8 @@ public class CachingEntitlementReader implements EntitlementReader {
      */
     private final Map<String, Counter> results;
 
-    public CachingEntitlementReader(EntitlementRepository repository, EntitlementCache cache, MeterRegistry metrics) {
-        this.repository = repository;
+    public CachingEntitlementReader(EntitlementSource source, EntitlementCache cache, MeterRegistry metrics) {
+        this.source = source;
         this.cache = cache;
         this.singleFlight = Caffeine.newBuilder().expireAfterWrite(Duration.ZERO).build(this::load);
         this.lookups = metrics.counter("entitlement.lookups");
@@ -72,7 +73,7 @@ public class CachingEntitlementReader implements EntitlementReader {
         return singleFlight.get(userId);
     }
 
-    /** A cache hit if there is one, otherwise the database; never writes the cache and is not counted as a lookup. */
+    /** A cache hit if there is one, otherwise the store; never writes the cache and is not counted as a lookup. */
     @Override
     public Optional<Entitlement> peek(String userId) {
         try {
@@ -86,7 +87,7 @@ public class CachingEntitlementReader implements EntitlementReader {
         } catch (RuntimeException e) {
             log.debug("Cache read failed in peek for user {}, using the database", userId, e);
         }
-        return repository.find(userId);
+        return source.load(userId);
     }
 
     /** Called after a write (Phase 4). Delete rather than overwrite: an older writer can never clobber a newer value. */
@@ -121,7 +122,7 @@ public class CachingEntitlementReader implements EntitlementReader {
             log.warn("Cache read failed for user {}, falling back to database", userId, e);
         }
 
-        Optional<Entitlement> fromDb = dbLoad.record(() -> repository.find(userId));
+        Optional<Entitlement> fromDb = dbLoad.record(() -> source.load(userId));
         if (cacheUsable) {
             try {
                 fromDb.ifPresentOrElse(cache::put, () -> cache.putAbsent(userId));

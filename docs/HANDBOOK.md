@@ -3110,6 +3110,10 @@ the test now guards against.
   `ReadCutoverGuardIT.aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass ... <<< FAILURE!`
   `Expecting code to raise a throwable.` (line 147: B's `rollout_pct = 50` committed within 500 ms while A's
   `NEW_ONLY` was still uncommitted). The advisory lock was dropped; the row locks are the mechanism.
+- Test error (`ReadCutoverTest`): `ReadCutoverTest.whileBothStoresAreWrittenAScyllaFailureFallsBackToPostgres ... <<< ERROR!`
+  `NewStoreUnavailableException: not connected at ReadCutoverTest.java:122`. Re-stubbing with
+  `when(connection.requireStore())` CALLS the method, which the previous stub made throw. Fixed with
+  `doReturn(scylla).when(connection).requireStore()`.
 
 ---
 

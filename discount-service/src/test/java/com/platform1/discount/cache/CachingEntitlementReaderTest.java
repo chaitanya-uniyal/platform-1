@@ -8,7 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.platform1.discount.entitlement.Entitlement;
-import com.platform1.discount.entitlement.EntitlementRepository;
+import com.platform1.discount.entitlement.EntitlementSource;
 import com.platform1.discount.entitlement.RepeatTier;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Instant;
@@ -19,16 +19,16 @@ import org.springframework.data.redis.RedisConnectionFailureException;
 /** Failure-path behaviour with the cache mocked; the happy path runs against real Redis in the IT. */
 class CachingEntitlementReaderTest {
 
-    private final EntitlementRepository repo = mock(EntitlementRepository.class);
+    private final EntitlementSource source = mock(EntitlementSource.class);
     private final EntitlementCache cache = mock(EntitlementCache.class);
     private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
-    private final CachingEntitlementReader reader = new CachingEntitlementReader(repo, cache, metrics);
+    private final CachingEntitlementReader reader = new CachingEntitlementReader(source, cache, metrics);
     private final Entitlement e = new Entitlement("u1", false, RepeatTier.GOLD, 3, Instant.now());
 
     @Test
     void redisReadFailureFallsBackToTheDatabaseAndSkipsTheWriteBack() {
         when(cache.get("u1")).thenThrow(new RedisConnectionFailureException("down"));
-        when(repo.find("u1")).thenReturn(Optional.of(e));
+        when(source.load("u1")).thenReturn(Optional.of(e));
 
         assertThat(reader.find("u1")).contains(e);
         verify(cache, never()).put(any());
@@ -38,7 +38,7 @@ class CachingEntitlementReaderTest {
     @Test
     void redisWriteFailureStillReturnsTheDatabaseValue() {
         when(cache.get("u1")).thenReturn(new CacheLookup.Miss());
-        when(repo.find("u1")).thenReturn(Optional.of(e));
+        when(source.load("u1")).thenReturn(Optional.of(e));
         org.mockito.Mockito.doThrow(new RedisConnectionFailureException("down")).when(cache).put(any());
 
         assertThat(reader.find("u1")).contains(e);
@@ -60,7 +60,7 @@ class CachingEntitlementReaderTest {
     void everyLookupIsCountedAndOnlyDatabaseReadsAreTimed() {
         when(cache.get("u1")).thenReturn(new CacheLookup.Hit(e));
         when(cache.get("u2")).thenReturn(new CacheLookup.Miss());
-        when(repo.find("u2")).thenReturn(Optional.empty());
+        when(source.load("u2")).thenReturn(Optional.empty());
 
         reader.find("u1");
         reader.find("u1");

@@ -135,11 +135,11 @@ public class DualWriteEntitlementRepository implements DisposableBean {
         });
     }
 
-    static EntitlementRow toRow(Entitlement e) {
+    public static EntitlementRow toRow(Entitlement e) {
         return new EntitlementRow(e.userId(), e.firstOrderEligible(), e.repeatTier().name(), e.version(), e.updatedAt());
     }
 
-    static Entitlement toEntitlement(EntitlementRow r) {
+    public static Entitlement toEntitlement(EntitlementRow r) {
         return new Entitlement(r.userId(), r.firstOrderEligible(), RepeatTier.valueOf(r.repeatTier()), r.version(), r.updatedAt());
     }
 

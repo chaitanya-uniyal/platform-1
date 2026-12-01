@@ -85,6 +85,16 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem;
     }
 
+    /** NEW_ONLY reads ScyllaDB only, and it did not answer: temporary, so 503 (retryable), like the legacy path. */
+    @ExceptionHandler(com.platform1.discount.dualwrite.NewStoreUnavailableException.class)
+    ProblemDetail handleNewStoreUnavailable(com.platform1.discount.dualwrite.NewStoreUnavailableException ex) {
+        log.warn("Entitlement store unavailable: {}", ex.getMessage());
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                "A dependency did not answer in time; retry later");
+        problem.setTitle("Service unavailable");
+        return problem;
+    }
+
     /** Never leak internals to callers; the correlation ID in the log is the way to find the cause. */
     @ExceptionHandler(Exception.class)
     ProblemDetail handleUnexpected(Exception ex) {
