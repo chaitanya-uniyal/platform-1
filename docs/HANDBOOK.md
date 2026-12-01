@@ -54,7 +54,10 @@ Initiative 2 (in progress): migration-toolkit (command line) ── seed ──C
   parity-sample: every second 50 keys from each store (random point in hash order: PostgreSQL index V9, ScyllaDB
     token) -> compare -> recheck after 10 s -> parity_sample_* on :9464/metrics -> Prometheus ratio + 2 alerts
   parity-scan: every key, PostgreSQL -> ScyllaDB then ScyllaDB -> PostgreSQL, recheck; exit 0 = PASS (the cutover gate)
-  next: read cutover
+  read cutover: flag new-store-reads (hash bucket < rollout_pct -> ScyllaDB), decided ABOVE the Redis cache (one key
+    namespace per store); shadow reads -> RowComparison -> recheck; fallback to PostgreSQL unless NEW_ONLY;
+    V12 triggers refuse a raise without a parity-scan PASS < 1 h old (parity_scan_runs) and reads from an unwritten store
+  next: cache replacement (Redis -> Dragonfly)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -173,7 +176,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I2 P4 Dual-write layer | done: 4 strategies switched by a row, transactional outbox, reconciliation sweep; outage drill + 225 lost acknowledged writes found and repaired | discount-service 177 / 97 (+ 18 Python), 93.68% / 81.47%; migration-core 6 / 12, 95.74% / 97.30%; migration-toolkit 29 / 26, 93.70% / 94.56% |
 | I2 P5 Parity checker | done: `parity-sample` (rate in Prometheus, 2 alerts) and `parity-scan` (both directions, recheck, gate); a full scan of 5.6 million keys in about 2 minutes found exactly the 12 injected rows the sampler missed | discount-service 177 / 97 (+ 18 Python), 93.68% / 81.47%; migration-core 8 / 12, 95.92% / 97.50%; migration-toolkit 37 / 39, 94.61% / 93.52%; promtool rule tests SUCCESS |
 | Open-issue sweep (after I2 P5, the user's request) | done: 31 of 58 rows resolved with code, a test or a measurement; the other 27 have an owner phase or a reason (section "Open-issue sweep") | discount-service 190 / 117 (+ 18 Python), 93.85% / 82.40%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 41, 94.72% / 93.64%; promtool SUCCESS |
-| I2 P6-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
+| I2 P6 Read cutover controller | done: hash-routed reads above the cache (one namespace per store), shadow reads with RowComparison + recheck, V12 guards (parity gate, written-store invariant); live ramp 0→1→10→50→100% with 0 confirmed mismatches, rollback effective 3.8 s after the UPDATE | discount-service 201 / 126 (+ 18 Python), 93.79% / 82.71%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 42, 94.49% / 93.22%; promtool SUCCESS |
+| I2 P7-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -3098,35 +3102,211 @@ the test now guards against.
 
 ## Initiative 2, Phase 6: Read cutover controller
 
-> WORK IN PROGRESS (started 2026-12-01). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+A controller that moves entitlement reads from PostgreSQL to ScyllaDB user by user, compares the two stores on live
+reads, and makes the unsafe steps impossible rather than merely discouraged.
+- `discount-service` `cutover/`:
+  - `ReadCutover`: decides, per user, which store answers (`storeFor`) and reads it (`load`), with fallback, per-store
+    latency and the shadow hook. It is the `EntitlementSource` the Redis cache loads from.
+  - `StoreShadow`: shadow reads. Reads the other store in the background, compares with `RowComparison`, rechecks.
+- `entitlement/`: `EntitlementSource` (what the cache loads from) and `SourceStore` (`POSTGRES`, `SCYLLA`), which is
+  also the cache namespace.
+- `cache/`: `EntitlementCache` keeps one key namespace per store (`ent:v1:<user>` for PostgreSQL, unchanged;
+  `ent:scylla:v1:<user>` for ScyllaDB); `CachingEntitlementReader` keys single-flight by (store, user).
+- `rollout/`: flag `new-store-reads` (fallback 0%); `ShadowPool`, the bounded pool, delayed recheck and log limiter
+  that both shadows now share (`ShadowComparator` refactored onto it).
+- `dualwrite/`: the after-commit delivery and `OutboxRelay` evict the user's cache entry once ScyllaDB acknowledges.
+- Flyway V12: `parity_scan_runs`, the flag row, setting `parity-gate-max-age` (1 hour), and three guard triggers.
+- `migration-toolkit`: `ParityScanRuns` records every finished `parity-scan` in `parity_scan_runs`.
+- `infra/cutover/cutover_drill.sh` + `metrics.py`: the whole cutover on the local stack, under load;
+  `infra/k6/evaluate.js` gained `USER_PREFIX` / `USER_PAD`.
 
-**WIP notes**
-- Wrong assumption (V12 guards): I expected the strategy guard and the read-percentage guard to need a shared
-  advisory lock against write skew, and wrote `ReadCutoverGuardIT.aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass`
-  to prove it. With the advisory lock removed (scratch copy only) the test still PASSED: each guard already read the
-  other table's row `FOR SHARE`, which makes the second transaction wait for the first's row lock, and READ COMMITTED
-  then re-reads the committed row. With the `FOR SHARE` removed as well, it failed:
-  `mvn -B -pl discount-service -am verify ... -Dit.test=ReadCutoverGuardIT` →
-  `ReadCutoverGuardIT.aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass ... <<< FAILURE!`
-  `Expecting code to raise a throwable.` (line 147: B's `rollout_pct = 50` committed within 500 ms while A's
-  `NEW_ONLY` was still uncommitted). The advisory lock was dropped; the row locks are the mechanism.
-- Test error (`ReadCutoverTest`): `ReadCutoverTest.whileBothStoresAreWrittenAScyllaFailureFallsBackToPostgres ... <<< ERROR!`
-  `NewStoreUnavailableException: not connected at ReadCutoverTest.java:122`. Re-stubbing with
-  `when(connection.requireStore())` CALLS the method, which the previous stub made throw. Fixed with
-  `doReturn(scylla).when(connection).requireStore()`.
-- Wrong assumption (my step-3 design): "the router sits below the cache, so the cache does not need to know which store
-  an answer came from". `ReadCutoverIT` against that design
-  (`mvn -B -pl discount-service -am verify -Dtest=NONE ... -Dit.test=ReadCutoverIT -Djacoco.skip=true`):
-  - `theRollbackTakesEffectForUsersWhoseScyllaAnswerIsCached:162` → `expected: NONE but was: GOLD`. After
-    `rollout_pct = 0` the user still got ScyllaDB's (deliberately wrong) answer from Redis: the plan's rollback would
-    have waited for the cache TTL (10 min), exactly when the rollback is needed.
-  - `aDeliveryToScyllaAfterTheCacheWasFilledFromItIsNotHiddenByTheCache:189` → `expected: 2L but was: 1L`. In
-    DUAL_OLD_PRIMARY the consumer evicts after the PostgreSQL commit; ScyllaDB gets the write later (outbox). A miss in
-    that gap cached v1 from ScyllaDB, and nothing evicted it when v2 arrived.
-  Fix: the route is decided ABOVE the cache (`EntitlementSource.storeFor`) and Redis keeps one namespace per store
-  (`ent:v1:<user>` unchanged for PostgreSQL, `ent:scylla:v1:<user>` for ScyllaDB; a write evicts both in one DEL);
-  both ScyllaDB delivery paths (after-commit and relay) evict after ScyllaDB acknowledges. After: `ReadCutoverIT`
-  4 of 4 pass; discount-service 201 unit + 126 integration tests pass.
+### Why it exists
+Plan step 6 of 8: after dual writes (Phase 4) and a parity checker (Phase 5), reads move to the new store in stages
+(1, 10, 50, 100%), with rollback at every step. Three open issues were owned by this phase: the parity gate was only a
+convention (an exit code), `NEW_ONLY` could be set while reads still came from PostgreSQL, and shadow reads had to
+use the parity checker's comparison so that "different" means one thing everywhere.
+
+### How it works
+**Routing.** `bucket(userId, "new-store-reads") < rollout_pct` sends the user to ScyllaDB: the same Murmur3 buckets
+as the Initiative 1 rollout flags. The same user always takes the same path (no flapping between stores), raising
+the percentage only adds users, and 0 removes everyone. Every instance reloads the flag within about 5 s.
+
+**The strategy wins over the flag.** On every read: under OLD_ONLY nothing reads ScyllaDB (it is not written), under
+NEW_ONLY everything does (PostgreSQL is not written). An instance can pick up the strategy and the flag a few seconds
+apart; this keeps it safe in between.
+
+**Where the decision sits: above the cache.** The cache first asks `storeFor(user)`, then looks up that store's
+namespace, and on a miss loads from that store. A rollback therefore reaches cached users too: their next read looks
+up the PostgreSQL key, whatever ScyllaDB put in Redis. A write evicts both namespaces in one `DEL`.
+```
+request ──► CachingEntitlementReader.find(user)
+              store = ReadCutover.storeFor(user)          strategy, then hash bucket < rollout_pct
+              Redis GET ent:v1:<user> | ent:scylla:v1:<user>
+              miss ──► ReadCutover.load(user, store) ──► PostgreSQL | ScyllaDB (fallback: PostgreSQL, unless NEW_ONLY)
+                                                  └──► shadow on and both stores written: StoreShadow (background)
+                                                         read the other store ─► RowComparison ─► equal? done
+                                                         differs ─► recheck both stores after 10 s ─► transient | confirmed{class}
+```
+
+**Failures.** ScyllaDB not connected, or a read error: served from PostgreSQL while PostgreSQL is written, counted in
+`entitlement.store.read.fallbacks{reason}`. Under NEW_ONLY there is nothing to fall back to: 503.
+
+**Shadow reads.** On a cache miss, while the flag's `shadow` is on and both stores are written, the other store is
+read in the background and compared with `RowComparison` (PostgreSQL is always the "old" side). A difference is not
+counted at once: both stores are read again after `rollout.shadow-recheck-delay` (10 s). Equal then = `transient` (a
+dual write in flight, e.g. the outbox); still different = `confirmed`, under the class found at the recheck. It runs
+on its own small pool with a bounded queue, never throws into the request, and logs at most 10 lines a second.
+
+**The database refuses the unsafe steps** (V12 triggers, so psql, scripts and any future admin API meet the same
+rules). The invariant: every store that serves reads is written.
+
+| Change | Refused when |
+|---|---|
+| `new-store-reads` above 0 | strategy is OLD_ONLY |
+| `new-store-reads` below 100 (also deleting the row, or `TRUNCATE feature_flags`) | strategy is NEW_ONLY |
+| `new-store-reads` raised (INSERT or UPDATE) | the latest finished parity-scan is not a PASS, or finished more than `parity-gate-max-age` ago, or none has finished |
+| strategy OLD_ONLY | `new-store-reads` is above 0 |
+| strategy NEW_ONLY | `new-store-reads` is below 100 |
+| renaming the flag | always |
+
+Lowering the percentage (the rollback) needs no scan. Each guard reads the other table's row `FOR SHARE`, so a
+strategy change and a percentage change sent at the same time cannot both pass (write skew, see Failure experiments).
+`parity-scan` writes its verdict with the database's clock (`now()`), the clock the guard compares with.
+
+**The operator's sequence** (each line is one SQL statement, audited by V11 with an optional `audit.reason`):
+1. `DUAL_OLD_PRIMARY` (Phase 4), then `parity-scan` until PASS.
+2. `shadow = true` at 0%: watch `entitlement_read_shadow_mismatch_total{outcome="confirmed"}` stay at 0.
+3. For 1, 10, 50, 100: `parity-scan` PASS, raise, watch errors, latency per store and confirmed mismatches.
+4. Rollback at any step: `rollout_pct = 0`.
+5. Later phases: `DUAL_NEW_PRIMARY` (the flip of the source of truth), then `NEW_ONLY` (allowed only at 100).
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| The flag row (`feature_flags`) is the controller, guarded by triggers | An admin API; a toolkit command that checks and then updates | The plan's rollback is "set the percentage to 0", and Initiative 1 made flags rows. A check in a client can be skipped by any other client (psql); a trigger cannot (short of disabling it, which needs the table owner). No admin API: beyond the plan, as in the sweep |
+| Gate = latest finished scan is a PASS within `parity-gate-max-age` (1 hour, a row) | Any PASS ever; the exit code (as in Phase 5); a scan started after the last strategy change | "Ever" lets an old PASS open the gate after the stores drifted. A FAIL after a PASS closes it. One hour covers a scan (2 minutes here) plus the step; the value is data, changeable and audited |
+| The verdict's time comes from the database's `now()` | The toolkit host's clock | The guard compares with `now()` in the database; a skewed laptop clock could make an old PASS look recent |
+| `FOR SHARE` row locks against write skew | A shared advisory lock (my first plan); SERIALIZABLE for these updates | The row locks are enough (Failure experiments) and need no convention; an advisory lock added nothing. SERIALIZABLE would depend on every client choosing it |
+| Routing above the cache, one cache namespace per store | Routing below the cache (step 3's design); flush the cache at rollback; a short TTL for ScyllaDB answers | Below the cache, a rollback waits for the cache TTL (10 min, measured: Errors). A flush evicts every user, cold-starting PostgreSQL too. A short TTL lowers hit rates for the whole ramp. Cost of namespaces: users who move start cold in the new namespace (seen in the drill: ScyllaDB's share of misses ran above the percentage) |
+| PostgreSQL keeps the old key format | New keys for both stores | No cold cache at the deploy |
+| Evict after each ScyllaDB delivery (after-commit and relay) | Version-checked cache writes (a Lua compare-and-set); evict only at the commit (before) | The commit-time eviction comes before ScyllaDB has the write in DUAL_OLD_PRIMARY (Errors). One more `DEL` per write is cheap next to reads. A version-checked put would also close the older cache-aside race, but changes every cache write; kept as an open issue |
+| Fall back to PostgreSQL on a ScyllaDB failure (not under NEW_ONLY) | Fail the request | During the cutover PostgreSQL is written and correct; failing a page view because the canary store blinked would make the canary the outage |
+| Shadow only on cache misses, only while both stores are written | Shadow every request; shadow under OLD_ONLY too | The migration is of the store; a cache hit reads neither store. Under OLD_ONLY or NEW_ONLY one side is empty by design and every comparison would "differ" |
+| `RowComparison` for the shadow, with a recheck | The Initiative 1 `ShadowComparator` (compares the entitlement fields, with definition/lag causes) | That comparator answers "do legacy and precomputed agree for pricing"; this answers "do the stores hold the same row", the parity checker's question, so the classes match `parity-scan` and `parity-sample` |
+| Shadow in both directions (whichever store served, compare with the other) | Only "serve old, compare new" (the plan's wording) | A superset: at 100% the shadow keeps checking PostgreSQL, which matters until the source of truth flips |
+| `ShadowPool` shared by both shadows | A copy of the pool code in `StoreShadow` | One place for the shadow rules (never slow, never pile up, never flood the log) |
+| No new dependency | - | Everything uses Spring, Micrometer, the DataStax driver and Caffeine already in the build |
+
+### Wrong assumptions and what actually happened
+| Assumed | What was true |
+|---|---|
+| The two guards need a shared advisory lock against write skew | The `FOR SHARE` read of the other table's row already serializes them: with the advisory lock removed, the write-skew test still passed; with `FOR SHARE` removed too, it failed. The advisory lock was dropped |
+| The router can sit below the cache: the cache need not know which store an answer came from | It must know. A rollback left ScyllaDB's cached answer in place for the cache TTL, and a ScyllaDB delivery after the commit-time eviction left an older row cached (Errors) |
+| Ramping to N% sends N% of the store reads to ScyllaDB | N% of the USERS read ScyllaDB; their share of cache MISSES is higher while their new namespace warms up (1.05% at 1%, 11.83% at 10%, 51.47% at 50%) |
+| A shadow error means a store read failed | In the drill, 270 shadow errors came in the first second after switching to DUAL_OLD_PRIMARY: the 20 logged ones are all "ScyllaDB is not connected (yet)" (the connection opens lazily). Open issue: count them as skipped |
+
+### Errors and problems faced
+1. **The rollback was hidden by the cache** (my step-3 design). `ReadCutoverIT`
+   (`mvn -B -pl discount-service -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false -Dit.test=ReadCutoverIT -Djacoco.skip=true`):
+   `theRollbackTakesEffectForUsersWhoseScyllaAnswerIsCached:162` → `expected: NONE but was: GOLD`. Fix: routing above
+   the cache, namespaces per store (2e53383).
+2. **A late ScyllaDB delivery was hidden by the cache.** Same run:
+   `aDeliveryToScyllaAfterTheCacheWasFilledFromItIsNotHiddenByTheCache:189` → `expected: 2L but was: 1L`. In
+   DUAL_OLD_PRIMARY the consumer evicts at the PostgreSQL commit, but ScyllaDB is written after it (outbox); a
+   ScyllaDB-routed miss in that gap cached v1. Fix: evict after each ScyllaDB delivery (2e53383).
+3. **A test re-stubbed a throwing stub.** `ReadCutoverTest.whileBothStoresAreWrittenAScyllaFailureFallsBackToPostgres ... <<< ERROR!`
+   `NewStoreUnavailableException: not connected at ReadCutoverTest.java:122`: `when(connection.requireStore())`
+   calls the method, which the previous stub made throw. Fix: `doReturn(scylla).when(connection).requireStore()`.
+4. **The first plan for V12 had two SQL mistakes, found before running:** `%%` in `RAISE` is a literal percent sign,
+   so the messages had more parameters than placeholders; and a `CHECK (key <> 'x' OR value::interval > ...)` could
+   cast `'OLD_ONLY'` to an interval, because PostgreSQL does not promise left-to-right `OR`. Fixed with plain
+   placeholders and a `CASE`.
+
+### Failure experiments
+**Write skew between the two guards** (`ReadCutoverGuardIT.aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass`).
+At (DUAL_NEW_PRIMARY, 100%), transaction A sets NEW_ONLY (allowed: reads are at 100) and, before A commits,
+transaction B lowers reads to 50 (allowed: PostgreSQL is still written). Each check alone is right; together they
+reach NEW_ONLY with half the reads on a store nobody writes.
+- No locks (scratch copy): `Expecting code to raise a throwable.` at line 147: B committed within 500 ms while A was
+  still open.
+- Advisory lock removed, `FOR SHARE` kept: PASS (B waits for A's row lock, then re-reads NEW_ONLY and is refused).
+- As shipped: PASS.
+
+**The cache against the cutover** (`ReadCutoverIT`, real PostgreSQL, Redis and ScyllaDB, the two stores given
+different data on purpose so every answer names its store): before the fix 2 of 4 failed (Errors 1 and 2); after,
+4 of 4 pass, including 200 users each served by the store its hash picks, twice (sticky), the per-store timer counting
+exactly the ScyllaDB-served ones, and the shadow confirming all 200 injected differences.
+
+**The live drill** (`infra/cutover/cutover_drill.sh drill-1`, data in
+`docs/data/i2-phase-6-cutover-drill-2026-12-01.txt`): the database refused reads under OLD_ONLY, a raise before any
+scan, NEW_ONLY at 10% and OLD_ONLY at 100%, each with its message; the ramp 0 → 1 → 10 → 50 → 100% after five recorded
+PASSes; 5,000 order events at 50%; a rollback under load; the stores still equal at the end.
+
+### Measurements
+Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB), 2026-12-01 22:16-22:34 IST, SYNTHETIC data (5,000,000 users,
+5,599,962 rows), app on the host, k6 at 300 requests/s (open model, Zipf s = 1.0, 40 items), each window 70 s. k6 is
+pinned to cores 5-9, which overlap ScyllaDB's 5-6: compare the two stores within this run, not with production.
+
+| Step | Misses served by ScyllaDB | Store read p50 / p99 (ms), PostgreSQL · ScyllaDB | Shadow comparisons, confirmed mismatches | HTTP 5xx | Client p99 (ms) |
+|---|---|---|---|---|---|
+| shadow, 0% | 0 of 11,392 | 0.51 / 1.39 · n/a | 11,122, 0 (270 errors, first second) | 0 | 2.31 |
+| 1% | 101 of 9,574 (1.05%) | 0.51 / 1.17 · 0.53 / 3.14 | 9,574, 0 | 0 | 4.58 |
+| 10% | 1,060 of 8,963 (11.83%) | 0.50 / 0.99 · 0.52 / 1.43 | 8,963, 0 | 0 | 2.33 |
+| 50% + 5,000 events | 5,722 of 11,117 (51.47%) | 0.51 / 2.75 · 0.52 / 3.37 | 11,117, 0 (1 transient `STALE_IN_NEW`) | 0 | 2.82 |
+| 100% | 10,443 of 10,443 | n/a · 0.50 / 1.00 | 10,443, 0 | 0 | 2.58 |
+| rollback window (0% after 30 s) | 4,447 of 10,121 | 0.50 / 0.99 · 0.51 / 2.16 | 10,121, 0 | 0 | 2.80 |
+
+- **Rollback time**: the last read served by ScyllaDB came 3.8 s after the `UPDATE` (polled every 0.5 s, quiet for
+  10 s after), within the flag refresh of about 5 s.
+- **parity-scan**: 5 runs, all PASS, 114-126 s each for 5,599,962 keys each way; all recorded in `parity_scan_runs`.
+- **Fallbacks**: 0 in every window. All k6 runs VALID (18,001 requests, 0 failed, 0 dropped).
+- Tests at the end of the phase: see the Start here status table.
+
+### Where it differs from production
+**The honest frame (the plan's words):** your dataset is millions of rows, not billions; no real hot-partition
+traffic, no multi-datacenter replication, no data-governance review. What made this adversarial: the two stores given
+different data on purpose in the integration test, a concurrent write-skew attempt, the cache-staleness cases
+reproduced before they were fixed, and real dual writes during the live ramp.
+- **One instance, one laptop, 300 requests/s.** Production ramps across many instances, each converging within the
+  flag refresh, and watches per-store latency against an SLO over hours or days per step, not 70 seconds.
+- **The shadow sees only cache misses.** At high hit rates it compares a fraction of traffic; production would add a
+  sampled shadow on hits, or rely on the parity sampler for that.
+- **The gate checks the scan, not what was scanned.** The table records the keyspace, but the database does not know
+  which keyspace the service reads; a PASS against another keyspace would open the gate. Production would tie the
+  scan to the deployment's configuration.
+- **ScyllaDB reads use the write path's 1 s request timeout.** With the PostgreSQL fallback a slow ScyllaDB can add up
+  to 1 s to a miss (open issue for Phase 8's failure drills).
+- **A shared cache across instances with per-store namespaces** doubles the memory of users who switched until the
+  old entries expire (10 minutes); production would size Redis for it or shorten the TTL during the ramp.
+- **The steps are SQL statements** (audited by V11). Production usually has a controller service or a feature-flag
+  platform with approvals; the guards here would still belong in the database or that service.
+
+### Defend it
+1. **How do you move reads safely?** By user, by hash: 1, 10, 50, then 100% of users read ScyllaDB, the same users
+   every time, and raising the number only adds users. Before each step a full parity scan must have passed in the
+   last hour, and the database refuses the step otherwise. Rollback is setting the number to 0; in my drill the last
+   ScyllaDB read came 3.8 s after the update.
+2. **Why hash the user instead of a random coin per request?** A user who flips between stores sees their discount
+   change between page views whenever the stores differ, and the cache would hold both answers. Sticky users also make
+   a problem reproducible.
+3. **What can go wrong with a cache in front?** Two things I found by testing: after a rollback, Redis kept serving
+   the answer ScyllaDB had given (for its 10-minute TTL), and in DUAL_OLD_PRIMARY the cache could be filled from
+   ScyllaDB before the outbox delivered the new version. Fix: the store is decided before the cache lookup, each store
+   has its own key namespace, and a delivery to ScyllaDB evicts the key.
+4. **Why put the rules in database triggers?** Because the switch is a row: anything that can update the row (psql, a
+   script, a future API) meets the same rules. The invariant is "every store that serves reads is written", plus a
+   recent PASS before a raise. Each trigger locks the other row, which I showed is what stops two concurrent changes
+   from both passing.
+5. **How do shadow reads work, and what is a mismatch?** On a miss, the other store is read in the background and
+   compared with the same function the parity checker uses. A difference is rechecked 10 s later: gone means a write in
+   flight, still there means real. In the live ramp with 5,000 writes I saw one transient and zero confirmed.
+6. **Why fall back to PostgreSQL when ScyllaDB fails?** During the cutover PostgreSQL is still written and correct, so
+   the canary store failing should cost latency, not page views. Under NEW_ONLY there is nothing to fall back to, so
+   the API returns 503.
+
+Easy to get wrong: (1) a rollback that the cache silently delays; (2) two "safe" changes that are unsafe together;
+(3) reading the share of store reads as the share of users while caches warm up.
 
 ---
 
@@ -3288,10 +3468,8 @@ the test now guards against.
 | One backfill job copies the whole key space sequentially | Stays open (scale): about 280 s for 5.6 million rows here; billions need parallel key ranges | I2 Phase 3 |
 | ScyllaDB runs as one replica with `commitlog_sync: periodic` | An unclean stop lost 225 acknowledged writes (repaired by the sweep); production needs RF 3 + quorum, or batch sync | I2 Phase 4 |
 | The full scan is one process with no checkpoint, and not a snapshot | Stays open (scale): about 2 minutes for 5.6 million rows here; billions need parallel ranges and a checkpoint | I2 Phase 5 |
-| Nothing enforces "a recent `parity-scan` PASS" before a cutover step | The gate is an exit code and a convention; Phase 6 must require it | I2 Phase 5 → Phase 6 |
 | Index `entitlements_user_hash_idx` (V9) exists only for the sampler | One more index write per entitlement write, 120 MB; drop it when the migration is finished | I2 Phase 5 → decommission |
 | The parity alerts go nowhere (no Alertmanager locally) | Visible at http://127.0.0.1:9090/alerts only | I2 Phase 5 / Initiative 4 |
-| `NEW_ONLY` can be set before reads are cut over (only a warning log) | Reads from PostgreSQL would go stale; Phase 6 must add the guard | I2 Phase 4 → Phase 6 |
 | VS Code's Java extension compiles into the same `target/classes` and lacked the new dependency | It wrote broken classes that Maven then tested or packaged; drills and the final verification build in a separate git worktree. Refresh the editor's Java project | I2 Phase 4 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |
 | Only one RUNNING experiment (V5 index); no layers | Experiments run one after another | Phase 6 |
@@ -3300,3 +3478,7 @@ the test now guards against.
 | The kill switch needs PostgreSQL and takes up to about 5 s per instance; it is not a hard bound | During a database outage, instances keep the last flags they loaded and cannot be switched | Phase 7 |
 | No automatic canary analysis or rollback: a human reads the mismatch, error and latency metrics | A bad step stays live until someone acts | Phase 7 |
 | Losing Redis itself loses the in-flight reservation entries (open-issue sweep, #1) | A reservation that then commits can still overspend by its amount; only a Redis loss, not a reload | Sweep → Initiative 4 |
+| Shadow reads before ScyllaDB has connected are counted as `errors` (270 in the first second after switching to DUAL_OLD_PRIMARY in the drill) | A dashboard shows shadow errors for about a second after each switch; count "not connected" as `skipped` instead | I2 Phase 6 → Phase 8 |
+| ScyllaDB reads use the write path's 1 s request timeout (`dual-write.request-timeout`) | With the PostgreSQL fallback a slow ScyllaDB adds up to 1 s to a cache miss; a separate, shorter read timeout is needed. Phase 8's failure drills should measure it | I2 Phase 6 → Phase 8 |
+| The parity gate trusts any PASS: it does not check which keyspace was scanned | A PASS against another keyspace would open the gate (the keyspace is recorded, not compared) | I2 Phase 6 |
+| Cache-aside race: a reader that loaded before a write can put the older value after the write's eviction (plain `SET`) | Stale for up to the cache TTL, rare; a version-checked put (compare-and-set in Lua) would close it for both stores | Found in I2 Phase 6; exists since I1 Phase 4 (evict after commit) |

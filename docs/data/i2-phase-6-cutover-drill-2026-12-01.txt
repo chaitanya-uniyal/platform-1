@@ -1,0 +1,51 @@
+# Initiative 2, Phase 6: read cutover drill on the local stack (SYNTHETIC data: 5,000,000 usr-* users, Zipf s = 1.0).
+# Command: APP_JAR=<worktree>/discount-service/target/discount-service-0.1.0-SNAPSHOT.jar \
+#          TOOLKIT_JAR=<worktree>/migration-toolkit/target/migration-toolkit-0.1.0-SNAPSHOT.jar \
+#          infra/cutover/cutover_drill.sh drill-1        (jars from `mvn -B -q package -DskipTests` at ac85694)
+# Date: 2026-12-01 22:16-22:34 IST. Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop (8 GB), macOS 27.0.1.
+# discount-service on the host (JVM defaults, profile local); PostgreSQL, Redis, Kafka, ScyllaDB in Compose; k6 in
+# Compose (cpuset 5-9, which overlaps ScyllaDB's cores 5-6: latencies are for comparison between the two stores in the
+# same run, not capacity). Load: open model, 300 requests/s, 10 s warm-up + 60 s, 40 items per request.
+# Each "window" line covers one whole k6 run (warm-up included); reads_* count cache MISSES served by each store.
+# Store-read p50/p99 come from the app's histogram buckets (linear inside a bucket, as histogram_quantile).
+# Shadow errors in shadow-0: 270. app.log has 20 of them (the log is limited to 10/s), all NewStoreUnavailableException
+# "ScyllaDB is not connected (yet)", between 22:16:36.422 and 22:16:37.047, right after the switch to DUAL_OLD_PRIMARY
+# (the connection opens lazily, in the background); none logged afterwards. The cause of the other 250 is not
+# recorded by the counter: [UNVERIFIED] that they are the same, though no other window had a single shadow error.
+DRILL 22:16:24 code ac85694 harness_dirty=0 rate=300/s events=5000
+DRILL 22:16:25 host Apple M4, 10 cores, 16 GB; Docker 29.9.3
+DRILL 22:16:28 discount-service ready after 3s; flyway 12; strategy OLD_ONLY; new-store-reads 0% shadow=false
+DRILL 22:16:28 REFUSED reads on ScyllaDB under OLD_ONLY: ERROR:  new-store-reads rollout_pct 10: ScyllaDB is not written under OLD_ONLY; switch to DUAL_OLD_PRIMARY first
+DRILL 22:16:28 REFUSED a raise before any parity-scan finished: ERROR:  new-store-reads rollout_pct 0 -> 10: no parity-scan has finished; run parity-scan first
+DRILL 22:17:46 shadow-0 RESULT window reads_postgres=11392 reads_scylla=0 scylla_share=0.00% postgres_p50_ms=0.51 postgres_p99_ms=1.39 scylla_p50_ms=n/a scylla_p99_ms=n/a fallback_not_connected=0 fallback_error=0 shadow_comparisons=11122 shadow_mismatches=[] shadow_errors=270 shadow_skipped=0 cache_hit=9603 cache_miss=11392 cache_negative_hit=0 cache_error=0 http_5xx=0
+DRILL 22:17:46 shadow-0 k6 RESULT run=cutover-drill-1-shadow-0 mode=steady rate=300/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.89 p90=1.37 p95=1.55 p99=2.31 p99.9=5.27 max=16.12|RESULT throughput=300.02/s (count / 60 s) requests=18001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 22:19:56 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=126 exit=0
+DRILL 22:19:56 recorded: 1 PASS finished 2026-12-01 16:49:54.666469+00
+DRILL 22:20:03 new-store-reads -> 1% (the instance follows within about 5 s)
+DRILL 22:21:15 at-1 RESULT window reads_postgres=9473 reads_scylla=101 scylla_share=1.05% postgres_p50_ms=0.51 postgres_p99_ms=1.17 scylla_p50_ms=0.53 scylla_p99_ms=3.14 fallback_not_connected=0 fallback_error=0 shadow_comparisons=9574 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 cache_hit=11426 cache_miss=9574 cache_negative_hit=0 cache_error=0 http_5xx=0
+DRILL 22:21:15 at-1 k6 RESULT run=cutover-drill-1-at-1 mode=steady rate=300/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=1.00 p90=1.58 p95=1.86 p99=4.58 p99.9=44.36 max=100.67|RESULT throughput=300.02/s (count / 60 s) requests=18001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 22:23:21 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=122 exit=0
+DRILL 22:23:22 recorded: 2 PASS finished 2026-12-01 16:53:19.853156+00
+DRILL 22:23:29 new-store-reads -> 10% (the instance follows within about 5 s)
+DRILL 22:23:29 REFUSED NEW_ONLY while 10% of reads are on ScyllaDB: ERROR:  NEW_ONLY would stop writing PostgreSQL while new-store-reads is at rollout_pct 10; cut reads over to 100 first
+DRILL 22:24:40 at-10 RESULT window reads_postgres=7903 reads_scylla=1060 scylla_share=11.83% postgres_p50_ms=0.50 postgres_p99_ms=0.99 scylla_p50_ms=0.52 scylla_p99_ms=1.43 fallback_not_connected=0 fallback_error=0 shadow_comparisons=8963 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 cache_hit=12039 cache_miss=8963 cache_negative_hit=0 cache_error=0 http_5xx=0
+DRILL 22:24:40 at-10 k6 RESULT run=cutover-drill-1-at-10 mode=steady rate=300/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.93 p90=1.44 p95=1.57 p99=2.33 p99.9=4.53 max=7.66|RESULT throughput=300.02/s (count / 60 s) requests=18001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 22:26:43 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=118 exit=0
+DRILL 22:26:43 recorded: 3 PASS finished 2026-12-01 16:56:41.23555+00
+DRILL 22:26:50 new-store-reads -> 50% (the instance follows within about 5 s)
+DRILL 22:28:01 at-50 RESULT window reads_postgres=5395 reads_scylla=5722 scylla_share=51.47% postgres_p50_ms=0.51 postgres_p99_ms=2.75 scylla_p50_ms=0.52 scylla_p99_ms=3.37 fallback_not_connected=0 fallback_error=0 shadow_comparisons=11117 shadow_mismatches=[STALE_IN_NEW/transient=1] shadow_errors=0 shadow_skipped=0 cache_hit=9884 cache_miss=11117 cache_negative_hit=0 cache_error=0 http_5xx=0
+DRILL 22:28:01 at-50 k6 RESULT run=cutover-drill-1-at-50 mode=steady rate=300/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=1.00 p90=1.53 p95=1.69 p99=2.82 p99.9=6.12 max=17.28|RESULT throughput=300.02/s (count / 60 s) requests=18001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 22:28:02 events: 5000 produced, 5000 applied (before: 0); outbox pending 0
+DRILL 22:30:01 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=115 exit=0
+DRILL 22:30:01 recorded: 4 PASS finished 2026-12-01 16:59:59.334078+00
+DRILL 22:30:08 new-store-reads -> 100% (the instance follows within about 5 s)
+DRILL 22:31:19 at-100 RESULT window reads_postgres=0 reads_scylla=10443 scylla_share=100.00% postgres_p50_ms=n/a postgres_p99_ms=n/a scylla_p50_ms=0.50 scylla_p99_ms=1.00 fallback_not_connected=0 fallback_error=0 shadow_comparisons=10443 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 cache_hit=10558 cache_miss=10443 cache_negative_hit=0 cache_error=0 http_5xx=0
+DRILL 22:31:19 at-100 k6 RESULT run=cutover-drill-1-at-100 mode=steady rate=300/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=1.01 p90=1.52 p95=1.65 p99=2.58 p99.9=5.46 max=18.53|RESULT throughput=300.02/s (count / 60 s) requests=18001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 22:31:19 REFUSED OLD_ONLY while every read is on ScyllaDB: ERROR:  OLD_ONLY would stop writing ScyllaDB while new-store-reads is at rollout_pct 100; set it to 0 first
+DRILL 22:31:50 rollback: new-store-reads -> 0% (scylla reads served so far: 21296)
+DRILL 22:32:04 rollback: last ScyllaDB-served read 3.8 s after the UPDATE (polled every 0.5 s; quiet for 10 s after)
+DRILL 22:32:31 rollback RESULT window reads_postgres=5674 reads_scylla=4447 scylla_share=43.94% postgres_p50_ms=0.50 postgres_p99_ms=0.99 scylla_p50_ms=0.51 scylla_p99_ms=2.16 fallback_not_connected=0 fallback_error=0 shadow_comparisons=10121 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 cache_hit=10877 cache_miss=10121 cache_negative_hit=0 cache_error=0 http_5xx=0
+DRILL 22:32:31 rollback k6 RESULT run=cutover-drill-1-rollback mode=steady rate=300/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.97 p90=1.51 p95=1.70 p99=2.80 p99.9=6.26 max=12.42|RESULT throughput=300.02/s (count / 60 s) requests=18001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 22:34:29 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=114 exit=0
+DRILL 22:34:30 recorded: 5 PASS finished 2026-12-01 17:04:27.871014+00
+DRILL 22:34:30 done: strategy OLD_ONLY; new-store-reads 0% shadow=false; scans recorded 5 (PASS,PASS,PASS,PASS,PASS)
