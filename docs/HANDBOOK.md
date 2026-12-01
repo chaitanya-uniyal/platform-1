@@ -43,7 +43,7 @@ Rollout: UPDATE feature_flags (rollout_pct, shadow) → every instance within ab
 analysis/ab_analysis.py: exposures + orders (CSV) ──► SRM check ──► two-proportion z-test
 Load (Phase 8, Compose profile `load`): k6 (open model, Zipf users, 40 items; cores 5-9) ──► app (image per commit,
   1 core) ──► Prometheus (5 s) ──► Grafana; run.sh: VALID/INVALID per run; ab.sh: interleaved A/B; StallProbe per core
-CI: .github/workflows/ci.yml (build, all tests, JaCoCo floor 93% lines / 78% branches, Python tests, image), never run on GitHub
+CI: .github/workflows/ci.yml (build, all tests, JaCoCo floor 93% lines / 78% branches, Python tests, image); first GitHub run failed (Open issues)
 Initiative 2 (in progress): migration-toolkit (command line) ── seed ──COPY, one transaction──► entitlements + known_users
   (5,000,000 SYNTHETIC usr-* users, Zipf s = 1.0 activity)
   scylla-migrate ──► ScyllaDB discount.entitlements (key user_id; every write USING TIMESTAMP = version; LOCAL_QUORUM)
@@ -3194,7 +3194,7 @@ plan's later phases (Phase 6 onward) were not pulled forward. Final table (rows 
 | Issue | Impact | Where |
 |---|---|---|
 | Single-flight is per JVM | Kept by decision (sweep): N instances cost at most N database loads per cold key per TTL, spread by jitter; a distributed lock would add a Redis round trip to every miss to save cheap point reads | Phase 3 |
-| CI (`.github/workflows/ci.yml`) has never run on GitHub: the repo has no remote | Waiting for the user: a GitHub repository URL (then: add the remote, push, read the Actions run) | Phase 8 |
+| CI (`.github/workflows/ci.yml`) **fails on GitHub**. Remote `origin` = github.com/chaitanya-uniyal/platform-1 (public); `main` force-pushed over GitHub's placeholder "Initial commit" (user's choice, 2026-12-01). First run 46669241661 on 8e1b9b8: step "Build and test" (`mvn -B verify`) failed after 8 min 29 s (14:36:10Z-14:44:39Z), annotation only "Process completed with exit code 1."; Python, promtool and image steps skipped; a `jacoco-report` artifact (850,485 bytes) was uploaded. Cause unknown: the job log and artifacts need an authenticated GitHub client (`curl .../actions/jobs/142719593177/logs` → 403 "Must have admin rights to Repository."; `gh` is not installed). Also warned: setup-java@v4 deprecated (use v5), Node 20 actions | Waiting for the user: `gh` + `gh auth login`, or the failing part of the log | Phase 8 |
 | Seconds-long tail stalls on one core at 3,000/s (metastable overload); trigger [UNVERIFIED] (JIT/GC bursts are candidates; the audit showed the extra CPU is in request threads, not JIT or GC threads, and that Redis timeouts and deoptimisation deepen but do not start a freeze) | Capacity within the p99 SLO is noisy (2× between two runs of one build); production needs headroom, load shedding and more cores | Phase 8 |
 | No load shedding or concurrency limit: under overload requests queue in Tomcat (up to 200 threads) instead of being rejected fast | Owner: Initiative 4 (overload scenarios). Changing overload behaviour now would invalidate the Phase 8 measurements | Phase 8 / Initiative 4 |
 | The load generator's own limit is about 5,300-5,500/s (k6 at 60% of 5 cores); the fixed build's ceiling is above what was reached ([TBD]) | Capacity above 6,000/s cannot be measured on this laptop | Phase 8 |
