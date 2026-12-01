@@ -43,7 +43,7 @@ Rollout: UPDATE feature_flags (rollout_pct, shadow) → every instance within ab
 analysis/ab_analysis.py: exposures + orders (CSV) ──► SRM check ──► two-proportion z-test
 Load (Phase 8, Compose profile `load`): k6 (open model, Zipf users, 40 items; cores 5-9) ──► app (image per commit,
   1 core) ──► Prometheus (5 s) ──► Grafana; run.sh: VALID/INVALID per run; ab.sh: interleaved A/B; StallProbe per core
-CI: .github/workflows/ci.yml (build, all tests, JaCoCo floor 93% lines / 78% branches, Python tests, image); first GitHub run failed (Open issues)
+CI: .github/workflows/ci.yml (build, all tests, JaCoCo floor 93% lines / 78% branches, Python tests, promtool, image), green on GitHub
 Initiative 2 (in progress): migration-toolkit (command line) ── seed ──COPY, one transaction──► entitlements + known_users
   (5,000,000 SYNTHETIC usr-* users, Zipf s = 1.0 activity)
   scylla-migrate ──► ScyllaDB discount.entitlements (key user_id; every write USING TIMESTAMP = version; LOCAL_QUORUM)
@@ -1358,7 +1358,7 @@ Easy to get wrong:
   - `probe.sh`, `stall_timeline.py`, `freeze_recovery.py`.
   - `run.sh FREEZE_MS`, a failure injection that `docker pause`s the app.
 - **CI**: `.github/workflows/ci.yml` runs build, all tests, the coverage floor (JaCoCo: 93% lines, 78% branches), the
-  Python analysis tests, and the image build. actionlint passes and every step was replayed locally in a fresh clone (audit, 2026-11-28); GitHub's runner itself is [UNVERIFIED] (no remote).
+  Python analysis tests, and the image build. actionlint passes and every step was replayed locally in a fresh clone (audit, 2026-11-28); GitHub's runner itself is [UNVERIFIED] (no remote). Resolved 2026-12-01: first green run on GitHub (see "Follow-up: the first GitHub Actions runs" in the open-issue sweep).
 
 ### Why it exists
 The plan's latency budget is "tens of milliseconds" on every page view, for 40 products at a time. A unit test cannot
@@ -1635,7 +1635,7 @@ run (`smoke-review-1`, 2026-11-27 23:04 IST, with probes and a 500 ms freeze): t
   logs, and per-instance CPU metrics across many instances. The mitigations would be headroom (scale out before
   about 50-60% CPU), load shedding (a concurrency limit that rejects fast), and more cores per instance. None is
   built here.
-- **CI has never run on GitHub** (no remote): lint and a local replay of every step pass (audit, 2026-11-28); the runner itself is [UNVERIFIED].
+- **CI has never run on GitHub** (no remote): lint and a local replay of every step pass (audit, 2026-11-28); the runner itself is [UNVERIFIED]. Resolved 2026-12-01: first green run on GitHub (see "Follow-up: the first GitHub Actions runs" in the open-issue sweep).
 - **No soak test** (hours at a steady rate, for leaks and slow drifts), no multi-instance test, no test against a
   real Redis cluster or a database at production size.
 - **What the numbers show is the mechanism**, not production capacity.
@@ -1715,7 +1715,7 @@ Easy to get wrong:
 
 **What production would add.** Covered per phase under "Where it differs from production". In short: many instances
 and real traffic, an admin API with an audit trail for flags, experiments and campaigns, automated canary analysis, a
-circuit breaker, reconciliation jobs, and CI that has actually run.
+circuit breaker, reconciliation jobs, and CI that has actually run (it has since 2026-12-01).
 
 ---
 
@@ -1855,7 +1855,7 @@ L = actionlint; C = CI replayed locally; F = fresh-volume check; G = code or doc
 | - | Infra: Docker Compose services (postgres, redis, kafka, app, prometheus, grafana, k6) | infra/docker-compose.yml | fresh_volume_check.sh (a whole copy of the stack up and down) | F | **VERIFIED** |
 | - | Infra: Prometheus scrape config and Grafana dashboard | infra/prometheus/prometheus.yml, infra/grafana/** | LoadMetricsIT#theBottleneckSeriesAreExported; Prometheus answered the run's queries | T,F | **VERIFIED** |
 | - | Infra: Dockerfile | discount-service/Dockerfile (layered, non-root) | CI step 'Container image builds' | C | **VERIFIED** |
-| - | Infra: GitHub Actions CI with a coverage floor | .github/workflows/ci.yml; discount-service/pom.xml JaCoCo check 0.93 / 0.78 | - | L,C | **PARTIAL**: Lint and a local replay of every step pass; it has never run on GitHub's runners (no remote) |
+| - | Infra: GitHub Actions CI with a coverage floor | .github/workflows/ci.yml; discount-service/pom.xml JaCoCo check 0.93 / 0.78 | - | L,C | **PARTIAL**: Lint and a local replay of every step pass; it has never run on GitHub's runners (no remote). **DONE 2026-12-01**: run 46678844118 green |
 | - | CLAUDE.md: health/readiness endpoints, graceful shutdown | application.yml (server.shutdown graceful, probes enabled) | DiscountControllerTest#probesAndMetricsAreExposed | T | **VERIFIED** |
 | - | CLAUDE.md: structured logging with correlation IDs | web/CorrelationIdFilter (MDC), application-prod.yml (ECS JSON) | DiscountControllerTest#returnsCorrelationIdHeader, #unsafeCorrelationIdIsReplaced, ShadowComparatorTest#theCorrelationIdFollowsTheComparisonToItsThread | T | **VERIFIED** |
 | - | CLAUDE.md: RFC 7807 problem-details errors | web/ApiExceptionHandler | DiscountControllerTest#rejectsMalformedJson, RedemptionControllerTest#unknownCampaignIs404 | T | **VERIFIED** |
@@ -2946,7 +2946,7 @@ plan's later phases (Phase 6 onward) were not pulled forward. Final table (rows 
 | Narrowed, still [UNVERIFIED] | 26 (the commit-log hypothesis does not hold) |
 | Owned by a later phase | 37, 40 (I2 P6); 18 (I2 P7); 32, 45 (I2 P8); 14, 27, 34, 39 (Initiative 4); 38 (decommission) |
 | Stays open, with the reason in the table | 11 (kept by decision), 13, 15, 23, 28, 29, 30 (hardware, no real traffic), 33, 36 (scale), 47, 49, 51, 55 (beyond the plan), 54 (design trade-off), 43 (the user's editor) |
-| Waiting for the user | 12 (a GitHub repository URL) |
+| Waiting for the user | 12 (a GitHub repository URL; resolved 2026-12-01, see the follow-up below) |
 
 **What changed, in one line each** (details in the commits):
 - Budgets: a Redis reload now subtracts reservations still in flight; `RedisBudgetGuard` refuses spends on an
@@ -3047,6 +3047,52 @@ plan's later phases (Phase 6 onward) were not pulled forward. Final table (rows 
 | No circuit breaker on the order service (bulkhead and timeouts only) | `CircuitBreaker`: 5 failures in a row open it for 5 s, then one trial | 82dbdac |
 | The shadow fills Redis (cache-aside) for legacy-served users | The shadow uses `EntitlementReader.peek` (no cache fill) | 7597bae |
 | `cause=unexpected` mixes real bugs with ordinary consumer lag | An unexplained mismatch is re-read after 10 s: caught up = `cause=lag`, else `unexpected` | 7597bae |
+
+### Follow-up: the first GitHub Actions runs (2026-12-01)
+
+**What happened.** The user created github.com/chaitanya-uniyal/platform-1 (public). GitHub had made a placeholder
+"Initial commit" (a README with `# platform-1`), unrelated to our history; the user chose to force-push over it
+(`git push --force-with-lease=main:5809919... -u origin main`). Before pushing: no secrets in history (only the local
+Compose password `discount`), no blob over 2.7 MB.
+
+**Run 1 failed** (46669241661 on 8e1b9b8): "Build and test" failed after 8 min 29 s; migration-core and
+discount-service passed, migration-toolkit had `Tests run: 41, Failures: 0, Errors: 2`, both in `SeedApplicationIT`:
+```
+Caused by: org.springframework.beans.factory.BeanCreationException: Error creating bean with name 'cassandraHealthContributor'
+  ... Factory method 'cassandraSession' threw exception with message: Could not reach any contact point, make sure you've
+  provided valid addresses ... Node(endPoint=localhost/127.0.0.1:9042 ...): ... Connection refused
+```
+Reading the log took two detours: without a login the API refuses job logs (`403 "Must have admin rights to
+Repository."`), and `gh` was not installed (the user installed it and ran `gh auth login`; then
+`gh run view 46669241661 --log-failed`).
+
+**Wrong assumption.** The toolkit's `application.yml` said the CQL session "is created only when a command uses it".
+Half true: Spring Boot's `cassandraSession` bean is `@Lazy` and every command fetches it through `ObjectProvider`, but
+the actuator (added in I2 Phase 5, 2e09ee6, for `/metrics`) also registers a Cassandra health contributor, which needs
+the session at start-up. So every command, including `seed`, which uses only PostgreSQL, refused to start without
+ScyllaDB. Every local run passed because the Compose ScyllaDB listens on localhost:9042: the test depended on the
+laptop without saying so.
+
+**Reproduced, then fixed.** Before: `SCYLLA_CONTACT_POINTS=127.0.0.1:1 mvn ... -Dit.test=SeedApplicationIT` failed with
+the same cause chain as CI. Fix (5b30e28): `management.health.defaults.enabled: false` (the toolkit runs with
+`web-application-type: none`, so nothing ever served a health endpoint; the contributors only cost connections), and
+`SeedApplicationIT` now sets `spring.cassandra.contact-points=127.0.0.1:1` itself, so it proves `seed` starts without
+ScyllaDB whatever runs on the machine. After: `Tests run: 2, Failures: 0, Errors: 0`.
+
+**CI hygiene** (4dcff64). Run 1 warned that `setup-java@v4` is deprecated and that three actions target Node 20. Now
+`checkout@v7`, `setup-java@v6`, `upload-artifact@v7` (each checked: `using: node24`, our inputs unchanged; actionlint
+1.7.7 passes). A failing run now uploads the Surefire and Failsafe reports (`test-reports` artifact).
+
+**Run 2 green** (46678844118 on 4dcff64, ubuntu-24.04): every step succeeded in 7 min 30 s, no annotations. Tests:
+migration-core 10 + 12, discount-service 190 + 117, migration-toolkit 38 + 41, all coverage checks met; Python
+`Ran 18 tests ... OK`; promtool `SUCCESS`; image built. The same commit locally (`mvn -B clean verify` in a fresh git
+worktree, 2026-12-01 20:49-20:54 IST, Apple M4): the same counts, BUILD SUCCESS; coverage from the JaCoCo CSVs:
+migration-core 96.10% lines / 97.73% branches, discount-service 93.85% / 82.40%, migration-toolkit 94.72% / 93.64%.
+
+**Defend it.** "Why did it pass locally?" The test reached a real service that only the laptop had; a hermetic test
+names every dependency it needs (Testcontainers) and points the ones it must not need at an address where nothing
+listens. "Why not just start ScyllaDB in the test?" Because `seed` must not need it: starting it would hide the bug
+the test now guards against.
 
 ---
 
@@ -3194,7 +3240,6 @@ plan's later phases (Phase 6 onward) were not pulled forward. Final table (rows 
 | Issue | Impact | Where |
 |---|---|---|
 | Single-flight is per JVM | Kept by decision (sweep): N instances cost at most N database loads per cold key per TTL, spread by jitter; a distributed lock would add a Redis round trip to every miss to save cheap point reads | Phase 3 |
-| CI (`.github/workflows/ci.yml`) **fails on GitHub**. Remote `origin` = github.com/chaitanya-uniyal/platform-1 (public); `main` force-pushed over GitHub's placeholder "Initial commit" (user's choice, 2026-12-01). First run 46669241661 on 8e1b9b8: step "Build and test" (`mvn -B verify`) failed after 8 min 29 s (14:36:10Z-14:44:39Z), annotation only "Process completed with exit code 1."; Python, promtool and image steps skipped; a `jacoco-report` artifact (850,485 bytes) was uploaded. Cause unknown: the job log and artifacts need an authenticated GitHub client (`curl .../actions/jobs/142719593177/logs` → 403 "Must have admin rights to Repository."; `gh` is not installed). Also warned: setup-java@v4 deprecated (use v5), Node 20 actions | Waiting for the user: `gh` + `gh auth login`, or the failing part of the log | Phase 8 |
 | Seconds-long tail stalls on one core at 3,000/s (metastable overload); trigger [UNVERIFIED] (JIT/GC bursts are candidates; the audit showed the extra CPU is in request threads, not JIT or GC threads, and that Redis timeouts and deoptimisation deepen but do not start a freeze) | Capacity within the p99 SLO is noisy (2× between two runs of one build); production needs headroom, load shedding and more cores | Phase 8 |
 | No load shedding or concurrency limit: under overload requests queue in Tomcat (up to 200 threads) instead of being rejected fast | Owner: Initiative 4 (overload scenarios). Changing overload behaviour now would invalidate the Phase 8 measurements | Phase 8 / Initiative 4 |
 | The load generator's own limit is about 5,300-5,500/s (k6 at 60% of 5 cores); the fixed build's ceiling is above what was reached ([TBD]) | Capacity above 6,000/s cannot be measured on this laptop | Phase 8 |

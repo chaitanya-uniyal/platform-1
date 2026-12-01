@@ -1,10 +1,10 @@
 # Handoff
 
-**Status (2026-12-01):** Initiative 1 is done. Initiative 2, Phases 1-5 are done. The open-issue sweep the user asked
-for after Phase 5 is done (HANDBOOK section "Open-issue sweep", before the Glossary). **Waiting for two things from the
-user:** (1) "go" before Initiative 2, Phase 6 ("Read cutover controller"); (2) a GitHub repository URL for open issue
-"CI has never run on GitHub" (then: `git remote add origin <url>`, push main, read the Actions run with `gh`). Do not
-start Phase 6 without "go".
+**Status (2026-12-01):** Initiative 1 is done. Initiative 2, Phases 1-5 are done, plus the open-issue sweep. CI now
+runs on GitHub (remote `origin` = github.com/chaitanya-uniyal/platform-1, public; `gh` installed and logged in):
+run 1 failed (`SeedApplicationIT` needed ScyllaDB through the actuator's health contributor), fixed in 5b30e28, run
+46678844118 on 4dcff64 is green (HANDBOOK "Follow-up: the first GitHub Actions runs"). **Waiting for the user's "go"**
+before Initiative 2, Phase 6 ("Read cutover controller"). Do not start Phase 6 without "go".
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` step by step, at production quality, so the user can
 explain and defend every part. Order: Initiative 1 (done), then 2 (in progress), then 3a, then 4. Ask before the
@@ -15,8 +15,8 @@ the status table; Initiative 2 sections after the "Initiative 1 completion audit
 Open issues). Raw data: `docs/data/` (`i2-phase-<n>-...`, `sweep-...`). Initiative 1 study book and interview guide:
 `docs/initiative-1-notes/`, `docs/initiative-1-interview-guide/`.
 
-**State of the code** (last commit dd897d3; clean `mvn -B clean verify` at 70ee12d, 2026-11-30 23:42 IST, in a git
-worktree: migration-core 10 + 12; discount-service 190 + 117, 93.85% lines / 82.40% branches; migration-toolkit 38 + 41,
+**State of the code** (clean `mvn -B clean verify` at 4dcff64, 2026-12-01 20:54 IST, in a git worktree, and green on
+GitHub: migration-core 10 + 12; discount-service 190 + 117, 93.85% lines / 82.40% branches; migration-toolkit 38 + 41,
 94.72% / 93.64%; 18 Python tests OK; promtool rule tests SUCCESS).
 - `migration-core` (library): `EntitlementRow`, `RowComparison` (5 classes incl. `MISSING_IN_OLD`), `RepeatTiers` (the
   one copy of the tier thresholds), `ScyllaEntitlementStore`, CQL migrations V1/V2, the `TestScylla` test-jar.
@@ -30,8 +30,9 @@ worktree: migration-core 10 + 12; discount-service 190 + 117, 93.85% lines / 82.
   runs. `CqlWritersTest` pins down who may write ScyllaDB's entitlements table.
 - infra: Compose (Kafka now 3.9.1), Prometheus job `migration-toolkit` + `rules.yml`/`rules_test.yml`, Grafana
   dashboards `discount-load` and `migration-parity`, `infra/parity/parity_drill.sh`, `infra/kafka/dlt_replay.sh`.
-- CI (`.github/workflows/ci.yml`): build + all tests + coverage floors, Python tests, promtool, image. Never run on
-  GitHub (no remote yet).
+- CI (`.github/workflows/ci.yml`): build + all tests + coverage floors, Python tests, promtool, image; `test-reports`
+  artifact on failure. Green on GitHub. Read a run with `gh run view <id> --log-failed`; push `main` after each
+  committed step and check the run.
 
 **Build outside VS Code's reach.** The editor's Java extension compiles into the same `target/classes` and has written
 broken classes there before.
@@ -56,7 +57,7 @@ broken classes there before.
 only an exit code); guard `NEW_ONLY` until reads are cut over; shadow reads should compare with
 `ParityComparer`/`RowComparison` so "different" means the same everywhere.
 
-**Next action:** wait for "go" (or the repository URL). On "go": read Initiative 2, Phase 6 in `docs/PLAN.md`, add
+**Next action:** wait for "go". On "go": read Initiative 2, Phase 6 in `docs/PLAN.md`, add
 `## Initiative 2, Phase 6` with a `> WORK IN PROGRESS` marker to the HANDBOOK (after the sweep section), and follow the
 loop: announce, build, test, commit. Watch the 16 GB of RAM: run only the stores a step needs.
 
