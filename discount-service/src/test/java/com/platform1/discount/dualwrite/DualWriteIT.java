@@ -15,6 +15,7 @@ import com.platform1.discount.migration.TestScylla;
 import com.platform1.discount.migration.entitlement.EntitlementRow;
 import com.platform1.discount.migration.scylla.CqlMigrator;
 import com.platform1.discount.migration.scylla.ScyllaEntitlementStore;
+import com.platform1.discount.support.MigrationSteps;
 import com.platform1.discount.support.TestcontainersConfig;
 import java.time.Duration;
 import java.time.Instant;
@@ -75,9 +76,9 @@ class DualWriteIT {
         jdbc.sql("DELETE FROM entitlement_outbox").update();
     }
 
+    /** Through the allowed steps (V12): NEW_ONLY needs every read on ScyllaDB first. */
     void use(WriteStrategy s) {
-        jdbc.sql("UPDATE migration_settings SET setting_value = :v, updated_at = now() WHERE setting_key = 'entitlement-write-strategy'")
-                .param("v", s.name()).update();
+        new MigrationSteps(jdbc).moveTo(s, s == WriteStrategy.NEW_ONLY ? 100 : 0, false);
         strategy.invalidate();
         assertThat(strategy.current()).isEqualTo(s);
     }

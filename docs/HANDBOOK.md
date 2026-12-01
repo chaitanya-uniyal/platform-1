@@ -3096,6 +3096,23 @@ the test now guards against.
 
 ---
 
+## Initiative 2, Phase 6: Read cutover controller
+
+> WORK IN PROGRESS (started 2026-12-01). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+
+**WIP notes**
+- Wrong assumption (V12 guards): I expected the strategy guard and the read-percentage guard to need a shared
+  advisory lock against write skew, and wrote `ReadCutoverGuardIT.aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass`
+  to prove it. With the advisory lock removed (scratch copy only) the test still PASSED: each guard already read the
+  other table's row `FOR SHARE`, which makes the second transaction wait for the first's row lock, and READ COMMITTED
+  then re-reads the committed row. With the `FOR SHARE` removed as well, it failed:
+  `mvn -B -pl discount-service -am verify ... -Dit.test=ReadCutoverGuardIT` →
+  `ReadCutoverGuardIT.aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass ... <<< FAILURE!`
+  `Expecting code to raise a throwable.` (line 147: B's `rollout_pct = 50` committed within 500 ms while A's
+  `NEW_ONLY` was still uncommitted). The advisory lock was dropped; the row locks are the mechanism.
+
+---
+
 ## Glossary
 
 | Term | Meaning |
