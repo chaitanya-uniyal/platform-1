@@ -1,5 +1,6 @@
 package com.platform1.discount.dualwrite;
 
+import com.platform1.discount.cache.CachingEntitlementReader;
 import com.platform1.discount.entitlement.Entitlement;
 import com.platform1.discount.entitlement.EntitlementRepository;
 import com.platform1.discount.entitlement.RepeatTier;
@@ -41,6 +42,7 @@ public class DualWriteEntitlementRepository implements DisposableBean {
     private final ScyllaConnection scylla;
     private final EntitlementOutbox outbox;
     private final MeterRegistry metrics;
+    private final CachingEntitlementReader cache;
     // Small and bounded: after-commit deliveries only delete outbox rows; when it is full the relay takes over.
     private final ThreadPoolExecutor afterCommit = new ThreadPoolExecutor(1, 2, 30, TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(10_000), r -> {
@@ -50,11 +52,12 @@ public class DualWriteEntitlementRepository implements DisposableBean {
             }, new ThreadPoolExecutor.DiscardPolicy());
 
     public DualWriteEntitlementRepository(EntitlementRepository old, ScyllaConnection scylla, EntitlementOutbox outbox,
-                                          MeterRegistry metrics) {
+                                          MeterRegistry metrics, CachingEntitlementReader cache) {
         this.old = old;
         this.scylla = scylla;
         this.outbox = outbox;
         this.metrics = metrics;
+        this.cache = cache;
     }
 
     /** The current entitlement from the store that is the source of truth under {@code strategy}. */
@@ -107,7 +110,11 @@ public class DualWriteEntitlementRepository implements DisposableBean {
         }
     }
 
-    /** After commit: try ScyllaDB now; on success the outbox row is not needed any more. */
+    /**
+ * After commit: try ScyllaDB now; on success the outbox row is not needed any more, and the user's cache entry is
+ * evicted again: the consumer evicted it at the commit, but a ScyllaDB-routed miss between that and this delivery
+ * cached ScyllaDB's older row (read cutover, Phase 6).
+ */
     private void deliver(long outboxId, EntitlementRow row) {
         Optional<ScyllaEntitlementStore> store = scylla.store();
         if (store.isEmpty()) {
@@ -117,6 +124,8 @@ public class DualWriteEntitlementRepository implements DisposableBean {
         store.get().upsertAsync(row).whenCompleteAsync((ok, error) -> {
             if (error == null) {
                 outbox.delete(outboxId);
+                cache.invalidate(row.userId());   // a read in the gap may have cached ScyllaDB's older row
+
                 metrics.counter("entitlement.dualwrite.new", "path", "after-commit", "result", "ok").increment();
             } else {
                 metrics.counter("entitlement.dualwrite.new", "path", "after-commit", "result", "failed").increment();

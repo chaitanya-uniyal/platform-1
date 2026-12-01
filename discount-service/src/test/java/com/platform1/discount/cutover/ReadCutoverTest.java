@@ -12,7 +12,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.DriverTimeoutException;
-import com.platform1.discount.cutover.ReadCutover.Store;
 import com.platform1.discount.dualwrite.NewStoreUnavailableException;
 import com.platform1.discount.dualwrite.ScyllaConnection;
 import com.platform1.discount.dualwrite.WriteStrategy;
@@ -20,6 +19,7 @@ import com.platform1.discount.dualwrite.WriteStrategySwitch;
 import com.platform1.discount.entitlement.Entitlement;
 import com.platform1.discount.entitlement.EntitlementRepository;
 import com.platform1.discount.entitlement.RepeatTier;
+import com.platform1.discount.entitlement.SourceStore;
 import com.platform1.discount.migration.entitlement.EntitlementRow;
 import com.platform1.discount.migration.scylla.ScyllaEntitlementStore;
 import com.platform1.discount.rollout.FeatureFlags;
@@ -59,7 +59,11 @@ class ReadCutoverTest {
         when(old.find("u1")).thenReturn(Optional.of(inPostgres));
     }
 
-    double served(Store s) {
+    Optional<Entitlement> read(String u) {
+        return cutover.load(u, cutover.storeFor(u));   // as the cache calls it on a miss
+    }
+
+    double served(SourceStore s) {
         return metrics.timer("entitlement.store.read", "store", s.name().toLowerCase()).count();
     }
 
@@ -70,7 +74,7 @@ class ReadCutoverTest {
     static Set<String> routedToScylla(int pct) {
         FlagState flag = new FlagState(pct, false);
         return IntStream.range(0, 20_000).mapToObj(i -> "usr-" + i)
-                .filter(u -> ReadCutover.route(u, WriteStrategy.DUAL_OLD_PRIMARY, flag) == Store.SCYLLA)
+                .filter(u -> ReadCutover.route(u, WriteStrategy.DUAL_OLD_PRIMARY, flag) == SourceStore.SCYLLA)
                 .collect(Collectors.toSet());
     }
 
@@ -91,10 +95,10 @@ class ReadCutoverTest {
     void theStrategyWinsOverTheFlag() {
         FlagState all = new FlagState(100, false), none = new FlagState(0, false);
 
-        assertThat(ReadCutover.route("u1", WriteStrategy.OLD_ONLY, all)).isEqualTo(Store.POSTGRES);   // ScyllaDB not written
-        assertThat(ReadCutover.route("u1", WriteStrategy.NEW_ONLY, none)).isEqualTo(Store.SCYLLA);    // PostgreSQL not written
-        assertThat(ReadCutover.route("u1", WriteStrategy.DUAL_NEW_PRIMARY, all)).isEqualTo(Store.SCYLLA);
-        assertThat(ReadCutover.route("u1", WriteStrategy.DUAL_NEW_PRIMARY, none)).isEqualTo(Store.POSTGRES);
+        assertThat(ReadCutover.route("u1", WriteStrategy.OLD_ONLY, all)).isEqualTo(SourceStore.POSTGRES);   // ScyllaDB not written
+        assertThat(ReadCutover.route("u1", WriteStrategy.NEW_ONLY, none)).isEqualTo(SourceStore.SCYLLA);    // PostgreSQL not written
+        assertThat(ReadCutover.route("u1", WriteStrategy.DUAL_NEW_PRIMARY, all)).isEqualTo(SourceStore.SCYLLA);
+        assertThat(ReadCutover.route("u1", WriteStrategy.DUAL_NEW_PRIMARY, none)).isEqualTo(SourceStore.POSTGRES);
     }
 
     @Test
@@ -103,12 +107,12 @@ class ReadCutoverTest {
         when(connection.requireStore()).thenReturn(scylla);
         when(scylla.find("u1")).thenReturn(Optional.of(inScylla));
 
-        assertThat(cutover.load("u1")).hasValueSatisfying(e -> {
+        assertThat(read("u1")).hasValueSatisfying(e -> {
             assertThat(e.repeatTier()).isEqualTo(RepeatTier.GOLD);
             assertThat(e.version()).isEqualTo(5);
         });
-        assertThat(served(Store.SCYLLA)).isEqualTo(1);
-        assertThat(served(Store.POSTGRES)).isZero();
+        assertThat(served(SourceStore.SCYLLA)).isEqualTo(1);
+        assertThat(served(SourceStore.POSTGRES)).isZero();
         verify(old, never()).find("u1");
     }
 
@@ -116,8 +120,8 @@ class ReadCutoverTest {
     void atZeroNothingTouchesScylla() {
         given(WriteStrategy.DUAL_OLD_PRIMARY, 0);
 
-        assertThat(cutover.load("u1")).contains(inPostgres);
-        assertThat(served(Store.POSTGRES)).isEqualTo(1);
+        assertThat(read("u1")).contains(inPostgres);
+        assertThat(served(SourceStore.POSTGRES)).isEqualTo(1);
         verify(connection, never()).requireStore();
     }
 
@@ -125,14 +129,14 @@ class ReadCutoverTest {
     void whileBothStoresAreWrittenAScyllaFailureFallsBackToPostgres() {
         given(WriteStrategy.DUAL_NEW_PRIMARY, 100);
         when(connection.requireStore()).thenThrow(new NewStoreUnavailableException("not connected"));
-        assertThat(cutover.load("u1")).contains(inPostgres);
+        assertThat(read("u1")).contains(inPostgres);
         assertThat(fallbacks("not_connected")).isEqualTo(1);
 
         doReturn(scylla).when(connection).requireStore();   // when(...) would call the stub that throws
         when(scylla.find("u1")).thenThrow(new DriverTimeoutException("slow"));
-        assertThat(cutover.load("u1")).contains(inPostgres);
+        assertThat(read("u1")).contains(inPostgres);
         assertThat(fallbacks("error")).isEqualTo(1);
-        assertThat(served(Store.POSTGRES)).isEqualTo(2);
+        assertThat(served(SourceStore.POSTGRES)).isEqualTo(2);
     }
 
     @Test
@@ -141,7 +145,7 @@ class ReadCutoverTest {
         when(connection.requireStore()).thenReturn(scylla);
         when(scylla.find("u1")).thenThrow(new DriverTimeoutException("slow"));
 
-        assertThatThrownBy(() -> cutover.load("u1")).isInstanceOf(NewStoreUnavailableException.class)
+        assertThatThrownBy(() -> read("u1")).isInstanceOf(NewStoreUnavailableException.class)
                 .hasMessageContaining("under NEW_ONLY").hasCauseInstanceOf(DriverTimeoutException.class);
         verify(old, never()).find("u1");
         assertThat(fallbacks("error")).isZero();
@@ -150,13 +154,13 @@ class ReadCutoverTest {
     @Test
     void theShadowRunsOnlyWhenOnAndWhileBothStoresAreWritten() {
         given(WriteStrategy.DUAL_OLD_PRIMARY, 0, true);
-        cutover.load("u1");
-        verify(shadow).submit(eq("u1"), eq(Store.POSTGRES), eq(Optional.of(inPostgres)), any());
+        read("u1");
+        verify(shadow).submit(eq("u1"), eq(SourceStore.POSTGRES), eq(Optional.of(inPostgres)), any());
 
         given(WriteStrategy.DUAL_OLD_PRIMARY, 0, false);
-        cutover.load("u1");
+        read("u1");
         given(WriteStrategy.OLD_ONLY, 0, true);        // ScyllaDB is not written: every comparison would "differ"
-        cutover.load("u1");
+        read("u1");
         verify(shadow, times(1)).submit(any(), any(), any(), any());
     }
 }

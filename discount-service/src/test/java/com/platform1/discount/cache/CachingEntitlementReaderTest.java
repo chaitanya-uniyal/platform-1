@@ -10,9 +10,11 @@ import static org.mockito.Mockito.when;
 import com.platform1.discount.entitlement.Entitlement;
 import com.platform1.discount.entitlement.EntitlementSource;
 import com.platform1.discount.entitlement.RepeatTier;
+import com.platform1.discount.entitlement.SourceStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Instant;
 import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.RedisConnectionFailureException;
 
@@ -25,21 +27,26 @@ class CachingEntitlementReaderTest {
     private final CachingEntitlementReader reader = new CachingEntitlementReader(source, cache, metrics);
     private final Entitlement e = new Entitlement("u1", false, RepeatTier.GOLD, 3, Instant.now());
 
+    @BeforeEach
+    void everyoneReadsPostgres() {
+        when(source.storeFor(any())).thenReturn(SourceStore.POSTGRES);
+    }
+
     @Test
     void redisReadFailureFallsBackToTheDatabaseAndSkipsTheWriteBack() {
-        when(cache.get("u1")).thenThrow(new RedisConnectionFailureException("down"));
-        when(source.load("u1")).thenReturn(Optional.of(e));
+        when(cache.get(SourceStore.POSTGRES, "u1")).thenThrow(new RedisConnectionFailureException("down"));
+        when(source.load("u1", SourceStore.POSTGRES)).thenReturn(Optional.of(e));
 
         assertThat(reader.find("u1")).contains(e);
-        verify(cache, never()).put(any());
+        verify(cache, never()).put(any(), any());
         assertThat(metrics.counter("entitlement.cache", "result", "error").count()).isEqualTo(1.0);
     }
 
     @Test
     void redisWriteFailureStillReturnsTheDatabaseValue() {
-        when(cache.get("u1")).thenReturn(new CacheLookup.Miss());
-        when(source.load("u1")).thenReturn(Optional.of(e));
-        org.mockito.Mockito.doThrow(new RedisConnectionFailureException("down")).when(cache).put(any());
+        when(cache.get(SourceStore.POSTGRES, "u1")).thenReturn(new CacheLookup.Miss());
+        when(source.load("u1", SourceStore.POSTGRES)).thenReturn(Optional.of(e));
+        org.mockito.Mockito.doThrow(new RedisConnectionFailureException("down")).when(cache).put(any(), any());
 
         assertThat(reader.find("u1")).contains(e);
         // one load (a miss) plus a failed write-back: not two loads
@@ -58,9 +65,9 @@ class CachingEntitlementReaderTest {
 
     @Test
     void everyLookupIsCountedAndOnlyDatabaseReadsAreTimed() {
-        when(cache.get("u1")).thenReturn(new CacheLookup.Hit(e));
-        when(cache.get("u2")).thenReturn(new CacheLookup.Miss());
-        when(source.load("u2")).thenReturn(Optional.empty());
+        when(cache.get(SourceStore.POSTGRES, "u1")).thenReturn(new CacheLookup.Hit(e));
+        when(cache.get(SourceStore.POSTGRES, "u2")).thenReturn(new CacheLookup.Miss());
+        when(source.load("u2", SourceStore.POSTGRES)).thenReturn(Optional.empty());
 
         reader.find("u1");
         reader.find("u1");

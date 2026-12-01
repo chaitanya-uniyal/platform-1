@@ -5,6 +5,7 @@ import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.platform1.discount.entitlement.Entitlement;
 import com.platform1.discount.entitlement.EntitlementReader;
 import com.platform1.discount.entitlement.EntitlementSource;
+import com.platform1.discount.entitlement.SourceStore;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -20,7 +21,9 @@ import org.springframework.stereotype.Component;
 
 /**
  * Cache-aside read path: Redis, then the store on a miss ({@link EntitlementSource}: PostgreSQL, or ScyllaDB for the
- * users the read cutover has moved), then write back.
+ * users the read cutover has moved), then write back. The store is decided first and the cache entry is keyed by it
+ * ({@link EntitlementCache} namespaces), so a cutover step or a rollback never serves an answer cached from the other
+ * store.
  *
  * <p><b>Single-flight.</b> When a hot key expires, hundreds of concurrent requests miss it at once and
  * would all query the database (a cache stampede). The Caffeine LoadingCache runs the loader for a key
@@ -43,7 +46,7 @@ public class CachingEntitlementReader implements EntitlementReader {
 
     private final EntitlementSource source;
     private final EntitlementCache cache;
-    private final LoadingCache<String, Optional<Entitlement>> singleFlight;
+    private final LoadingCache<Key, Optional<Entitlement>> singleFlight;
     /** Every call to find(), so lookups minus entitlement.cache loads = callers that shared another's load. */
     private final Counter lookups;
     /** The PostgreSQL read on a cache miss or a cache error. */
@@ -67,17 +70,22 @@ public class CachingEntitlementReader implements EntitlementReader {
                 .collect(Collectors.toUnmodifiableMap(r -> r, r -> metrics.counter("entitlement.cache", "result", r)));
     }
 
+    /** One cache entry: a user in one store's namespace. */
+    private record Key(SourceStore store, String userId) {
+    }
+
     @Override
     public Optional<Entitlement> find(String userId) {
         lookups.increment();
-        return singleFlight.get(userId);
+        return singleFlight.get(new Key(source.storeFor(userId), userId));
     }
 
     /** A cache hit if there is one, otherwise the store; never writes the cache and is not counted as a lookup. */
     @Override
     public Optional<Entitlement> peek(String userId) {
+        SourceStore store = source.storeFor(userId);
         try {
-            CacheLookup lookup = cache.get(userId);
+            CacheLookup lookup = cache.get(store, userId);
             if (lookup instanceof CacheLookup.Hit hit) {
                 return Optional.of(hit.entitlement());
             }
@@ -87,7 +95,7 @@ public class CachingEntitlementReader implements EntitlementReader {
         } catch (RuntimeException e) {
             log.debug("Cache read failed in peek for user {}, using the database", userId, e);
         }
-        return source.load(userId);
+        return source.load(userId, store);
     }
 
     /** Called after a write (Phase 4). Delete rather than overwrite: an older writer can never clobber a newer value. */
@@ -101,10 +109,11 @@ public class CachingEntitlementReader implements EntitlementReader {
         }
     }
 
-    private Optional<Entitlement> load(String userId) {
+    private Optional<Entitlement> load(Key key) {
+        String userId = key.userId();
         boolean cacheUsable = true;
         try {
-            CacheLookup lookup = cache.get(userId);
+            CacheLookup lookup = cache.get(key.store(), userId);
             switch (lookup) {
                 case CacheLookup.Hit hit -> {
                     count("hit");
@@ -122,10 +131,10 @@ public class CachingEntitlementReader implements EntitlementReader {
             log.warn("Cache read failed for user {}, falling back to database", userId, e);
         }
 
-        Optional<Entitlement> fromDb = dbLoad.record(() -> source.load(userId));
+        Optional<Entitlement> fromDb = dbLoad.record(() -> source.load(userId, key.store()));
         if (cacheUsable) {
             try {
-                fromDb.ifPresentOrElse(cache::put, () -> cache.putAbsent(userId));
+                fromDb.ifPresentOrElse(e -> cache.put(key.store(), e), () -> cache.putAbsent(key.store(), userId));
             } catch (RuntimeException e) {
                 count("write_error");
                 log.warn("Cache write failed for user {}", userId, e);

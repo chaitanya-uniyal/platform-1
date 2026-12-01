@@ -2,9 +2,9 @@ package com.platform1.discount.cutover;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.platform1.discount.cutover.ReadCutover.Store;
 import com.platform1.discount.entitlement.Entitlement;
 import com.platform1.discount.entitlement.RepeatTier;
+import com.platform1.discount.entitlement.SourceStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -24,7 +24,7 @@ class StoreShadowTest {
     final List<Runnable> rechecks = new ArrayList<>();
     final StoreShadow shadow = new StoreShadow(Runnable::run, rechecks::add, metrics);
     /** What each store holds now; the test changes it between the first look and the recheck. */
-    final Map<Store, Optional<Entitlement>> stores = new EnumMap<>(Store.class);
+    final Map<SourceStore, Optional<Entitlement>> stores = new EnumMap<>(SourceStore.class);
 
     /** As PostgreSQL holds it (microseconds). */
     static Optional<Entitlement> e(long version, RepeatTier tier) {
@@ -36,7 +36,7 @@ class StoreShadowTest {
         return Optional.of(new Entitlement("u1", false, tier, version, T.truncatedTo(ChronoUnit.MILLIS)));
     }
 
-    void submit(Store servedBy) {
+    void submit(SourceStore servedBy) {
         shadow.submit("u1", servedBy, stores.get(servedBy), (s, u) -> stores.get(s));
     }
 
@@ -55,10 +55,10 @@ class StoreShadowTest {
 
     @Test
     void equalStoresCountNothingButTheComparison() {
-        stores.put(Store.POSTGRES, e(4, RepeatTier.SILVER));
-        stores.put(Store.SCYLLA, n(4, RepeatTier.SILVER));   // equal once PostgreSQL's microseconds are cut to CQL's milliseconds
+        stores.put(SourceStore.POSTGRES, e(4, RepeatTier.SILVER));
+        stores.put(SourceStore.SCYLLA, n(4, RepeatTier.SILVER));   // equal once PostgreSQL's microseconds are cut to CQL's milliseconds
 
-        submit(Store.POSTGRES);
+        submit(SourceStore.POSTGRES);
 
         assertThat(comparisons()).isEqualTo(1);
         assertThat(rechecks).isEmpty();
@@ -66,12 +66,12 @@ class StoreShadowTest {
 
     @Test
     void aDualWriteStillInFlightIsTransient() {
-        stores.put(Store.POSTGRES, e(5, RepeatTier.GOLD));
-        stores.put(Store.SCYLLA, n(4, RepeatTier.SILVER));   // the outbox has not delivered v5 yet
-        submit(Store.POSTGRES);
+        stores.put(SourceStore.POSTGRES, e(5, RepeatTier.GOLD));
+        stores.put(SourceStore.SCYLLA, n(4, RepeatTier.SILVER));   // the outbox has not delivered v5 yet
+        submit(SourceStore.POSTGRES);
         assertThat(rechecks).hasSize(1);
 
-        stores.put(Store.SCYLLA, n(5, RepeatTier.GOLD));     // delivered before the recheck
+        stores.put(SourceStore.SCYLLA, n(5, RepeatTier.GOLD));     // delivered before the recheck
         runRechecks();
 
         assertThat(mismatch("STALE_IN_NEW", "transient")).isEqualTo(1);
@@ -80,21 +80,21 @@ class StoreShadowTest {
 
     @Test
     void aDifferenceThatStaysIsConfirmedUnderTheClassFoundAtTheRecheck() {
-        stores.put(Store.POSTGRES, e(4, RepeatTier.SILVER));
-        stores.put(Store.SCYLLA, n(4, RepeatTier.GOLD));     // same version, other content: corruption or a rogue writer
-        submit(Store.SCYLLA);                                 // served from ScyllaDB: PostgreSQL is still the "old" side
+        stores.put(SourceStore.POSTGRES, e(4, RepeatTier.SILVER));
+        stores.put(SourceStore.SCYLLA, n(4, RepeatTier.GOLD));     // same version, other content: corruption or a rogue writer
+        submit(SourceStore.SCYLLA);                                 // served from ScyllaDB: PostgreSQL is still the "old" side
         runRechecks();
         assertThat(mismatch("SAME_VERSION_DIFFERENT", "confirmed")).isEqualTo(1);
 
-        stores.put(Store.POSTGRES, Optional.empty());         // only in ScyllaDB
-        submit(Store.SCYLLA);
+        stores.put(SourceStore.POSTGRES, Optional.empty());         // only in ScyllaDB
+        submit(SourceStore.SCYLLA);
         runRechecks();
         assertThat(mismatch("MISSING_IN_OLD", "confirmed")).isEqualTo(1);
 
-        stores.put(Store.POSTGRES, e(6, RepeatTier.GOLD));
-        stores.put(Store.SCYLLA, Optional.empty());
-        submit(Store.POSTGRES);
-        stores.put(Store.SCYLLA, n(5, RepeatTier.GOLD));      // something arrived, but not the latest
+        stores.put(SourceStore.POSTGRES, e(6, RepeatTier.GOLD));
+        stores.put(SourceStore.SCYLLA, Optional.empty());
+        submit(SourceStore.POSTGRES);
+        stores.put(SourceStore.SCYLLA, n(5, RepeatTier.GOLD));      // something arrived, but not the latest
         runRechecks();
         assertThat(mismatch("STALE_IN_NEW", "confirmed")).isEqualTo(1);
         assertThat(mismatch("MISSING_IN_NEW", "confirmed")).isZero();
@@ -102,8 +102,8 @@ class StoreShadowTest {
 
     @Test
     void aFailingReadOrAFullQueueNeverReachesTheRequest() {
-        stores.put(Store.POSTGRES, e(4, RepeatTier.SILVER));
-        shadow.submit("u1", Store.POSTGRES, stores.get(Store.POSTGRES), (s, u) -> {
+        stores.put(SourceStore.POSTGRES, e(4, RepeatTier.SILVER));
+        shadow.submit("u1", SourceStore.POSTGRES, stores.get(SourceStore.POSTGRES), (s, u) -> {
             throw new IllegalStateException("ScyllaDB is not connected (yet)");
         });
         assertThat(metrics.counter("entitlement.read.shadow.errors").count()).isEqualTo(1);
@@ -111,7 +111,7 @@ class StoreShadowTest {
         StoreShadow full = new StoreShadow(r -> {
             throw new RejectedExecutionException("queue full");
         }, rechecks::add, metrics);
-        full.submit("u1", Store.POSTGRES, stores.get(Store.POSTGRES), (s, u) -> stores.get(s));
+        full.submit("u1", SourceStore.POSTGRES, stores.get(SourceStore.POSTGRES), (s, u) -> stores.get(s));
         assertThat(metrics.counter("entitlement.read.shadow.skipped").count()).isEqualTo(1);
     }
 }

@@ -3114,6 +3114,19 @@ the test now guards against.
   `NewStoreUnavailableException: not connected at ReadCutoverTest.java:122`. Re-stubbing with
   `when(connection.requireStore())` CALLS the method, which the previous stub made throw. Fixed with
   `doReturn(scylla).when(connection).requireStore()`.
+- Wrong assumption (my step-3 design): "the router sits below the cache, so the cache does not need to know which store
+  an answer came from". `ReadCutoverIT` against that design
+  (`mvn -B -pl discount-service -am verify -Dtest=NONE ... -Dit.test=ReadCutoverIT -Djacoco.skip=true`):
+  - `theRollbackTakesEffectForUsersWhoseScyllaAnswerIsCached:162` → `expected: NONE but was: GOLD`. After
+    `rollout_pct = 0` the user still got ScyllaDB's (deliberately wrong) answer from Redis: the plan's rollback would
+    have waited for the cache TTL (10 min), exactly when the rollback is needed.
+  - `aDeliveryToScyllaAfterTheCacheWasFilledFromItIsNotHiddenByTheCache:189` → `expected: 2L but was: 1L`. In
+    DUAL_OLD_PRIMARY the consumer evicts after the PostgreSQL commit; ScyllaDB gets the write later (outbox). A miss in
+    that gap cached v1 from ScyllaDB, and nothing evicted it when v2 arrived.
+  Fix: the route is decided ABOVE the cache (`EntitlementSource.storeFor`) and Redis keeps one namespace per store
+  (`ent:v1:<user>` unchanged for PostgreSQL, `ent:scylla:v1:<user>` for ScyllaDB; a write evicts both in one DEL);
+  both ScyllaDB delivery paths (after-commit and relay) evict after ScyllaDB acknowledges. After: `ReadCutoverIT`
+  4 of 4 pass; discount-service 201 unit + 126 integration tests pass.
 
 ---
 

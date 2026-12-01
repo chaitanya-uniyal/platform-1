@@ -1,8 +1,8 @@
 package com.platform1.discount.cutover;
 
-import com.platform1.discount.cutover.ReadCutover.Store;
 import com.platform1.discount.dualwrite.DualWriteEntitlementRepository;
 import com.platform1.discount.entitlement.Entitlement;
+import com.platform1.discount.entitlement.SourceStore;
 import com.platform1.discount.migration.entitlement.EntitlementRow;
 import com.platform1.discount.migration.entitlement.RowComparison;
 import com.platform1.discount.migration.entitlement.RowComparison.Difference;
@@ -60,7 +60,7 @@ public class StoreShadow {
 
     /** Reads one key from one store; throws if the store cannot answer. */
     interface StoreReader {
-        Optional<Entitlement> read(Store store, String userId);
+        Optional<Entitlement> read(SourceStore store, String userId);
     }
 
     private static final Logger log = LoggerFactory.getLogger(StoreShadow.class);
@@ -94,7 +94,7 @@ public class StoreShadow {
     }
 
     /** Never throws and never blocks. {@code served} is what the user got from {@code servedBy}. */
-    public void submit(String userId, Store servedBy, Optional<Entitlement> served, StoreReader stores) {
+    public void submit(String userId, SourceStore servedBy, Optional<Entitlement> served, StoreReader stores) {
         Map<String, String> mdc = MDC.getCopyOfContextMap();
         try {
             executor.execute(() -> {
@@ -112,12 +112,12 @@ public class StoreShadow {
         }
     }
 
-    private void compare(String userId, Store servedBy, Optional<Entitlement> served, StoreReader stores) {
+    private void compare(String userId, SourceStore servedBy, Optional<Entitlement> served, StoreReader stores) {
         try {
-            Store other = servedBy == Store.POSTGRES ? Store.SCYLLA : Store.POSTGRES;
+            SourceStore other = servedBy == SourceStore.POSTGRES ? SourceStore.SCYLLA : SourceStore.POSTGRES;
             Optional<EntitlementRow> servedRow = served.map(DualWriteEntitlementRepository::toRow);
             Optional<EntitlementRow> otherRow = stores.read(other, userId).map(DualWriteEntitlementRepository::toRow);
-            Pair first = servedBy == Store.POSTGRES ? new Pair(servedRow, otherRow) : new Pair(otherRow, servedRow);
+            Pair first = servedBy == SourceStore.POSTGRES ? new Pair(servedRow, otherRow) : new Pair(otherRow, servedRow);
             if (first.difference().isMismatch()) {
                 recheckLater.accept(() -> recheck(userId, first, stores));
             }
@@ -132,8 +132,8 @@ public class StoreShadow {
 
     private void recheck(String userId, Pair first, StoreReader stores) {
         try {
-            Function<Store, Optional<EntitlementRow>> read = s -> stores.read(s, userId).map(DualWriteEntitlementRepository::toRow);
-            Pair now = new Pair(read.apply(Store.POSTGRES), read.apply(Store.SCYLLA));
+            Function<SourceStore, Optional<EntitlementRow>> read = s -> stores.read(s, userId).map(DualWriteEntitlementRepository::toRow);
+            Pair now = new Pair(read.apply(SourceStore.POSTGRES), read.apply(SourceStore.SCYLLA));
             Difference d = now.difference();
             if (!d.isMismatch()) {
                 mismatches.get(first.difference()).get("transient").increment();

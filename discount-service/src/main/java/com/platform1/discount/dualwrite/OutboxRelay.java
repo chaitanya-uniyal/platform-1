@@ -1,5 +1,6 @@
 package com.platform1.discount.dualwrite;
 
+import com.platform1.discount.cache.CachingEntitlementReader;
 import com.platform1.discount.dualwrite.EntitlementOutbox.Pending;
 import com.platform1.discount.migration.scylla.ScyllaEntitlementStore;
 import io.micrometer.core.instrument.Gauge;
@@ -36,15 +37,18 @@ public class OutboxRelay implements SmartLifecycle {
     private final ScyllaConnection scylla;
     private final DualWriteProperties props;
     private final MeterRegistry metrics;
+    private final CachingEntitlementReader cache;
     private final AtomicReference<EntitlementOutbox.Backlog> backlog = new AtomicReference<>(new EntitlementOutbox.Backlog(0, 0));
     private ScheduledExecutorService scheduler;
     private volatile boolean running;
 
-    public OutboxRelay(EntitlementOutbox outbox, ScyllaConnection scylla, DualWriteProperties props, MeterRegistry metrics) {
+    public OutboxRelay(EntitlementOutbox outbox, ScyllaConnection scylla, DualWriteProperties props, MeterRegistry metrics,
+                       CachingEntitlementReader cache) {
         this.outbox = outbox;
         this.scylla = scylla;
         this.props = props;
         this.metrics = metrics;
+        this.cache = cache;
         Gauge.builder("entitlement.outbox.pending", backlog, b -> b.get().rows())
                 .description("ScyllaDB writes the outbox still owes").register(metrics);
         Gauge.builder("entitlement.outbox.oldest.age", backlog, b -> b.get().oldestAgeSeconds()).baseUnit("seconds")
@@ -77,6 +81,7 @@ public class OutboxRelay implements SmartLifecycle {
     private boolean settle(Pending p, Throwable error) {
         if (error == null) {
             outbox.delete(p.id());
+            cache.invalidate(p.row().userId());   // as after-commit delivery: a read in the gap may have cached the older row
             metrics.counter("entitlement.outbox.delivered").increment();
             return true;
         }
