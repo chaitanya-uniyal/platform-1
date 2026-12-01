@@ -7,14 +7,10 @@ import jakarta.annotation.PreDestroy;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -71,17 +67,12 @@ public class ShadowComparator {
     private final Consumer<Runnable> recheckLater;
     private final Counter comparisons, errors, skipped;
     private final Map<String, Counter> mismatch = new HashMap<>();
-    private final AtomicLong logWindow = new AtomicLong();
-    private final AtomicInteger logsInWindow = new AtomicInteger();
+    private final ShadowPool.LogLimiter logs = new ShadowPool.LogLimiter(MAX_LOGS_PER_SECOND);
 
     @Autowired
     public ShadowComparator(RolloutProperties props, MeterRegistry metrics) {
-        this(new ThreadPoolExecutor(props.shadowThreads(), props.shadowThreads(), 0, TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(props.shadowQueue()), r -> {
-                    Thread t = new Thread(r, "shadow-compare");
-                    t.setDaemon(true);
-                    return t;
-                }, new ThreadPoolExecutor.AbortPolicy()), delayed(props), metrics);
+        this(ShadowPool.bounded("shadow-compare", props.shadowThreads(), props.shadowQueue()),
+                ShadowPool.delayed("shadow-recheck", props.shadowRecheckDelay(), props.shadowQueue()), metrics);
     }
 
     /** Test seam: a direct executor makes comparisons synchronous, and rechecks run at once. */
@@ -153,7 +144,7 @@ public class ShadowComparator {
                 }
                 String cause = definition ? "definition" : "unexpected";
                 mismatch.get(reason + "/" + cause).increment();
-                if (mayLog()) {
+                if (logs.tryAcquire()) {
                     log.info("Shadow mismatch user={} reason={} cause={} pricesDiffer={} served=[first_order={}, "
                                     + "tier={}] shadow=[first_order={}, tier={}, version={}] expected=[first_order={}, "
                                     + "tier={}]", userId, reason, cause, pricesDiffer, served.firstOrderEligible(),
@@ -164,7 +155,7 @@ public class ShadowComparator {
             comparisons.increment();   // last: once N comparisons are visible, so are their mismatches
         } catch (RuntimeException e) {
             errors.increment();
-            if (mayLog()) {
+            if (logs.tryAcquire()) {
                 log.warn("Shadow comparison failed for user={}", userId, e);
             }
         }
@@ -176,7 +167,7 @@ public class ShadowComparator {
             Entitlement now = shadowLookup.get();
             String cause = sameEntitlement(now, expected) ? "lag" : "unexpected";
             mismatch.get(reason + "/" + cause).increment();
-            if (mayLog()) {
+            if (logs.tryAcquire()) {
                 log.info("Shadow mismatch user={} reason={} cause={} (after the recheck) served=[first_order={}, tier={}] "
                                 + "shadow=[first_order={}, tier={}, version={}] expected=[first_order={}, tier={}]", userId,
                         reason, cause, served.firstOrderEligible(), served.repeatTier(), now.firstOrderEligible(),
@@ -187,35 +178,9 @@ public class ShadowComparator {
         }
     }
 
-    /** One daemon thread that runs each recheck after the delay; bounded, so a flood of mismatches cannot pile up. */
-    private static Consumer<Runnable> delayed(RolloutProperties props) {
-        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1, r -> {
-            Thread t = new Thread(r, "shadow-recheck");
-            t.setDaemon(true);
-            return t;
-        });
-        scheduler.setRemoveOnCancelPolicy(true);
-        long delay = props.shadowRecheckDelay().toMillis();
-        int max = props.shadowQueue();
-        return task -> {
-            if (scheduler.getQueue().size() < max) {
-                scheduler.schedule(task, delay, TimeUnit.MILLISECONDS);
-            }
-        };
-    }
-
     /** The two fields pricing reads; version and timestamps are bookkeeping and differ by design. */
     private static boolean sameEntitlement(Entitlement a, Entitlement b) {
         return a.firstOrderEligible() == b.firstOrderEligible() && a.repeatTier() == b.repeatTier();
-    }
-
-    private boolean mayLog() {
-        long second = System.currentTimeMillis() / 1000;
-        long window = logWindow.get();
-        if (window != second && logWindow.compareAndSet(window, second)) {
-            logsInWindow.set(0);
-        }
-        return logsInWindow.incrementAndGet() <= MAX_LOGS_PER_SECOND;
     }
 
     @PreDestroy

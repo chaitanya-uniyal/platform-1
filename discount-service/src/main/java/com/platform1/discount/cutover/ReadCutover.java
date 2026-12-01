@@ -40,6 +40,9 @@ import org.springframework.stereotype.Component;
  * is still written (every strategy but NEW_ONLY), and the fallback is counted. Under NEW_ONLY there is nothing to fall
  * back to: the error reaches the caller (503).
  *
+ * <p><b>Shadow reads</b> ({@code shadow = true} on the flag, while both stores are written): every miss also reads the
+ * other store in the background and compares ({@link StoreShadow}). The served answer never changes.
+ *
  * <p><b>Metrics.</b> {@code entitlement.store.read{store}}: latency of each store read that served a miss
  * ({@code postgres} or {@code scylla}; its count is the share actually served by each store).
  * {@code entitlement.store.read.fallbacks{reason}}: ScyllaDB reads that fell back ({@code not_connected},
@@ -63,16 +66,18 @@ public class ReadCutover implements EntitlementSource {
     private final ScyllaConnection scylla;
     private final WriteStrategySwitch strategies;
     private final FeatureFlags flags;
+    private final StoreShadow shadow;
     private final Map<Store, Timer> reads;
     private final Counter notConnected;
     private final Counter readErrors;
 
     public ReadCutover(EntitlementRepository old, ScyllaConnection scylla, WriteStrategySwitch strategies,
-                       FeatureFlags flags, MeterRegistry metrics) {
+                       FeatureFlags flags, StoreShadow shadow, MeterRegistry metrics) {
         this.old = old;
         this.scylla = scylla;
         this.strategies = strategies;
         this.flags = flags;
+        this.shadow = shadow;
         this.reads = Stream.of(Store.values()).collect(Collectors.toUnmodifiableMap(s -> s,
                 s -> Timer.builder("entitlement.store.read").tag("store", s.tag()).publishPercentileHistogram()
                         .description("Store reads that served a cache miss").register(metrics)));
@@ -88,21 +93,30 @@ public class ReadCutover implements EntitlementSource {
     @Override
     public Optional<Entitlement> load(String userId) {
         WriteStrategy strategy = strategies.current();
-        Store store = route(userId, strategy, flags.state(Flag.NEW_STORE_READS));
+        FlagState flag = flags.state(Flag.NEW_STORE_READS);
+        Store store = route(userId, strategy, flag);
+        Optional<Entitlement> served;
         if (store == Store.POSTGRES) {
-            return readOld(userId);
-        }
-        try {
-            return readNew(userId);
-        } catch (RuntimeException e) {
-            if (!strategy.writesOld()) {
-                throw e instanceof NewStoreUnavailableException n ? n
-                        : new NewStoreUnavailableException("ScyllaDB read failed under " + strategy + ": " + e.getMessage(), e);
+            served = readOld(userId);
+        } else {
+            try {
+                served = readNew(userId);
+            } catch (RuntimeException e) {
+                if (!strategy.writesOld()) {
+                    throw e instanceof NewStoreUnavailableException n ? n
+                            : new NewStoreUnavailableException("ScyllaDB read failed under " + strategy + ": " + e.getMessage(), e);
+                }
+                (e instanceof NewStoreUnavailableException ? notConnected : readErrors).increment();
+                log.debug("ScyllaDB read failed for user {}, served from PostgreSQL", userId, e);
+                store = Store.POSTGRES;
+                served = readOld(userId);
             }
-            (e instanceof NewStoreUnavailableException ? notConnected : readErrors).increment();
-            log.debug("ScyllaDB read failed for user {}, served from PostgreSQL", userId, e);
-            return readOld(userId);
         }
+        // Only while both stores are written: otherwise one side is empty by design and every comparison would differ.
+        if (flag.shadow() && strategy.writesOld() && strategy.writesNew()) {
+            shadow.submit(userId, store, served, this::readUntimed);
+        }
+        return served;
     }
 
     /** Which store serves this user now: the strategy first (only a written store is read), then the hash bucket. */
@@ -114,6 +128,12 @@ public class ReadCutover implements EntitlementSource {
             return Store.SCYLLA;
         }
         return flag.includes(userId, Flag.NEW_STORE_READS) ? Store.SCYLLA : Store.POSTGRES;
+    }
+
+    /** For the shadow: not counted as served. */
+    private Optional<Entitlement> readUntimed(Store store, String userId) {
+        return store == Store.POSTGRES ? old.find(userId)
+                : scylla.requireStore().find(userId).map(DualWriteEntitlementRepository::toEntitlement);
     }
 
     private Optional<Entitlement> readOld(String userId) {

@@ -2,9 +2,12 @@ package com.platform1.discount.cutover;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -39,15 +42,20 @@ class ReadCutoverTest {
     final ScyllaEntitlementStore scylla = mock(ScyllaEntitlementStore.class);
     final WriteStrategySwitch strategy = mock(WriteStrategySwitch.class);
     final FeatureFlags flags = mock(FeatureFlags.class);
+    final StoreShadow shadow = mock(StoreShadow.class);
     final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
-    final ReadCutover cutover = new ReadCutover(old, connection, strategy, flags, metrics);
+    final ReadCutover cutover = new ReadCutover(old, connection, strategy, flags, shadow, metrics);
 
     final Entitlement inPostgres = new Entitlement("u1", false, RepeatTier.SILVER, 4, T);
     final EntitlementRow inScylla = new EntitlementRow("u1", false, "GOLD", 5, T);
 
     void given(WriteStrategy s, int pct) {
+        given(s, pct, false);
+    }
+
+    void given(WriteStrategy s, int pct, boolean shadowOn) {
         when(strategy.current()).thenReturn(s);
-        when(flags.state(Flag.NEW_STORE_READS)).thenReturn(new FlagState(pct, false));
+        when(flags.state(Flag.NEW_STORE_READS)).thenReturn(new FlagState(pct, shadowOn));
         when(old.find("u1")).thenReturn(Optional.of(inPostgres));
     }
 
@@ -137,5 +145,18 @@ class ReadCutoverTest {
                 .hasMessageContaining("under NEW_ONLY").hasCauseInstanceOf(DriverTimeoutException.class);
         verify(old, never()).find("u1");
         assertThat(fallbacks("error")).isZero();
+    }
+
+    @Test
+    void theShadowRunsOnlyWhenOnAndWhileBothStoresAreWritten() {
+        given(WriteStrategy.DUAL_OLD_PRIMARY, 0, true);
+        cutover.load("u1");
+        verify(shadow).submit(eq("u1"), eq(Store.POSTGRES), eq(Optional.of(inPostgres)), any());
+
+        given(WriteStrategy.DUAL_OLD_PRIMARY, 0, false);
+        cutover.load("u1");
+        given(WriteStrategy.OLD_ONLY, 0, true);        // ScyllaDB is not written: every comparison would "differ"
+        cutover.load("u1");
+        verify(shadow, times(1)).submit(any(), any(), any(), any());
     }
 }
