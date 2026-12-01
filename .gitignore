@@ -13,4 +13,5 @@ infra/bench/results/
 infra/backfill/results/
 infra/dualwrite/results/
 infra/parity/results/
+infra/cutover/results/
 infra/kafka/results/

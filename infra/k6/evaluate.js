@@ -8,6 +8,7 @@
 //   ("coordinated omission"). A request k6 could not start in time is counted in dropped_iterations; a run with
 //   dropped iterations is INVALID as a latency measurement (see handleSummary).
 // - Users: 'lt-<k>', k drawn from Zipf(USERS, ZIPF_S); the seed (infra/load/seed.sql) creates the same IDs.
+//   USER_PREFIX / USER_PAD change the format: 'usr-' and 7 give the Initiative 2 seed's IDs (usr-0000001).
 // - Pages: 1,000 pre-built pages of 40 distinct products from a 10,000-product catalog, prices x.99 (so HALF_UP
 //   rounding is exercised); a quarter of the pages contain promo-sku-1 (the seeded 30% campaign).
 // - Every request carries an X-Correlation-Id, as a request from an upstream service would.
@@ -44,6 +45,8 @@ const VUS = int('VUS', 200, 1);   // pre-allocated: adding VUs mid-run makes k6 
 const MAX_VUS = int('MAX_VUS', 500, 1);   // k6 has 1 GB; a run that needs more VUs is saturated anyway (dropped > 0)
 const SLO_P99_MS = int('SLO_P99_MS', 50, 1);
 const RUN = __ENV.RUN || 'adhoc';
+const USER_PREFIX = __ENV.USER_PREFIX || 'lt-';
+const USER_PAD = int('USER_PAD', 0, 0);
 const ITEMS = 40;
 
 function int(name, fallback, min) {
@@ -140,7 +143,7 @@ export const options = {
 
 export default function () {
   const user = sampleUser();
-  const body = `{"userId":"lt-${user}","items":${pages[Math.floor(Math.random() * pages.length)]}}`;
+  const body = `{"userId":"${USER_PREFIX}${String(user).padStart(USER_PAD, '0')}","items":${pages[Math.floor(Math.random() * pages.length)]}}`;
   const full = Math.random() < 0.01;
   const res = http.post(URL, body, {
     headers: { 'Content-Type': 'application/json', 'X-Correlation-Id': `k6-${__VU}-${__ITER}` },
