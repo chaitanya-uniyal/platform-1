@@ -21,7 +21,8 @@ spring:
         socketTimeout: 600
   application:
     name: migration-toolkit
-  # ScyllaDB connection (Spring Boot's Cassandra auto-configuration; the session is created only when a command uses it).
+  # ScyllaDB connection (Spring Boot's Cassandra auto-configuration). The session bean is lazy and commands fetch it
+  # through ObjectProvider, so only a command that uses ScyllaDB connects (seed needs PostgreSQL only).
   cassandra:
     contact-points: ${SCYLLA_CONTACT_POINTS:localhost:9042}
     local-datacenter: ${SCYLLA_DATACENTER:datacenter1}
@@ -41,6 +42,11 @@ toolkit:
     address: 127.0.0.1          # local only; 0.0.0.0 in a container
     port: 9464                  # a second command at the same time: --toolkit.metrics.port=9465; -1 turns it off
 management:
+  # Off: a batch tool with no HTTP server has no health endpoint, and the Cassandra health contributor would open the
+  # lazy CQL session at start-up, so every command (even seed) failed when ScyllaDB was unreachable (first GitHub CI run).
+  health:
+    defaults:
+      enabled: false
   metrics:
     tags:
       application: migration-toolkit

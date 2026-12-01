@@ -19,7 +19,8 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 /**
  * The whole application, started the way a person runs it: {@code seed --seed.users=3000 --seed.as-of=...}. The
- * command runs during start-up, so the database is migrated before the context exists.
+ * command runs during start-up, so the database is migrated before the context exists. ScyllaDB is unreachable on
+ * purpose: a PostgreSQL-only command must not need it.
  */
 @SpringBootTest(args = {"seed", "--seed.users=3000", "--seed.as-of=2026-11-01T00:00:00Z"})
 class SeedApplicationIT {
@@ -31,6 +32,9 @@ class SeedApplicationIT {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
+        // Nothing listens here: seed must start without ScyllaDB. Without this line the test silently used the
+        // laptop's Compose ScyllaDB on localhost:9042 and passed there, while it failed on GitHub's runner.
+        registry.add("spring.cassandra.contact-points", () -> "127.0.0.1:1");
     }
 
     @AfterAll
