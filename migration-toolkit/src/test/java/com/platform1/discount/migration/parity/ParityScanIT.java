@@ -19,12 +19,15 @@ import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 /**
@@ -99,6 +102,32 @@ class ParityScanIT {
         assertThat(r.mismatchesTotal()).isZero();
         assertThat(sleeps).isZero();                                            // no suspect, no wait
         assertThat(r.line()).startsWith("RESULT parity-scan verdict=PASS keysOld=2000 keysNew=2000 mismatches=0");
+    }
+
+    @Test
+    void eachVerdictIsRecordedForTheReadCutoverGate() throws Exception {
+        copyAllBut(Set.of());
+        ParityScan.Report pass = scan(100).run();
+        ParityScan.Report fail = new ParityScan.Report(USERS, USERS - 1, "MISSING_IN_NEW=1", "MISSING_IN_NEW=1", 1, 0, 0,
+                Duration.ofSeconds(90));
+        ParityScanRuns runs = new ParityScanRuns(source);
+
+        long passRun = runs.record(pass, KS);
+        long failRun = runs.record(fail, KS);
+
+        List<Map<String, Object>> rows = JdbcClient.create(source).sql("""
+                        SELECT run_id, verdict, keys_old, keys_new, mismatches, keyspace, report,
+                               finished_at <= now() AS finished_by_db_clock,
+                               round(extract(epoch FROM finished_at - started_at)) AS seconds
+                          FROM parity_scan_runs WHERE run_id IN (:a, :b) ORDER BY run_id""")
+                .param("a", passRun).param("b", failRun).query().listOfRows();
+        assertThat(rows).hasSize(2);
+        assertThat(rows.get(0)).containsEntry("verdict", "PASS").containsEntry("keys_old", (long) USERS)
+                .containsEntry("mismatches", 0L).containsEntry("keyspace", KS).containsEntry("finished_by_db_clock", true);
+        assertThat((String) rows.get(0).get("report")).startsWith("RESULT parity-scan verdict=PASS");
+        assertThat(rows.get(1)).containsEntry("verdict", "FAIL").containsEntry("keys_new", (long) USERS - 1)
+                .containsEntry("mismatches", 1L);
+        assertThat(((Number) rows.get(1).get("seconds")).longValue()).isEqualTo(90L);   // started_at = finished_at - elapsed
     }
 
     @Test
