@@ -115,6 +115,17 @@ services:
       timeout: 5s
       retries: 36
 
+  # I2 Phase 8: fault injection on the app's link to ScyllaDB (Toxiproxy, a TCP proxy with a control API). A drill
+  # starts the app with APP_SCYLLA=toxiproxy:9142 and then cuts or slows that one link through 127.0.0.1:8474; the
+  # parity checker and the toolkit connect to ScyllaDB directly, so they keep seeing both stores while the app's
+  # writes fail. The proxy itself is created by the drill (infra/drills/lib.sh, faults_up).
+  toxiproxy:
+    profiles: [faults]
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    cpuset: "4"
+    mem_limit: 128m
+    ports: ["127.0.0.1:8474:8474"]
+
   # Candidate store for the Initiative 2 proof-of-concept benchmark only (HANDBOOK, I2 Phase 2). Same CQL as ScyllaDB.
   # Fixed 1 GB heap (otherwise sized from the VM), same cores and limit as ScyllaDB under infra/bench/bench.override.yml.
   cassandra:
@@ -151,6 +162,9 @@ services:
       DB_PASSWORD: discount
       REDIS_HOST: ${APP_REDIS_HOST:-redis}   # I2 Phase 7: dragonfly for the A/B load runs
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      # I2 Phase 8: the drills run the app here (not on the host) and point it at ScyllaDB, directly or through the
+      # fault-injection proxy (toxiproxy:9142). Used only by the write strategies and reads that need ScyllaDB.
+      SCYLLA_CONTACT_POINTS: ${APP_SCYLLA:-scylla:9042}
       # Fixed heap (no resize noise); the collector stated explicitly (ergonomics would pick Serial below 2 CPUs or
       # 1792 MB), and replaceable as a whole with APP_GC (two collector flags at once stop the JVM at start); the
       # processor count stated so the measurement records it. APP_JAVA_OPTS adds flags for one run.

@@ -5,7 +5,8 @@
   metrics.py window <before> <after>    one RESULT line for the window: reads per store, the share served by ScyllaDB,
                                         store-read p50/p99 per store (from the histogram buckets, as Prometheus'
                                         histogram_quantile interpolates them), fallbacks, shadow comparisons and
-                                        mismatches by class and outcome, cache hits and misses
+                                        mismatches by class and outcome, cache hits and misses, and (I2 Phase 8)
+                                        the evaluate request's count and p50/p99/p99.9, server side
   metrics.py cache-window <before> <after>   the same for the cache tiers (I2 Phase 7, infra/dragonfly/switch_drill.sh):
                                         lookups per tier, the share read from Dragonfly, cache results and miss ratio,
                                         failed writes per tier, HTTP 5xx
@@ -105,6 +106,12 @@ def window(before, after):
     for result in ('hit', 'miss', 'negative_hit', 'error'):
         parts.append(f'cache_{result}={delta(before, after, "entitlement_cache_total", result=result):.0f}')
     parts.append(f'http_5xx={delta(before, after, "http_server_requests_seconds_count", outcome="SERVER_ERROR"):.0f}')
+    # I2 Phase 8: the whole evaluate request, server side (all outcomes; the histogram is per status, summed here)
+    ev = dict(uri='/v1/discounts/evaluate')
+    parts.append(f'evaluate={delta(before, after, "http_server_requests_seconds_count", **ev):.0f}')
+    for q in (0.5, 0.99, 0.999):
+        parts.append(f'evaluate_p{str(q * 100).rstrip("0").rstrip(".").replace(".", "")}_ms='
+                     f'{ms(quantile(before, after, "http_server_requests_seconds", q, **ev))}')
     return 'RESULT window ' + ' '.join(parts)
 
 

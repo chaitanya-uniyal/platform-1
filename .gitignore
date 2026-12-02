@@ -16,3 +16,4 @@ infra/parity/results/
 infra/cutover/results/
 infra/dragonfly/results/
 infra/kafka/results/
+infra/drills/results/
