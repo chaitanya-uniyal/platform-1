@@ -3570,6 +3570,34 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 >   this keyspace (decoded from `system_schema.tables.extensions`: mode=repair, propagation_delay_in_seconds=3600) and
 >   ignores gc_grace_seconds. Wrong: `TombstoneExperiment` already set `tombstone_gc = {'mode': 'timeout', ...}` and the
 >   tombstone still survived. The puzzle stays open.
+> - Assumed (I2 Phase 4, `DualWriteEntitlementRepository` javadoc): under DUAL_NEW_PRIMARY "if PostgreSQL fails after
+>   ScyllaDB succeeded, the retry rewrites ScyllaDB harmlessly". Drill 2 (`dualwrite_faults.sh dev-1`, bd6f940): five
+>   PostgreSQL writes blocked on the drill's row locks were terminated after their ScyllaDB writes; the retries ran
+>   4.6 s later and ended `5 stale`; afterwards `usr-0200001 postgres version 2, scylla version 91000000` (and four
+>   more alike); parity-scan `newer_in_new=5`, exactly those users. The retry reads ScyllaDB (the source of truth),
+>   finds the event's version already there, calls the event stale and never writes PostgreSQL. A later rollback to
+>   DUAL_OLD_PRIMARY would serve the old rows. Fix: on a stale event under DUAL_NEW_PRIMARY, copy ScyllaDB's row to
+>   PostgreSQL if newer (`catchUpOld`).
+> - Assumed reconcile's "higher version wins" is safe whichever store is primary. In drill 2 it repaired those five
+>   rows correctly (`repairedOld=5`), but the same rule copies ANY newer ScyllaDB row into PostgreSQL, including one
+>   raised by hand (drill 3). Fix: repairs follow the write strategy (`Directions`); an explicit `--reconcile.to-old`
+>   for rows written while ScyllaDB was primary; the runbook reconciles before leaving DUAL_NEW_PRIMARY.
+> - Drill 3 (`corrupt_rows.sh dev-1`, bd6f940): ten ScyllaDB rows corrupted with plain CQL. The user drawn for
+>   "version lowered" had version 1, so its row got version 0. Both parity-scans and the reconcile then died:
+>   `CompletionException: java.lang.IllegalArgumentException: version must be >= 1, was 0` (`EntitlementRow`'s check,
+>   hit while mapping the ScyllaDB row); `scan-1-corrupt exit=1` with no RESULT line and no verdict recorded. The checker
+>   failed exactly when the data was corrupt. Fix: a sixth class `INVALID_IN_NEW`; every reader turns an unmappable row
+>   into a finding. (`EntitlementRow` also threw NullPointerException, not IllegalArgumentException, for a null tier or
+>   updated_at: fixed so every invalid row fails the same way.)
+> - Same run: the old reconcile, before it died, had copied the corrupt `lt-511100` (version raised by 1000 in
+>   ScyllaDB) into PostgreSQL: `PostgreSQL CHANGED by reconcile: lt-511100 version 9 -> 1009`. A repair tool corrupted
+>   the source of truth. The drill restored the row from its copy; the reconcile now follows `Directions`.
+> - Same run, prediction confirmed: rows corrupted by plain CQL carry the server clock as cell timestamp
+>   (`writetime(version)= 1796230140513801` against a real write's timestamp = version, 1), so no repair written with
+>   `USING TIMESTAMP = version` can win against them. The drill's way out: TRUNCATE ScyllaDB's table (data and
+>   tombstones) and backfill again, 65.0 s, then parity-scan PASS.
+> - Drill 2 also showed: the `entitlement_store_new_connected` gauge stayed 1 for the whole outage (it means "has a
+>   session", not "can reach ScyllaDB"); the dashboard's failed-writes panel and the outbox panel are what show it.
 
 ### Errors and problems faced
 

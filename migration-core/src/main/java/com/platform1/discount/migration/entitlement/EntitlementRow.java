@@ -1,7 +1,6 @@
 package com.platform1.discount.migration.entitlement;
 
 import java.time.Instant;
-import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -23,12 +22,14 @@ public record EntitlementRow(
         if (userId == null || userId.isBlank()) {
             throw new IllegalArgumentException("userId must not be blank");
         }
-        if (!TIERS.contains(repeatTier)) {
+        if (repeatTier == null || !TIERS.contains(repeatTier)) {
             throw new IllegalArgumentException("repeatTier must be one of " + TIERS + ", was " + repeatTier);
         }
         if (version < 1) {
             throw new IllegalArgumentException("version must be >= 1, was " + version);
         }
-        Objects.requireNonNull(updatedAt, "updatedAt");
+        if (updatedAt == null) {   // IllegalArgumentException for every invalid row: readers report it as INVALID_IN_NEW
+            throw new IllegalArgumentException("updatedAt must not be null");
+        }
     }
 }

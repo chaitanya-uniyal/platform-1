@@ -26,7 +26,14 @@ public final class RowComparison {
          * writer that skipped PostgreSQL, a stray test or tool write, or a row deleted in PostgreSQL by hand. Only a
          * scan driven by ScyllaDB can find it.
          */
-        MISSING_IN_OLD;
+        MISSING_IN_OLD,
+        /**
+         * ScyllaDB holds a row that is not a valid entitlement at all (version below 1, an unknown tier, no
+         * updated_at): written outside the write path (a hand-typed fix, a buggy tool) or corrupted. Assigned by the
+         * readers when a row cannot be mapped, never by {@link #compare}; reported, never repaired (I2 Phase 8, drill 3:
+         * one such row made parity-scan and reconcile crash before this class existed).
+         */
+        INVALID_IN_NEW;
 
         /** Every class except {@link #EQUAL}. */
         public boolean isMismatch() {

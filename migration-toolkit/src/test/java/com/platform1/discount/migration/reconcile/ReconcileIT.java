@@ -1,6 +1,7 @@
 package com.platform1.discount.migration.reconcile;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.datastax.oss.driver.api.core.CqlSession;
 import com.platform1.discount.migration.TestDatabase;
@@ -45,9 +46,14 @@ class ReconcileIT {
         postgres.stop();
     }
 
+    /** Both directions allowed (DUAL_NEW_PRIMARY): every repairable difference is repaired. */
     ReconcileJob job() {
+        return job("DUAL_NEW_PRIMARY");
+    }
+
+    ReconcileJob job(String strategy) {
         return new ReconcileJob(new SourcePager(source, 30), new ParityComparer(new OldStoreReader(source, 30), target), source,
-                target, new RateLimiter(1_000_000), 250);
+                target, new RateLimiter(1_000_000), 250, ReconcileJob.Directions.forStrategy(strategy));
     }
 
     @BeforeEach
@@ -100,6 +106,57 @@ class ReconcileIT {
         assertThat(target.find(POP.userId(21)).orElseThrow().version()).isEqualTo(POP.user(21).version() + 5);
         assertThat(versionInPostgres(POP.userId(31))).isEqualTo(POP.user(31).version() + 9);
         assertThat(after.line()).contains("missingInNew=0", "sameVersionDifferent=1");
+    }
+
+    /**
+     * I2 Phase 8, drill 3: a ScyllaDB version raised by hand was copied into PostgreSQL by the old "higher version wins"
+     * sweep. While PostgreSQL is the source of truth, nothing legitimate writes ScyllaDB first: such a row is reported.
+     */
+    @Test
+    void whilePostgresIsTheSourceOfTruthANewerScyllaRowIsReportedNotCopied() throws Exception {
+        copyAllBut(Set.of(11));                                                  // 1 missing in new: repaired
+        SyntheticUser u = POP.user(31);
+        target.upsert(new EntitlementRow(u.userId(), false, "GOLD", u.version() + 1000, u.updatedAt()));   // ahead
+
+        ReconcileJob.Report r = job("DUAL_OLD_PRIMARY").run(false);
+
+        assertThat(r.repairedNew()).isEqualTo(1);
+        assertThat(r.repairedOld()).isZero();
+        assertThat(r.notRepaired()).isEqualTo(1);
+        assertThat(versionInPostgres(u.userId())).isEqualTo(u.version());          // the source of truth is untouched
+        assertThat(r.line()).contains("notRepaired=1", "strategy=DUAL_OLD_PRIMARY");
+
+        execute("UPDATE entitlements SET version = version + 5 WHERE user_id = '" + POP.userId(12) + "'");   // stale in new
+        ReconcileJob.Report newOnly = job("NEW_ONLY").run(false);                  // PostgreSQL is not maintained any more
+        assertThat(newOnly.count(Difference.STALE_IN_NEW)).isEqualTo(1);
+        assertThat(newOnly.repairedNew() + newOnly.repairedOld()).isZero();
+        assertThat(newOnly.notRepaired()).isEqualTo(2);
+
+        // The command reads the strategy from discount-service's row (OLD_ONLY here) and applies the override.
+        assertThat(new ReconcileCommand(null, null, source, null, false, false).directions())
+                .isEqualTo(new ReconcileJob.Directions(true, false, "OLD_ONLY"));
+        assertThat(new ReconcileCommand(null, null, source, null, false, true).directions().toOld()).isTrue();
+        assertThatThrownBy(() -> ReconcileJob.Directions.forStrategy("BOTH")).hasMessageContaining("unknown write strategy");
+
+        ReconcileJob overridden = new ReconcileJob(new SourcePager(source, 30), new ParityComparer(new OldStoreReader(source, 30),
+                target), source, target, new RateLimiter(1_000_000), 250,
+                ReconcileJob.Directions.forStrategy("DUAL_OLD_PRIMARY").allowingToOld());   // a person checked the row
+        assertThat(overridden.run(false).repairedOld()).isEqualTo(1);
+        assertThat(versionInPostgres(u.userId())).isEqualTo(u.version() + 1000);
+    }
+
+    /** I2 Phase 8, drill 3: one row with version 0 in ScyllaDB stopped the old sweep half-way (after it had repaired). */
+    @Test
+    void aRowThatIsNotAValidEntitlementIsReportedAndTheSweepGoesOn() throws Exception {
+        copyAllBut(Set.of());
+        cql.execute("UPDATE " + KS + ".entitlements SET version = 0 WHERE user_id = ?", POP.userId(5));
+
+        ReconcileJob.Report r = job("DUAL_OLD_PRIMARY").run(false);
+
+        assertThat(r.scanned()).isEqualTo(USERS);
+        assertThat(r.count(Difference.INVALID_IN_NEW)).isEqualTo(1);
+        assertThat(r.notRepaired()).isEqualTo(1);
+        assertThat(r.line()).contains("invalidInNew=1");
     }
 
     @Test

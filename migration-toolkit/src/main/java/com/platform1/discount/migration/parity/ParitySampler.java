@@ -7,6 +7,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -136,9 +137,11 @@ public final class ParitySampler {
                 comparer.fromOld(rows).forEach(f -> firstLook(f, true));
             }
             if (keysNew > 0) {
-                List<EntitlementRow> rows = scanner.sample(random.nextLong(), keysNew);
-                tally.keys(false, rows.size());
+                List<String> invalid = new ArrayList<>();
+                List<EntitlementRow> rows = scanner.sample(random.nextLong(), keysNew, invalid::add);
+                tally.keys(false, rows.size() + invalid.size());
                 comparer.fromNew(rows).forEach(f -> firstLook(f, false));
+                comparer.invalidInNew(invalid).forEach(f -> firstLook(f, false));
             }
         } catch (RuntimeException e) {
             failedRound(e);

@@ -156,9 +156,9 @@ class ParityScanIT {
         assertThat(r.keysOld()).isEqualTo(USERS);
         assertThat(r.keysNew()).isEqualTo(USERS - 3 + 2);
         assertThat(r.suspects()).isEqualTo(
-                "missing_in_new=3 stale_in_new=3 newer_in_new=2 same_version_different=1 missing_in_old=2");
+                "missing_in_new=3 stale_in_new=3 newer_in_new=2 same_version_different=1 missing_in_old=2 invalid_in_new=0");
         assertThat(r.mismatches()).isEqualTo(
-                "missing_in_new=3 stale_in_new=2 newer_in_new=2 same_version_different=1 missing_in_old=2");
+                "missing_in_new=3 stale_in_new=2 newer_in_new=2 same_version_different=1 missing_in_old=2 invalid_in_new=0");
         assertThat(r.mismatchesTotal()).isEqualTo(10);
         assertThat(r.transients()).isEqualTo(1);
         assertThat(r.unchecked()).isZero();
@@ -167,6 +167,26 @@ class ParityScanIT {
         assertThat(meters.get("parity.scan.transient").tag("class", "stale_in_new").tag("side", "old").counter().count()).isEqualTo(1);
         assertThat(meters.get("parity.scan.keys").tag("side", "new").counter().count()).isEqualTo(USERS - 1);
         assertThat(meters.find("parity.scan.mismatches").tag("class", "equal").meters()).isEmpty();   // EQUAL is no class
+    }
+
+    /**
+     * I2 Phase 8, drill 3: a ScyllaDB row with version 0 (a hand-typed "version - 1" on a version-1 user) made the whole
+     * scan crash before it recorded a verdict. Now such rows are a class of their own, from either side of the scan.
+     */
+    @Test
+    void rowsThatAreNotValidEntitlementsAreReportedNotFatal() {
+        copyAllBut(Set.of());
+        String user = POP.userId(7);
+        cql.execute("UPDATE " + KS + ".entitlements SET version = 0 WHERE user_id = ?", user);   // server-clock timestamp
+        cql.execute("INSERT INTO " + KS + ".entitlements (user_id, first_order_eligible, repeat_tier, version, updated_at) "
+                + "VALUES ('stray-invalid', false, 'PLATINUM', 3, '2026-12-02 12:00:00+0000')");      // unknown tier, only here
+
+        ParityScan.Report r = scan(100).run();
+
+        assertThat(r.passed()).isFalse();
+        assertThat(r.mismatches()).contains("invalid_in_new=2", "missing_in_old=0");
+        assertThat(meters.get("parity.scan.mismatches").tag("class", "invalid_in_new").tag("side", "old").counter().count()).isEqualTo(1);
+        assertThat(meters.get("parity.scan.mismatches").tag("class", "invalid_in_new").tag("side", "new").counter().count()).isEqualTo(1);
     }
 
     @Test

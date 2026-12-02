@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 /**
  * Compares entitlements between the stores, a batch at a time, for every user of the comparison (the full scan, the
@@ -25,6 +26,13 @@ public final class ParityComparer {
     public record Finding(String userId, Difference difference, Optional<EntitlementRow> old, Optional<EntitlementRow> neu) {
     }
 
+    /** A ScyllaDB lookup: the row, or "a row is there but it is not a valid entitlement". */
+    private record Lookup(Optional<EntitlementRow> row, boolean invalid) {
+        Difference against(Optional<EntitlementRow> old) {
+            return invalid ? Difference.INVALID_IN_NEW : RowComparison.compare(old, row);
+        }
+    }
+
     private final OldStoreReader old;
     private final ScyllaEntitlementStore neu;
 
@@ -35,13 +43,12 @@ public final class ParityComparer {
 
     /** Rows just read from PostgreSQL: look each one up in ScyllaDB (all lookups in flight at once). */
     public List<Finding> fromOld(List<EntitlementRow> rows) {
-        List<CompletableFuture<Optional<EntitlementRow>>> lookups = rows.stream()
-                .map(r -> neu.findAsync(r.userId()).toCompletableFuture()).toList();
+        List<CompletableFuture<Lookup>> lookups = rows.stream().map(r -> lookup(r.userId())).toList();
         List<Finding> findings = new ArrayList<>(rows.size());
         for (int i = 0; i < rows.size(); i++) {
             EntitlementRow o = rows.get(i);
-            Optional<EntitlementRow> n = lookups.get(i).join();
-            findings.add(new Finding(o.userId(), RowComparison.compare(o, n), Optional.of(o), n));
+            Lookup n = lookups.get(i).join();
+            findings.add(new Finding(o.userId(), n.against(Optional.of(o)), Optional.of(o), n.row()));
         }
         return findings;
     }
@@ -57,18 +64,41 @@ public final class ParityComparer {
         return findings;
     }
 
+    /** Keys whose ScyllaDB row could not be mapped while scanning ScyllaDB: INVALID_IN_NEW, with PostgreSQL's row. */
+    public List<Finding> invalidInNew(Collection<String> keys) {
+        if (keys.isEmpty()) {
+            return List.of();
+        }
+        Map<String, EntitlementRow> found = old.find(keys);
+        return keys.stream().map(k -> new Finding(k, Difference.INVALID_IN_NEW, Optional.ofNullable(found.get(k)),
+                Optional.<EntitlementRow>empty())).toList();
+    }
+
     /** Both stores read again for these keys, PostgreSQL first. */
     public List<Finding> recheck(Collection<String> keys) {
         Map<String, EntitlementRow> found = old.find(keys);
         List<String> ordered = List.copyOf(keys);
-        List<CompletableFuture<Optional<EntitlementRow>>> lookups = ordered.stream()
-                .map(k -> neu.findAsync(k).toCompletableFuture()).toList();
+        List<CompletableFuture<Lookup>> lookups = ordered.stream().map(this::lookup).toList();
         List<Finding> findings = new ArrayList<>(ordered.size());
         for (int i = 0; i < ordered.size(); i++) {
             Optional<EntitlementRow> o = Optional.ofNullable(found.get(ordered.get(i)));
-            Optional<EntitlementRow> n = lookups.get(i).join();
-            findings.add(new Finding(ordered.get(i), RowComparison.compare(o, n), o, n));
+            Lookup n = lookups.get(i).join();
+            findings.add(new Finding(ordered.get(i), n.against(o), o, n.row()));
         }
         return findings;
+    }
+
+    /** A row that fails EntitlementRow's checks is a finding, not a failure of the whole comparison. */
+    private CompletableFuture<Lookup> lookup(String key) {
+        return neu.findAsync(key).toCompletableFuture().handle((row, error) -> {
+            if (error == null) {
+                return new Lookup(row, false);
+            }
+            Throwable cause = error instanceof CompletionException ? error.getCause() : error;
+            if (cause instanceof IllegalArgumentException) {
+                return new Lookup(Optional.empty(), true);
+            }
+            throw new CompletionException(cause);
+        });
     }
 }

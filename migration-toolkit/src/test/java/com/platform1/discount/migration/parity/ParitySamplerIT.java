@@ -23,6 +23,9 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.UUID;
+import java.util.List;
+import java.util.ArrayList;
 import java.util.function.IntPredicate;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
@@ -101,7 +104,7 @@ class ParitySamplerIT {
         assertThat(r.keysOld()).isPositive();
         assertThat(r.keysNew()).isEqualTo(30 * 100);                       // ScyllaDB side: exactly 100 per round
         assertThat(r.mismatchesTotal()).isZero();
-        assertThat(r.suspects()).isEqualTo("missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0");
+        assertThat(r.suspects()).isEqualTo("missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0");
         // Rounds at 0, 1, ..., 29 s: the clock ends at 29 s with no mismatch since the start.
         assertThat(meters.get("parity.sample.clean.seconds").gauge().value()).isEqualTo(29.0);
         assertThat(meters.get("parity.sample.keys").tag("side", "new").counter().count()).isEqualTo(3000);
@@ -228,21 +231,47 @@ class ParitySamplerIT {
         assertThat(r.failedRounds()).isPositive();
     }
 
+    /** I2 Phase 8: a ScyllaDB row that is not a valid entitlement is a confirmed mismatch, not a failed round. */
+    @Test
+    void anInvalidRowInScyllaIsAMismatchNotAFailedRound() {
+        copyWhere(r -> true);
+        cql.execute("UPDATE " + KS + ".entitlements SET repeat_tier = 'PLATINUM' WHERE user_id = ?", POP.userId(3));
+
+        ParitySampler.Report r = sampler(source, 5_000, Duration.ofSeconds(30), 1.0).run();   // every key from ScyllaDB, every round
+
+        assertThat(r.failedRounds()).isZero();
+        assertThat(r.mismatches()).contains("invalid_in_new=");
+        assertThat(meters.get("parity.sample.mismatches").tag("class", "invalid_in_new").tag("side", "new").counter().count())
+                .isPositive();
+    }
+
     @Test
     void theScyllaSampleWrapsAroundAndTheScanHandsOverEveryRow() {
         copyWhere(r -> true);
         NewStoreScanner scanner = new NewStoreScanner(cql, KS);
 
-        assertThat(scanner.sample(Long.MAX_VALUE, 50)).hasSize(50).extracting(EntitlementRow::userId).doesNotHaveDuplicates();
-        assertThat(scanner.sample(0, USERS + 10)).hasSize(USERS);
+        assertThat(scanner.sample(Long.MAX_VALUE, 50, k -> { })).hasSize(50).extracting(EntitlementRow::userId).doesNotHaveDuplicates();
+        assertThat(scanner.sample(0, USERS + 10, k -> { })).hasSize(USERS);
         AtomicLong rows = new AtomicLong();
         AtomicLong pages = new AtomicLong();
         scanner.scan(500, page -> {                                        // 5,000 rows: exactly 10 full pages
             rows.addAndGet(page.size());
             pages.incrementAndGet();
-        });
+        }, k -> { });
         assertThat(rows.get()).isEqualTo(USERS);
         assertThat(pages.get()).isEqualTo(10);
+
+        // A row that is not a valid entitlement (I2 Phase 8) is handed over by key, not mapped (which would throw).
+        String bad = "invalid-" + UUID.randomUUID();
+        cql.execute("INSERT INTO " + KS + ".entitlements (user_id, first_order_eligible, repeat_tier, version, updated_at) "
+                + "VALUES (?, false, 'NONE', 0, '2026-12-02 12:00:00+0000') USING TIMESTAMP 1", bad);
+        List<String> invalid = new ArrayList<>();
+        scanner.scan(500, page -> { }, invalid::add);
+        assertThat(invalid).containsExactly(bad);
+        invalid.clear();
+        assertThat(scanner.sample(0, USERS + 10, invalid::add)).hasSize(USERS);
+        assertThat(invalid).containsExactly(bad);
+        cql.execute("DELETE FROM " + KS + ".entitlements USING TIMESTAMP 2 WHERE user_id = ?", bad);
     }
 
     /** A DataSource that refuses connections while {@code down} is set. */

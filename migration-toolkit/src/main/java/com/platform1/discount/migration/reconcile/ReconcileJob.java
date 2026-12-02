@@ -23,14 +23,19 @@ import org.slf4j.LoggerFactory;
 
 /**
  * The reconciliation sweep: walks every PostgreSQL entitlement in key order, looks each page up in ScyllaDB, classifies
- * every row ({@link RowComparison}) and repairs divergence by moving the HIGHER version to the side that lacks it:
+ * every row ({@link RowComparison}) and repairs divergence by moving the HIGHER version to the side that lacks it,
+ * but only in a direction where the write path can legitimately leave the other side behind ({@link Directions}):
  * <ul>
  *   <li>missing or stale in ScyllaDB: write the PostgreSQL row to ScyllaDB ({@code USING TIMESTAMP = version});</li>
- *   <li>newer in ScyllaDB: write the ScyllaDB row to PostgreSQL ({@code ON CONFLICT ... WHERE version < new});</li>
+ *   <li>newer in ScyllaDB: write the ScyllaDB row to PostgreSQL ({@code ON CONFLICT ... WHERE version < new}), only
+ *       while ScyllaDB is the source of truth (DUAL_NEW_PRIMARY). While PostgreSQL is (OLD_ONLY, DUAL_OLD_PRIMARY),
+ *       no write reaches ScyllaDB before PostgreSQL has committed it, so a newer ScyllaDB row is a write PostgreSQL never
+ *       saw: a bug or a hand-made change. Copying it would corrupt the source of truth (I2 Phase 8, drill 3 did
+ *       exactly that with a version raised by hand). It is reported, not repaired;</li>
  *   <li>same version, different content: REPORTED, never repaired: which side is right is a human decision.</li>
  * </ul>
- * Both stores reject anything older than what they hold, so a repair can never move a row backwards, whichever store
- * is primary and whatever writes race with the sweep. Dry run by default: report only.
+ * Both stores reject anything older than what they hold, so a repair can never move a row backwards, whatever writes
+ * race with the sweep. Dry run by default: report only.
  *
  * <p>Limits: rows that exist ONLY in ScyllaDB are not visited (the walk is driven by PostgreSQL); {@code parity-scan}
  * finds them, and they are not repaired here either (nothing deletes entitlements, so such a row is a bug to look at).
@@ -57,7 +62,7 @@ public final class ReconcileJob {
      *                     shadowed by a plain DELETE's tombstone. A person must look at these
      */
     public record Report(long scanned, Map<Difference, Long> found, long repairedNew, long repairedOld, long unrepairable,
-                         boolean dryRun) {
+                         long notRepaired, Directions directions, boolean dryRun) {
         public long count(Difference d) {
             return found.getOrDefault(d, 0L);
         }
@@ -66,8 +71,37 @@ public final class ReconcileJob {
             return "RESULT reconcile scanned=" + scanned + " equal=" + count(Difference.EQUAL)
                     + " missingInNew=" + count(Difference.MISSING_IN_NEW) + " staleInNew=" + count(Difference.STALE_IN_NEW)
                     + " newerInNew=" + count(Difference.NEWER_IN_NEW) + " sameVersionDifferent=" + count(Difference.SAME_VERSION_DIFFERENT)
+                    + " invalidInNew=" + count(Difference.INVALID_IN_NEW)
                     + " repairedNew=" + repairedNew + " repairedOld=" + repairedOld + " unrepairable=" + unrepairable
-                    + " dryRun=" + dryRun;
+                    + " notRepaired=" + notRepaired + " strategy=" + directions.strategy() + " dryRun=" + dryRun;
+        }
+    }
+
+    /**
+     * Which way repairs may flow, from the write strategy in force when the sweep starts (a cutover step should not run
+     * during a sweep). {@code toNew}: PostgreSQL rows to ScyllaDB; {@code toOld}: ScyllaDB rows to PostgreSQL.
+     */
+    public record Directions(boolean toNew, boolean toOld, String strategy) {
+        public static Directions forStrategy(String strategy) {
+            return switch (strategy) {
+                // PostgreSQL commits first; ScyllaDB lags (outbox) or lost an acknowledged write.
+                case "OLD_ONLY", "DUAL_OLD_PRIMARY" -> new Directions(true, false, strategy);
+                // ScyllaDB is written first, PostgreSQL in the same event: either side can lag a failed half.
+                case "DUAL_NEW_PRIMARY" -> new Directions(true, true, strategy);
+                // PostgreSQL is no longer written: it is behind by design, and a PostgreSQL-only row decides nothing.
+                case "NEW_ONLY" -> new Directions(false, false, strategy);
+                default -> throw new IllegalArgumentException("unknown write strategy " + strategy);
+            };
+        }
+
+        /**
+         * A person's override ({@code --reconcile.to-old=true}): copy newer ScyllaDB rows to PostgreSQL although
+         * PostgreSQL is the source of truth now. Right after a rollback from DUAL_NEW_PRIMARY, when such rows can be
+         * writes PostgreSQL legitimately missed (an event that dead-lettered after its ScyllaDB write); the rollback
+         * runbook reconciles BEFORE leaving DUAL_NEW_PRIMARY so this is rarely needed.
+         */
+        public Directions allowingToOld() {
+            return new Directions(toNew, true, strategy + "+to-old");
         }
     }
 
@@ -77,9 +111,11 @@ public final class ReconcileJob {
     private final ScyllaEntitlementStore target;
     private final RateLimiter limiter;
     private final int pageSize;
+    private final Directions directions;
 
     public ReconcileJob(SourcePager pager, ParityComparer comparer, DataSource source, ScyllaEntitlementStore target,
-                        RateLimiter limiter, int pageSize) {
+                        RateLimiter limiter, int pageSize, Directions directions) {
+        this.directions = directions;
         this.pager = pager;
         this.comparer = comparer;
         this.source = source;
@@ -94,6 +130,7 @@ public final class ReconcileJob {
         long repairedNew = 0;
         long repairedOld = 0;
         long unrepairable = 0;
+        long notRepaired = 0;
         for (List<EntitlementRow> page = pager.page(SourcePager.START, pageSize); !page.isEmpty();
              page = pager.page(page.get(page.size() - 1).userId(), pageSize)) {
             limiter.acquire(page.size());
@@ -102,12 +139,36 @@ public final class ReconcileJob {
             for (Finding f : comparer.fromOld(page)) {
                 long n = found.merge(f.difference(), 1L, Long::sum);
                 switch (f.difference()) {
-                    case MISSING_IN_NEW, STALE_IN_NEW -> toNew.add(f.old().orElseThrow());
-                    case NEWER_IN_NEW -> toOld.add(f.neu().orElseThrow());
+                    case MISSING_IN_NEW, STALE_IN_NEW -> {
+                        if (directions.toNew()) {
+                            toNew.add(f.old().orElseThrow());
+                        } else {
+                            notRepaired++;
+                        }
+                    }
+                    case NEWER_IN_NEW -> {
+                        if (directions.toOld()) {
+                            toOld.add(f.neu().orElseThrow());
+                        } else {
+                            notRepaired++;
+                            if (n <= REPORTED) {
+                                log.warn("ScyllaDB is AHEAD of the source of truth under {} (not repaired: a write PostgreSQL "
+                                        + "never saw, or one from a DUAL_NEW_PRIMARY period: check, then --reconcile.to-old=true): "
+                                        + "postgres={} scylla={}", directions.strategy(), f.old().orElseThrow(), f.neu().orElseThrow());
+                            }
+                        }
+                    }
                     case SAME_VERSION_DIFFERENT -> {
                         if (n <= REPORTED) {
                             log.warn("same version, different content (not repaired): postgres={} scylla={}",
                                     f.old().orElseThrow(), f.neu().orElseThrow());
+                        }
+                    }
+                    case INVALID_IN_NEW -> {
+                        notRepaired++;   // no PostgreSQL row describes it; a rebuild of ScyllaDB removes it
+                        if (n <= REPORTED) {
+                            log.warn("ScyllaDB row is not a valid entitlement (not repaired): {} postgres={}", f.userId(),
+                                    f.old().orElseThrow());
                         }
                     }
                     case EQUAL -> { }
@@ -132,7 +193,7 @@ public final class ReconcileJob {
                 repairedOld += writeOld(toOld);
             }
         }
-        Report report = new Report(scanned, found, repairedNew, repairedOld, unrepairable, dryRun);
+        Report report = new Report(scanned, found, repairedNew, repairedOld, unrepairable, notRepaired, directions, dryRun);
         log.info(report.line());
         return report;
     }

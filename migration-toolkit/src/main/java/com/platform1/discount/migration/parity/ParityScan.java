@@ -7,6 +7,7 @@ import com.platform1.discount.migration.entitlement.RowComparison.Difference;
 import com.platform1.discount.migration.parity.ParityComparer.Finding;
 import com.platform1.discount.migration.parity.RecheckQueue.Suspect;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
@@ -79,13 +80,18 @@ public final class ParityScan {
             comparer.fromOld(page).forEach(f -> firstLook(f, true));
         }
         log.info("parity-scan: PostgreSQL to ScyllaDB done, {} keys; ScyllaDB to PostgreSQL next", tally.keysOld());
+        List<String> invalid = new ArrayList<>();
         scanner.scan(pageSize, page -> {
             limiter.acquire(page.size());
             tally.keys(false, page.size());
             comparer.fromNew(page).stream()
                     .filter(f -> f.difference() == Difference.MISSING_IN_OLD)    // the rest was the first pass's job
                     .forEach(f -> firstLook(f, false));
-        });
+        }, invalid::add);
+        tally.keys(false, invalid.size());
+        comparer.invalidInNew(invalid).stream()
+                .filter(f -> f.old().isEmpty())                                  // with a PostgreSQL row: found by the first pass
+                .forEach(f -> firstLook(f, false));
         log.info("parity-scan: ScyllaDB to PostgreSQL done, {} keys; rechecking {} suspects", tally.keysNew(), queue.size());
         for (long wait = queue.nanosUntilNextDue(); wait >= 0; wait = queue.nanosUntilNextDue()) {
             if (wait > 0) {

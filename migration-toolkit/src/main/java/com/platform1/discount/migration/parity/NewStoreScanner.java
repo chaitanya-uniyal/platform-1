@@ -37,12 +37,17 @@ public final class NewStoreScanner {
         this.beforeToken = session.prepare(select + " WHERE token(user_id) < ? LIMIT ?");
     }
 
-    /** Hands every row to {@code page}, {@code pageSize} rows at a time, in token order. */
-    public void scan(int pageSize, Consumer<List<EntitlementRow>> page) {
+    /**
+     * Hands every row to {@code page}, {@code pageSize} rows at a time, in token order; the key of a row that is not a
+     * valid entitlement goes to {@code invalid} instead (it is a finding, not a reason to stop the scan).
+     */
+    public void scan(int pageSize, Consumer<List<EntitlementRow>> page, Consumer<String> invalid) {
         ResultSet rs = session.execute(all.bind().setPageSize(pageSize));
         List<EntitlementRow> batch = new ArrayList<>(pageSize);
         for (Row row : rs) {
-            batch.add(ScyllaEntitlementStore.map(row));
+            if (!add(row, batch, invalid)) {
+                continue;
+            }
             if (batch.size() == pageSize) {
                 page.accept(batch);
                 batch = new ArrayList<>(pageSize);
@@ -57,16 +62,28 @@ public final class NewStoreScanner {
      * {@code n} rows from {@code token} on, continuing from the start of the ring when the end is reached (the token
      * range is a ring), so a start near the end still gives {@code n} rows. Fewer only if the table has fewer.
      */
-    public List<EntitlementRow> sample(long token, int n) {
+    public List<EntitlementRow> sample(long token, int n, Consumer<String> invalid) {
         List<EntitlementRow> rows = new ArrayList<>(n);
+        int seen = 0;
         for (Row row : session.execute(fromToken.bind(token, n))) {
-            rows.add(ScyllaEntitlementStore.map(row));
+            add(row, rows, invalid);
+            seen++;
         }
-        if (rows.size() < n) {
-            for (Row row : session.execute(beforeToken.bind(token, n - rows.size()))) {
-                rows.add(ScyllaEntitlementStore.map(row));
+        if (seen < n) {
+            for (Row row : session.execute(beforeToken.bind(token, n - seen))) {
+                add(row, rows, invalid);
             }
         }
         return rows;
+    }
+
+    private static boolean add(Row row, List<EntitlementRow> into, Consumer<String> invalid) {
+        try {
+            into.add(ScyllaEntitlementStore.map(row));
+            return true;
+        } catch (IllegalArgumentException e) {
+            invalid.accept(row.getString("user_id"));
+            return false;
+        }
     }
 }
