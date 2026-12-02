@@ -57,7 +57,10 @@ Initiative 2 (in progress): migration-toolkit (command line) ── seed ──C
   read cutover: flag new-store-reads (hash bucket < rollout_pct -> ScyllaDB), decided ABOVE the Redis cache (one key
     namespace per store); shadow reads -> RowComparison -> recheck; fallback to PostgreSQL unless NEW_ONLY;
     V12 triggers refuse a raise without a parity-scan PASS < 1 h old (parity_scan_runs) and reads from an unwritten store
-  next: cache replacement (Redis -> Dragonfly)
+  cache: Redis or Dragonfly or both, by rows: cache-writes REDIS_ONLY | BOTH (fills and evictions to both) |
+    DRAGONFLY_ONLY, flag cache-dragonfly-reads (hash bucket < rollout_pct -> Dragonfly); V13 guards; Dragonfly warmed
+    as a REPLICA of Redis first (replication is one-way)
+  next: failure drills (Initiative 2, Phase 8)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -177,7 +180,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I2 P5 Parity checker | done: `parity-sample` (rate in Prometheus, 2 alerts) and `parity-scan` (both directions, recheck, gate); a full scan of 5.6 million keys in about 2 minutes found exactly the 12 injected rows the sampler missed | discount-service 177 / 97 (+ 18 Python), 93.68% / 81.47%; migration-core 8 / 12, 95.92% / 97.50%; migration-toolkit 37 / 39, 94.61% / 93.52%; promtool rule tests SUCCESS |
 | Open-issue sweep (after I2 P5, the user's request) | done: 31 of 58 rows resolved with code, a test or a measurement; the other 27 have an owner phase or a reason (section "Open-issue sweep") | discount-service 190 / 117 (+ 18 Python), 93.85% / 82.40%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 41, 94.72% / 93.64%; promtool SUCCESS |
 | I2 P6 Read cutover controller | done: hash-routed reads above the cache (one namespace per store), shadow reads with RowComparison + recheck, V12 guards (parity gate, written-store invariant); live ramp 0→1→10→50→100% with 0 confirmed mismatches, rollback effective 3.8 s after the UPDATE | discount-service 201 / 126 (+ 18 Python), 93.79% / 82.71%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 42, 94.49% / 93.22%; promtool SUCCESS |
-| I2 P7-P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
+| I2 P7 Cache replacement (Redis to Dragonfly) | done: Dragonfly warmed as a replica (1,000,998 keys equal), 20% less memory per key, latency within noise at 2,000/s, staged switch by rows with dual writes and a 3.8 s warm rollback; the budget guard made server-neutral | [VERIFY] |
+| I2 P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -3312,63 +3316,214 @@ Easy to get wrong: (1) a rollback that the cache silently delays; (2) two "safe"
 
 ## Initiative 2, Phase 7: Cache replacement (Redis to Dragonfly)
 
-> WORK IN PROGRESS (started 2026-12-02). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+The entitlement cache can now live on Redis, on Dragonfly, or on both, switched by two rows without a restart, and
+moved user by user with a warm, correct fallback at every step.
+- `discount-service` `cache/`:
+  - `CacheTiers`: the two clients (Redis from Spring Boot; Dragonfly from `cache.dragonfly.*`, sharing Boot's Lettuce
+    `ClientResources`), the row `cache-writes` (`REDIS_ONLY` | `BOTH` | `DRAGONFLY_ONLY`) and the per-user read routing
+    (flag `cache-dragonfly-reads`).
+  - `CachingEntitlementReader`: reads the user's tier; fills and evicts every written tier; a failure on the other
+    tier is counted (`entitlement.cache.tier.errors{tier,op}`), never returned. `EntitlementCache` takes a tier.
+  - `CacheTier`, `CacheWrites`, `DragonflyProperties`.
+- `rollout/SettingSwitch`: one implementation of "an enum row of `migration_settings`, refreshed every 5 s, last value
+  kept on a failed load, a gauge per value", now used by the write strategy and the cache writes.
+- `budget/RedisBudgetGuard`: works on Dragonfly (eviction policy from `INFO memory`; a start-time identity where there
+  is no `run_id`).
+- Flyway V13: the row, the flag, and guards (a tier is read only while it is written; entering `BOTH` needs a
+  freshness statement).
+- Tests: `DragonflyBudgetLedgerIT` (the Redis ledger's contract and guard on Dragonfly), `CacheTiersIT`, a test switch
+  `-Dtest.cache.server=dragonfly` that runs every integration test on Dragonfly.
+- infra: a `dragonfly` Compose service (v2.1.0, profile `dragonfly`), Redis pinned to `7.4.12-alpine`;
+  `infra/dragonfly/kv.py` (load, memory, wait for a replica, compare every key), `replica_drill.sh`, `switch_drill.sh`;
+  `run.sh` flushes Dragonfly too.
 
-**WIP notes**
-- Versions (2026-12-02): Redis in Compose is `redis:7-alpine` (a floating tag; running 7.4.12). Dragonfly: latest
-  release v2.1 (2026-11-04, licence moved from BUSL-1.1 to DSAL); image tag `v2.1` does not exist, `v2.1.0` does
-  (`docker manifest inspect docker.dragonflydb.io/dragonflydb/dragonfly:v2.1.0`). Dragonfly has a daily version check
-  that reports anonymous deployment information (`--version_check`, default on): every container here runs with
-  `--version_check=false`.
-- Wrong assumption (from Dragonfly's migration docs: Redis replication is supported "up to version 6.2"): I expected
-  `REPLICAOF` from Redis 7.4.12 to fail. Experiment 1 (throwaway containers, 20,004 keys: strings with TTL, a hash, a
-  sorted set): full sync succeeded (`Starting full sync with Redis master`, one warning
-  `Unrecognized RDB AUX field: 'aof-base'`, then `Transitioned into stable sync`), DBSIZE 20,004 on both. Writes
-  afterwards (a Lua script with HINCRBY/INCRBY/TIME/ZADD, DEL, `SET ... KEEPTTL`, PEXPIRE) arrived exactly; expiries
-  too. The replica refuses writes (`READONLY You can't write against a read only replica.`).
-- Replication is one-way. After `REPLICAOF NO ONE` on Dragonfly, a Redis 7.4.12 told to replicate from it failed:
-  `Master does not support PSYNC or is in error state (reply: -ERR unknown command `PSYNC`)`, then
-  `MASTER aborted replication with an error: ERR unknown command `SYNC``. And a write to the old Redis after the
-  promotion did not reach Dragonfly. So after promotion nothing keeps Redis current: a rollback needs another
-  mechanism.
-- Compatibility run: every discount-service integration test against Dragonfly v2.1.0
-  (`mvn -B -pl discount-service -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Djacoco.skip=true -Dtest.cache.server=dragonfly`):
-  BUILD FAILURE in exactly three classes, all the optional Redis budget ledger (`budget.ledger=redis`):
-  `BudgetSafetyIT` (6 errors of 8), `RedisBudgetLedgerIT` (5 failures, 7 errors of 15), `RedemptionServiceIT`
-  (its Redis-ledger cases). Every cache, consumer, cutover and API test passed. Causes, checked by hand on a
-  Dragonfly container:
-  - `CONFIG SET maxmemory-policy ...` → `ERR Unknown option or number of arguments for CONFIG SET - 'maxmemory-policy'`,
-    and `CONFIG GET maxmemory-policy` returns an empty list. `RedisBudgetGuard` therefore read the policy as `null`,
-    marked the ledger unsafe, and every spend got `LEDGER_UNAVAILABLE` (fails safe, but a total outage of that ledger).
-    `INFO memory` has `maxmemory_policy:noeviction` (or `eviction` with `--cache_mode=true`, a start-up-only flag:
-    `CONFIG SET cache_mode` is unknown too). Redis reports its real policy in the same INFO field.
-  - `INFO server` on Dragonfly has NO `run_id` (fields: redis_version 7.4.0, dragonfly_version, process_id = 7 in every
-    container start, uptime_in_seconds, ...). The guard's restart detection is skipped when `run_id` is null: on
-    Dragonfly a restart that restores spent budget from a snapshot would go unnoticed. Silent, unlike the first.
-  - The budget Lua scripts (`reserve.lua`, `release.lua`) run unchanged (they declare every key in KEYS[]).
-  Fix: the guard reads `INFO memory` `maxmemory_policy` (both servers), and identifies a server by `run_id` or, without
-  one, by its start time (`TIME` − `uptime_in_seconds`, equal within 1 s). After: the Redis run passes (203 unit + 137
-  integration tests, 11 new in `DragonflyBudgetLedgerIT`: the ledger contract, a stable identity over 3 s of checks, a
-  restore detected, cache mode refused, on Dragonfly containers of its own so CI runs them); the same suite with
-  `-Dtest.cache.server=dragonfly`: 137 run, 0 failed, 1 skipped (the Redis-only `CONFIG SET` test).
-- Wrong assumption (my `kv.py wait-sync`): "link up and no sync in progress" means the replica holds the data. First
-  smoke run (`infra/dragonfly/replica_drill.sh smoke 20000`): `RESULT sync ... up_after_s=0.0`, then
-  `RESULT compare ... keys=20998 equal=0 missing=20998 ... dbsize_replica=0`. Polling `INFO replication` every 0.5 s
-  after `REPLICAOF` showed Dragonfly reporting `master_link_status:up master_sync_in_progress:0` with an EMPTY
-  `master_replid` and 0 keys for about 5 s (Redis's `repl-diskless-sync-delay 5`), then `master_replid:fe746b…
-  slave_repl_offset:208662` and the data. Fix: wait for a non-empty `master_replid`. A monitor that trusted "link up"
-  would have cut over to an empty cache.
-- Latency A/B (`MODE=steady RATE=2000 WARMUP=60s DURATION=120s OPTS_B=-Dspring.data.redis.host=dragonfly
-  infra/load/ab.sh p7cache 3 <img> <img>`, data `docs/data/i2-phase-7-cache-ab-2026-12-02.txt`): 6 of 6 VALID, every
-  measure "within noise" (client p50 0.211 vs 0.210 ms, p99 3.546 vs 3.428 ms, cache GET mean 0.055 vs 0.057 ms, miss
-  ratio 0.283 vs 0.284). The cache server used 0.04-0.05 of a core either way: at 2,000 requests/s the cache is far
-  from its limit, so this load cannot show Dragonfly's multi-threaded advantage, only that it is not slower.
-- A design hole found while writing `CacheTiersIT` (before any run): V13's first draft allowed DRAGONFLY_ONLY → BOTH
-  → reads 0%. Under DRAGONFLY_ONLY Redis misses every eviction, so going back would serve entries older than the last
-  write; the same holds for a Dragonfly that sat unwritten (and not replicating) under REDIS_ONLY. The database cannot
-  see the tier, so entering BOTH now needs a statement in the same transaction (`SET LOCAL cache.target_fresh =
-  'replica'` or `'flushed'`). `CacheTiersIT.aFalseFreshnessStatementServesAnOldEntryWhichIsWhyTheDatabaseAsksForIt`
-  shows the hazard: with a false 'flushed', the old entitlement (NONE instead of GOLD) is served from Redis.
+### Why it exists
+Plan step "replace Redis with Dragonfly without a cold-cache outage": run Dragonfly as a replica of the live Redis,
+compare memory and latency under the same load, switch clients in stages with a tested rollback, and review the
+behavioural differences that could break the service.
+
+### How it works
+**1. Warm by replication.** `REPLICAOF redis 6379` on Dragonfly: a full sync, then every write streams across. The
+replica refuses writes. `kv.py compare` checks every key (type, value, TTL) on a quiet master.
+
+**2. Dual writes for the cache.** Replication is one-way (Redis cannot follow a Dragonfly master), so after promotion
+nothing would keep Redis current. Instead the service writes both tiers itself while the move is in progress:
+```
+cache-writes: REDIS_ONLY ──► BOTH ──► DRAGONFLY_ONLY          flag cache-dragonfly-reads: 0 → 1 → 10 → 50 → 100%
+                 (Dragonfly a replica)   (every fill and eviction to both)     (only under BOTH; rollback = 0)
+
+lookup(user) ──► tier = route(user)   only a written tier; between two, hash bucket < rollout_pct → Dragonfly
+                 GET on that tier ──miss──► store ──► SET on that tier, then SET on the other written tier
+consumer write ──► evict the key on every written tier
+```
+The fills to the other tier are synchronous on purpose: a delayed fill could land after a later eviction and leave an
+old entitlement in the fallback.
+
+**3. The operator's sequence** (SQL, audited by V11):
+1. Dragonfly `REPLICAOF redis 6379`; wait for a non-empty `master_replid`; `kv.py compare`.
+2. `BEGIN; SET LOCAL cache.target_fresh = 'replica'; UPDATE ... cache-writes = 'BOTH'; COMMIT;` then, on Dragonfly,
+   `REPLICAOF NO ONE`. In between, the service's writes to Dragonfly are refused (READONLY, counted) and replication
+   delivers the same data.
+3. Raise `cache-dragonfly-reads` 1 → 10 → 50 → 100; rollback at any point is 0.
+4. After a full traffic cycle on Dragonfly: `cache-writes = DRAGONFLY_ONLY` (allowed only at 100%): Redis is no
+   longer written, then decommissioned.
+
+**4. The database refuses the unsafe steps** (V13): reads above 0% under `REDIS_ONLY`, below 100% under
+`DRAGONFLY_ONLY` (also by deleting the flag or truncating `feature_flags`); `REDIS_ONLY` above 0%, `DRAGONFLY_ONLY`
+below 100%; and entering `BOTH` without `cache.target_fresh` = `replica` or `flushed` in the same transaction, because
+the tier it starts writing may hold entries older than evictions it missed. Each guard reads the other row
+`FOR SHARE` (write skew, Phase 6).
+
+**5. The differences that could break the service** (each checked by a run unless marked):
+| Area | Redis 7.4.12 | Dragonfly v2.1.0 | What it did to us |
+|---|---|---|---|
+| `CONFIG GET/SET maxmemory-policy` | supported | unknown option (`CONFIG GET` returns an empty list) | the budget guard read `null` and refused every spend; now reads `INFO memory` |
+| Eviction | `maxmemory-policy`, changeable at runtime | none unless started with `--cache_mode=true` (start-up only); `INFO memory` says `noeviction` or `eviction` | budget keys need no eviction: Dragonfly's default is safe; the guard refuses cache mode |
+| `INFO server` `run_id` | present, new on every start | absent (`process_id` is 7 in every container start) | restart detection silently off; now uses the start time where `run_id` is missing |
+| Lua, undeclared keys | allowed (standalone) | refused: `script tried accessing undeclared key` (or `--default_lua_flags=allow-undeclared-keys`) | none: every script declares its keys (whole ledger contract passes) |
+| Lua `TIME`, hash tags, `SCAN` | work | work | none |
+| Replication | master and replica | replica of Redis 7.4.12 works (docs promise up to 6.2); as a master, Redis cannot follow it (`PSYNC`, `SYNC` unknown) | rollback needs the service's own writes to both tiers |
+| Replica status | `master_link_status:up` after the sync | `up` and no sync in progress while still EMPTY (about 5 s); only a `master_replid` shows the sync | a monitor trusting "link up" would cut over to an empty cache |
+| Persistence | RDB/AOF | snapshots (its own format or RDB); AOF experimental in v2.1 [from release notes, not measured; persistence is off in both here] | none here: a cache, and the budget guard detects a restore |
+| Defaults | - | a daily version check that reports anonymous deployment data | `--version_check=false` everywhere |
+| Licence | not checked here | DSAL from v2.1 (BUSL-1.1 before) [release notes] | a production decision, not a technical one |
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| Warm by `REPLICAOF`, then dual writes by the service | Start Dragonfly empty; copy keys with a tool (redis-shake, RIOT); keep replicating and read from the replica | Empty = the cold-cache outage the plan forbids. A copy tool is a snapshot that drifts. Reading a replica gives no rollback after promotion (one-way replication) |
+| Dual writes (fills and evictions) to both tiers under `BOTH` | Point clients at Dragonfly and flush Redis on rollback | A flushed Redis is a cold cache at the worst moment (the rollback); measured: the rollback's miss ratio stayed at 0.395 against 0.406 before it |
+| Synchronous fill of the other tier | Asynchronous (no added latency) | An asynchronous fill can land after a later eviction and plant an old entitlement in the fallback. Cost: one more SET per miss |
+| Reads by user hash (flag), writes by a row | By instance (rolling restart with a new host) | The plan allows either; one local instance cannot show "by instance", and a row switches in about 5 s both ways without a deploy. A per-instance stage would be the same mechanism with the row per instance |
+| `cache.target_fresh` stated in the transaction | Trust the operator; flush automatically on entering `BOTH` | The database cannot see the tier, and an automatic flush is wrong when Dragonfly is a fresh replica (the normal case). The statement is the operator's promise, audited with the change; `CacheTiersIT` shows what a false one costs |
+| The Redis budget ledger is not split across tiers | Move it with the cache | Its keys are state, not copies: two tiers could each accept a spend. It stays on the Spring Boot connection; moving it is a config change, and the guard then sees a new server identity and reloads every campaign from PostgreSQL |
+| One Dragonfly thread on Redis's core (3) | Dragonfly's default (one thread per core) | Per-core comparison on the same hardware. Its multi-threading is the main reason to choose it and is NOT measured here (open issue) |
+| `SettingSwitch` shared with the write strategy | A copy for the cache | One place for the refresh and keep-last-on-failure rules; the write strategy's tests still pass unchanged |
+| Pinned images (`redis:7.4.12-alpine`, `dragonfly:v2.1.0`) | Floating tags | A replication test means nothing against a version that changes under it |
+| No new dependency | - | Lettuce, Spring Data Redis and Testcontainers were already in the build |
+
+### Wrong assumptions and what actually happened
+| Assumed | What was true |
+|---|---|
+| Dragonfly replicates Redis only up to 6.2 (its docs), so `REPLICAOF` from 7.4.12 fails | Full sync and streaming worked (20,004 keys in a throwaway test, 1,000,998 on the stack), with one warning `Unrecognized RDB AUX field: 'aof-base'`. Tested only with strings, hashes and sorted sets |
+| After promotion, Redis can replicate back from Dragonfly for the rollback | `Master does not support PSYNC ... (reply: -ERR unknown command 'PSYNC')`, then `ERR unknown command 'SYNC'` |
+| "Link up, no sync in progress" means the replica has the data | Dragonfly reports exactly that for about 5 s while empty; first smoke run compared 20,998 keys as `missing` |
+| The budget guard is server-neutral | `CONFIG GET maxmemory-policy` and `run_id` are Redis-only: one failure was loud (every spend refused), the other silent (restart detection off) |
+| `cache-writes` guards on "read only what is written" are enough | Going back to `BOTH` from `DRAGONFLY_ONLY` (or a stale Dragonfly from `REDIS_ONLY`) would serve entries older than the last write: the freshness statement was added |
+| Copies made by `BOTH` are identical, TTL included | Values are; TTLs are not: each fill draws its own jitter (±20% of 10 min), 27,221 of 36,443 keys differed by more than 2 s |
+
+### Errors and problems faced
+1. **Every Redis-ledger test failed on Dragonfly** (`mvn -B -pl discount-service -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Djacoco.skip=true -Dtest.cache.server=dragonfly`):
+   `BudgetSafetyIT` 6 errors, `RedisBudgetLedgerIT` 5 failures and 7 errors, `RedemptionServiceIT` (its Redis cases):
+   `BudgetRejectedException: LEDGER_UNAVAILABLE` and `ERR Unknown option or number of arguments for CONFIG SET - 'maxmemory-policy'`.
+   Fixed in 8f7d301; after: 137 run, 0 failed, 1 skipped (Redis-only `CONFIG SET`).
+2. **A replica compared as empty** (`infra/dragonfly/replica_drill.sh smoke 20000`): `RESULT sync ... up_after_s=0.0`
+   then `RESULT compare ... equal=0 missing=20998 ... dbsize_replica=0`. `wait-sync` now requires `master_replid`.
+3. **zsh does not split words in a variable** (experiment script): `command not found: docker exec p7-redis redis-cli`.
+   Shell functions instead.
+4. **A Python heredoc broke on SQL quoting** (`IndentationError: unexpected indent`: `''replica''` ended the Python
+   string). The edit was made with the editor instead.
+5. **The laptop was at 5% battery** before the A/B (`pmset -g batt`: `5%; discharging; 0:25 remaining`): stopped until
+   it was on AC, as Phase 8 lost runs to a sleeping laptop.
+6. **k6 connection failures in the switch drill**: `Request Failed ... dial: i/o timeout` to `host.docker.internal:8080`,
+   13 + 10 + 34 requests, each batch inside one second; the app logged nothing and saw none of them (34 fewer lookups
+   than requests in the last window, which is INVALID by k6's checks rate). Cause [UNVERIFIED]: Docker Desktop's
+   host port proxy (Phase 8's measured runs keep the app in a container for this reason).
+
+### Failure experiments
+- **Dragonfly as a drop-in replacement**: the whole integration suite pointed at Dragonfly found the two guard
+  problems (Errors 1) and nothing else: cache, consumer, read cutover and API tests passed unchanged.
+- **The false freshness statement** (`CacheTiersIT.aFalseFreshnessStatementServesAnOldEntryWhichIsWhyTheDatabaseAsksForIt`):
+  `BOTH` at 100%, then `DRAGONFLY_ONLY`, a write (only Dragonfly evicted), back to `BOTH` claiming 'flushed' without
+  flushing, reads 0: the user is served NONE (the old entitlement) instead of GOLD.
+- **A Dragonfly that does not answer** (`CacheTiersIT`, `docker pause`): the read served from Redis still succeeds;
+  the fill to Dragonfly times out after 100 ms and is counted.
+- **The rollback under load** (switch drill): see Measurements.
+
+### Measurements
+Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB), 2026-12-02, AC power, SYNTHETIC data. Redis 7.4.12 and Dragonfly
+v2.1.0 (one thread) on the same core, 512 MB, no persistence.
+
+**Memory per million keys** (`replica_drill.sh million-1..3`, 1,000,000 132-byte entitlement entries; data
+`docs/data/i2-phase-7-replica-memory-2026-12-02.txt`):
+| | Redis | Dragonfly (replica) | Dragonfly (loaded directly) |
+|---|---|---|---|
+| `used_memory` per million keys | 252.5 MiB (3 runs, identical) | 201.0 MiB | 201.1 MiB |
+| RSS per million keys | 246.2-248.1 MiB | 200.9-202.6 MiB | 202.5-204.9 MiB |
+
+Replica sync: stable 6.7-7.2 s after `REPLICAOF` for 1,000,000 keys (about 5 s of it is Redis's
+`repl-diskless-sync-delay`); all 1,000,998 keys equal by type, value and TTL, writes during the sync included.
+
+**Latency under the same load** (`ab.sh p7cache 3`, 2,000 requests/s, 120 s measured, 3 interleaved runs per arm,
+all VALID; data `docs/data/i2-phase-7-cache-ab-2026-12-02.txt`):
+| Measure (median [min-max]) | Redis | Dragonfly | Verdict |
+|---|---|---|---|
+| client p50 | 0.211 ms [0.208-0.221] | 0.210 ms [0.203-0.212] | within noise |
+| client p99 | 3.546 ms [3.225-3.809] | 3.428 ms [3.196-3.499] | within noise |
+| cache GET mean (client side) | 0.055 ms | 0.057 ms | within noise |
+| miss ratio | 0.283 | 0.284 | within noise |
+| cache server CPU | 0.04-0.05 cores | 0.04-0.05 cores | the cache is far from its limit at this load |
+
+**The staged switch** (`switch_drill.sh switch-1`, 300 requests/s, 70 s windows; data
+`docs/data/i2-phase-7-switch-drill-2026-12-02.txt`):
+| Stage | Lookups on Dragonfly | Miss ratio | Tier errors | HTTP 5xx |
+|---|---|---|---|---|
+| REDIS_ONLY (Redis warming from empty) | 0 of 21,002 | 0.539 | 0 | 0 |
+| replica, compared | 11,310 of 11,310 keys equal | - | - | - |
+| BOTH + promoted, compared | 11,310 of 11,310 keys equal | - | - | - |
+| reads 1% | 245 (1.17%) | 0.454 | 0 | 0 |
+| reads 10% | 1,793 (8.54%) | 0.429 | 0 | 0 |
+| reads 50% + 5,000 events | 10,125 (48.24%) | 0.504 (the events evicted the hottest users) | 0 | 0 |
+| after the events, compared | 36,443 keys, values all equal (TTLs differ by design) | - | - | - |
+| reads 100% | 21,002 (100%) | 0.414 | 0 | 0 |
+| rollback: 30 s before / after the UPDATE | 8,872 / 1,117 | 0.406 / 0.395 | 0 | 0 |
+| DRAGONFLY_ONLY | 20,968 (100%); Redis keys only expired (53,523 → 53,408) | 0.371 | 0 | 0 |
+
+- **Rollback time**: the last Dragonfly lookup came 3.8 s after the `UPDATE` (polled every 0.5 s). No miss spike after
+  it: Redis was warm and current.
+- The lookup share is weighted by users' activity (Zipf), so it is not exactly the user percentage.
+- Tests at the end of the phase: see the Start here status table.
+
+### Where it differs from production
+**The honest frame (the plan's words):** millions of rows, not billions; no real traffic; one laptop. What made it
+adversarial: the whole test suite run on Dragonfly, a false freshness statement, a paused Dragonfly, writes during
+replication and during the ramp, a rollback under load.
+- **One instance, one thread, one core.** Dragonfly's case is multi-threading on big machines; at 2,000 requests/s
+  either server used about 5% of a core, so the A/B shows "not slower", not "faster". A capacity test (many cores,
+  hundreds of thousands of operations per second, `memtier_benchmark`) would be the real comparison.
+- **The plan's "full traffic cycle"** (a day or a week of real peaks) is 70 seconds here.
+- **One cache, two tiers, one service.** Production has many clients of a cache (other services, scripts); every
+  writer must write both tiers under `BOTH`, or the fallback goes stale. Here the service is the only writer.
+- **Only the data types we use were replicated** (strings, hashes, sorted sets); streams, modules, `SELECT`ed
+  databases were not tested.
+- **Persistence was off in both.** Snapshot and AOF behaviour, and how long a restart with a few GB takes, were not
+  measured.
+- **The budget ledger was tested on Dragonfly but not moved live.** In production that move is a config change
+  per instance plus the guard's reload from PostgreSQL; with several instances there is a window where two servers
+  hold budget keys, so it needs all instances moved together (or the SQL ledger, the default).
+
+### Defend it
+1. **How do you replace a cache without a cold-cache outage?** Make the new one a replica of the old, so it warms with
+   the real keys; compare every key; then have the service write both while reads move over user by user, so the old
+   one stays warm and correct for the rollback. In my drill the rollback took effect in 3.8 s and the miss ratio did
+   not move.
+2. **Why not just keep replicating and switch?** Replication is one-way: once Dragonfly is the master, Redis cannot
+   follow it (I tried: `PSYNC` and `SYNC` are unknown commands). Without the dual writes, a rollback would land on a
+   Redis that missed every change since the switch.
+3. **What broke when you swapped the server?** Nothing in the cache path; the optional budget ledger's guard did:
+   Dragonfly has no `CONFIG GET maxmemory-policy` (every spend refused) and no `run_id` (restart detection silently
+   off). I found both by running the whole test suite against Dragonfly.
+4. **Is Dragonfly faster?** At my load it is neither faster nor slower (all within noise), and it used 20% less memory
+   per key (201 vs 252 MiB per million). Its throughput advantage comes from using many cores, which I did not test.
+5. **What could go wrong with your switch?** A writer that does not write both tiers, and going back to a tier that
+   missed evictions. The database refuses the second unless the operator states the tier is fresh; the first needs
+   every writer of the cache to use the same switch.
+6. **What do you watch during the move?** Lookups per tier (is the split what I set?), failed writes to the other
+   tier, the miss ratio (a cold tier shows up here), and a key comparison at each stage.
+
+Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache that stopped receiving writes;
+(3) concluding "faster" from a test where the cache was nowhere near its limit.
 
 ---
 
@@ -3544,3 +3699,7 @@ Easy to get wrong: (1) a rollback that the cache silently delays; (2) two "safe"
 | ScyllaDB reads use the write path's 1 s request timeout (`dual-write.request-timeout`) | With the PostgreSQL fallback a slow ScyllaDB adds up to 1 s to a cache miss; a separate, shorter read timeout is needed. Phase 8's failure drills should measure it | I2 Phase 6 → Phase 8 |
 | The parity gate trusts any PASS: it does not check which keyspace was scanned | A PASS against another keyspace would open the gate (the keyspace is recorded, not compared) | I2 Phase 6 |
 | Cache-aside race: a reader that loaded before a write can put the older value after the write's eviction (plain `SET`) | Stale for up to the cache TTL, rare; a version-checked put (compare-and-set in Lua) would close it for both stores | Found in I2 Phase 6; exists since I1 Phase 4 (evict after commit) |
+| Dragonfly's multi-threaded capacity was not measured (one thread on one core; at 2,000 requests/s the cache used about 5% of a core) | The A/B shows "not slower" and 20% less memory per key, not the throughput gain that is the usual reason to choose Dragonfly; a capacity test needs many cores and a cache-level load generator | I2 Phase 7 |
+| The optional Redis budget ledger was not moved between tiers live | Moving it is a config change per instance; with several instances two servers could hold budget keys at once, so all instances must move together (the guard then reloads every campaign from PostgreSQL). The SQL ledger, the default, is unaffected | I2 Phase 7 |
+| `kv.py compare` reports TTL differences for copies made by dual writes | Each tier's fill draws its own TTL jitter, so under `BOTH` TTLs differ by design (27,221 of 36,443 keys in the drill); only values and key sets are meaningful there. A `--no-ttl` option would make that explicit | I2 Phase 7 |
+| Drills with the app on the host send k6 through Docker Desktop's host port proxy | 57 `dial: i/o timeout` failures in the switch drill (one window INVALID), none reaching the app; cause [UNVERIFIED]. Drills should run the app in a container, as Phase 8's measured runs do | I2 Phase 7 → Phase 8 |
