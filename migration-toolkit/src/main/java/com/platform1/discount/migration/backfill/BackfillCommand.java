@@ -10,6 +10,8 @@ import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,12 +64,16 @@ public class BackfillCommand implements ToolkitCommand {
         return "copy PostgreSQL entitlements to ScyllaDB, resumable; --backfill.restart=true starts over";
     }
 
-    /** The SIGTERM hook: ask the job to stop after its current page and wait for it; true if it stopped in time. */
-    static boolean stopGracefully(BackfillJob job, Duration grace) {
+    /**
+     * The SIGTERM hook: ask the job to stop after its current page, and wait until the command has REPORTED (its RESULT
+     * line), not only until the job returned: the JVM exits when this hook returns, and in I2 Phase 8 one run lost the
+     * race (STOPPED logged, no RESULT line). True if everything finished within {@code grace}.
+     */
+    static boolean stopGracefully(BackfillJob job, CountDownLatch reported, Duration grace) {
         log.warn("SIGTERM: finishing the current page, then saving the checkpoint");
         job.requestStop();
         try {
-            if (job.awaitFinished(grace)) {
+            if (job.awaitFinished(grace) && reported.await(grace.toMillis(), TimeUnit.MILLISECONDS)) {
                 return true;
             }
             log.error("backfill did not stop within {}; the last saved checkpoint still holds", grace);
@@ -92,7 +98,8 @@ public class BackfillCommand implements ToolkitCommand {
                     rowsCopied.increment(rows.size());
                     pagesCopied.increment();
                 });
-        Thread hook = new Thread(() -> stopGracefully(job, STOP_GRACE), "backfill-graceful-stop");
+        CountDownLatch reported = new CountDownLatch(1);
+        Thread hook = new Thread(() -> stopGracefully(job, reported, STOP_GRACE), "backfill-graceful-stop");
         Runtime.getRuntime().addShutdownHook(hook);
         try {
             BackfillJob.Report r = job.run(UUID.randomUUID().toString());
@@ -105,6 +112,7 @@ public class BackfillCommand implements ToolkitCommand {
             log.error("backfill refused: {}", e.getMessage());
             return REFUSED;
         } finally {
+            reported.countDown();
             try {
                 Runtime.getRuntime().removeShutdownHook(hook);
             } catch (IllegalStateException shuttingDown) {

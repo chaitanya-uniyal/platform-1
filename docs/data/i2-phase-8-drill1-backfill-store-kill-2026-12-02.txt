@@ -1,0 +1,53 @@
+# I2 Phase 8, drill 1, AFTER the fix: infra/drills/backfill_store_kill.sh run-1, 2026-12-02 21:47-21:57 IST, committed
+# code d26b193 run from its git worktree (infra/drills/build.sh). Apple M4 (10 cores), 16 GB, Docker Desktop 29.9.3
+# (8 GB VM), AC power. 5,599,962 SYNTHETIC entitlements. Part A: k6 1,000/s open model, Zipf s=1.0 over 5,000,000
+# users, 40 s windows after a 60 s unmeasured JVM warm-up; Redis flushed before each window. The toolkit container
+# shares cores 7-9 with k6 (5-9) and ScyllaDB (5-6): a drill, not a capacity measurement.
+# bf-unlimited printed no RESULT line: the SIGTERM hook let the JVM exit before it (fixed in the next commit).
+
+DRILL 21:47:34 drill backfill run run-1: code d26b193 image platform1/discount-service:d26b193 (revision d26b193) harness_dirty=0
+DRILL 21:47:34 host Apple M4, 10 cores, 16 GB; Docker 29.9.3; AC Power
+DRILL 21:47:41 migrate exit=0 
+DRILL 21:47:45 source rows: 5599962; ScyllaDB emptied
+DRILL 21:47:56 app ready: platform1/discount-service:d26b193, ScyllaDB at scylla:9042
+DRILL 21:49:07 A: JVM warmed (60 s at 1000/s, not measured)
+DRILL 21:49:53 A none: postgres CPU mid-window 2.49% (200% = both cores)
+DRILL 21:49:53 A none: cache_hit=22577 cache_miss=22395 http_5xx=0 evaluate=45000 evaluate_p50_ms=0.21 evaluate_p99_ms=1.34 evaluate_p999_ms=8.26
+DRILL 21:49:53 A none: k6 RESULT run=drill-a-none mode=steady rate=1000/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.28 p90=0.46 p95=0.87 p99=3.37 p99.9=16.43 max=34.29|RESULT throughput=1000.02/s (count / 40 s) requests=40001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 21:50:43 A limited: postgres CPU mid-window 5.19% (200% = both cores)
+DRILL 21:50:43 A limited: cache_hit=23005 cache_miss=21975 http_5xx=0 evaluate=45002 evaluate_p50_ms=0.21 evaluate_p99_ms=1.45 evaluate_p999_ms=6.41
+DRILL 21:50:43 A limited: k6 RESULT run=drill-a-limited mode=steady rate=1000/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.27 p90=0.54 p95=0.94 p99=3.10 p99.9=11.14 max=72.83|RESULT throughput=1000.02/s (count / 40 s) requests=40001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 21:50:43 bf-limited exit=143 RESULT backfill job=drill8-run-1-limited outcome=STOPPED rowsCopiedTotal=961000 pagesTotal=961 rowsThisRun=961000 pagesThisRun=961 pageRetries=0 seconds=48 rowsPerSecond=19980 lastKey='usr-0361038'
+DRILL 21:51:33 A unlimited: postgres CPU mid-window 14.77% (200% = both cores)
+DRILL 21:51:33 A unlimited: cache_hit=22822 cache_miss=22148 http_5xx=0 evaluate=45002 evaluate_p50_ms=0.32 evaluate_p99_ms=2.59 evaluate_p999_ms=14.82
+DRILL 21:51:33 A unlimited: k6 RESULT run=drill-a-unlimited mode=steady rate=1000/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.44 p90=1.23 p95=2.04 p99=8.18 p99.9=28.58 max=69.25|RESULT throughput=1000.02/s (count / 40 s) requests=40001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 21:51:34 bf-unlimited exit=143 
+DRILL 21:51:37 A done; ScyllaDB emptied again
+DRILL 21:51:57 B: ScyllaDB PAUSED (frozen) at 20.3 s
+DRILL 21:52:02 B: ScyllaDB unpaused after 5 s
+DRILL 21:52:38 C: checkpoint just before the kill:  usr-0494038 | 1094000 | 1094 | RUNNING
+DRILL 21:52:38 C: ScyllaDB SIGKILLed at 61.0 s
+DRILL 21:52:43 bf-crash exit=1 
+DRILL 21:52:43 C: the backfill exited 5.3 s after the kill, exit code 1
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 1 of 5), retrying in 200 ms: com.datastax.oss.driver.api.core.DriverTimeoutException: Query timed out after PT2S — node in flight: scylla/172.18.0.7:9042 [state: UP, dist
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 2 of 5), retrying in 400 ms: com.datastax.oss.driver.api.core.AllNodesFailedException: All 1 node(s) tried for the query failed (showing first 1 nodes, use getAllErrors()
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 3 of 5), retrying in 800 ms: com.datastax.oss.driver.api.core.AllNodesFailedException: All 1 node(s) tried for the query failed (showing first 1 nodes, use getAllErrors()
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 4 of 5), retrying in 1600 ms: com.datastax.oss.driver.api.core.AllNodesFailedException: All 1 node(s) tried for the query failed (showing first 1 nodes, use getAllErrors(
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 1 of 5), retrying in 200 ms: com.datastax.oss.driver.api.core.connection.ClosedConnectionException: Unexpected error on channel
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 2 of 5), retrying in 400 ms: com.datastax.oss.driver.api.core.NoNodeAvailableException: No node was available to execute the query
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 3 of 5), retrying in 800 ms: com.datastax.oss.driver.api.core.NoNodeAvailableException: No node was available to execute the query
+c.d.o.d.i.c.control.ControlConnection    : [s0] Error connecting to Node(endPoint=scylla/<unresolved>:9042, hostId=null, hashCode=18b491b4), trying next node (UnknownHostException: scylla)
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 4 of 5), retrying in 1600 ms: com.datastax.oss.driver.api.core.NoNodeAvailableException: No node was available to execute the query
+c.p.discount.migration.CommandRunner     : command backfill failed
+java.lang.IllegalStateException: page ending at 'usr-0496038' failed 5 times; the checkpoint is before it, so a re-run resumes here
+Caused by: java.util.concurrent.CompletionException: com.datastax.oss.driver.api.core.NoNodeAvailableException: No node was available to execute the query
+DRILL 21:52:50 C: ScyllaDB healthy again 6.3 s after the start
+DRILL 21:52:50 C: checkpoint after the restart:  usr-0495038 | 1095000 | 1095 | RUNNING
+DRILL 21:52:52 C: rows the checkpoint says are copied: 1095000 (PostgreSQL rows up to its last key: 1095000); rows ScyllaDB kept: 1094938; difference -62 (negative = acknowledged writes behind the checkpoint were lost)
+DRILL 21:54:47 bf-resume exit=0 RESULT backfill job=drill8-run-1 outcome=DONE rowsCopiedTotal=5599962 pagesTotal=5600 rowsThisRun=4805962 pagesThisRun=4806 pageRetries=0 seconds=111 rowsPerSecond=43242 lastKey='usr-5000000'
+C: resume: starting after key 'usr-0194038' (794000 rows and 794 pages already copied and durable; the last checkpoint was 'usr-0495038' at 1095000 rows: the 301000 rows after the safe point are copied again)
+DRILL 21:54:48 C: checkpoint at the end:  usr-5000000 | 5599962 | 5600 | DONE
+DRILL 21:54:56 C: rows in ScyllaDB at the end: 5599962 (source 5599962)
+DRILL 21:56:47 scan-final exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=106
+DRILL 21:56:47 C: full parity-scan exit 0 (0 = PASS); reported users (at most 10 per class): 0
+DRILL 21:56:47 done: strategy=OLD_ONLY new-store-reads=0%/shadow=false cache-writes=REDIS_ONLY

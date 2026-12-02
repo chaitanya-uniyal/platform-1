@@ -179,6 +179,46 @@ class BackfillJobIT {
     }
 
     @Test
+    void aCheckpointWrittenBeforeV3HasNoSafePointAndResumesFromItsLastKey() throws Exception {
+        BackfillJob[] holder = new BackfillJob[1];
+        holder[0] = job("legacy", (page, rows) -> {
+            if (page == 3) {
+                holder[0].requestStop();
+            }
+        });
+        holder[0].run("run-1");
+        // As a row written by the Phase 3 toolkit: no safe columns. IF EXISTS: this row is only ever written with LWTs.
+        session.execute("UPDATE " + KS + ".backfill_checkpoint SET safe_key = null, safe_rows_copied = null, safe_pages = null "
+                + "WHERE job_id = 'legacy' IF EXISTS");
+        assertThat(checkpoints.load("legacy").orElseThrow().safe()).isNull();
+
+        AtomicInteger firstPage = new AtomicInteger();
+        job("legacy", (page, rows) -> firstPage.compareAndSet(0, (int) page)).run("run-2");
+
+        assertThat(firstPage.get()).isEqualTo(4);
+        assertTargetEqualsSource();
+    }
+
+    @Test
+    void aRunStoppedAfterTheLastPageFinishesWithoutCopyingAnything() throws Exception {
+        int pages = (total + PAGE - 1) / PAGE;
+        BackfillJob[] holder = new BackfillJob[1];
+        holder[0] = job("at-end", (page, rows) -> {
+            if (page == pages) {
+                holder[0].requestStop();
+            }
+        });
+        assertThat(holder[0].run("run-1").outcome()).isEqualTo(BackfillJob.Outcome.STOPPED);
+
+        BackfillJob.Report done = job("at-end", (p, rows) -> { }).run("run-2");   // window 0: safe = the last page
+
+        assertThat(done.outcome()).isEqualTo(BackfillJob.Outcome.DONE);
+        assertThat(done.rowsThisRun()).isZero();
+        assertThat(done.rowsCopiedTotal()).isEqualTo(total);
+        assertTargetEqualsSource();
+    }
+
+    @Test
     void aStopRequestEndsAfterTheCurrentPagesCheckpointAndAReRunFinishes() throws Exception {
         BackfillJob[] holder = new BackfillJob[1];
         holder[0] = job("stop", (page, rows) -> {

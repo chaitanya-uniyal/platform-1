@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.Test;
 
 class BackfillSettingsTest {
@@ -27,6 +28,21 @@ class BackfillSettingsTest {
         BackfillJob neverRan = new BackfillJob(null, null, null, null, new BackfillJob.Settings("j", 10, 1, Duration.ZERO, 1, Duration.ZERO),
                 (p, rows) -> { });
         // The job never runs, so it never finishes: the hook gives up after the grace period and says so.
-        assertThat(BackfillCommand.stopGracefully(neverRan, Duration.ofMillis(20))).isFalse();
+        assertThat(BackfillCommand.stopGracefully(neverRan, new CountDownLatch(1), Duration.ofMillis(20))).isFalse();
+    }
+
+    @Test
+    void theShutdownHookAlsoWaitsForTheResultLineAfterTheJobReturned() throws Exception {
+        BackfillJob stops = new BackfillJob(null, null, null, null, new BackfillJob.Settings("j", 10, 1, Duration.ZERO, 1, Duration.ZERO),
+                (p, rows) -> { });
+        try {
+            stops.run("r");                           // no checkpoint store: fails at once, but counts "finished" down
+        } catch (RuntimeException expected) {
+            // the job is finished either way
+        }
+        CountDownLatch reported = new CountDownLatch(1);
+        assertThat(BackfillCommand.stopGracefully(stops, reported, Duration.ofMillis(20))).isFalse();   // not reported yet
+        reported.countDown();
+        assertThat(BackfillCommand.stopGracefully(stops, reported, Duration.ofMillis(20))).isTrue();
     }
 }
