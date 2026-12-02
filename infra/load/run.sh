@@ -94,6 +94,8 @@ if [[ "$schema" != t ]]; then
 fi
 "${dc[@]}" exec -T postgres psql -U discount -d discount -q -f - < load/reset.sql > /dev/null
 "${dc[@]}" exec -T redis redis-cli FLUSHALL > /dev/null
+# I2 Phase 7: an arm may point the app at Dragonfly (OPTS_B=-Dspring.data.redis.host=dragonfly): flush it too.
+if [[ -n "$(docker ps -q -f name=infra-dragonfly-1)" ]]; then docker exec infra-dragonfly-1 redis-cli FLUSHALL > /dev/null; fi
 if [[ "${RESTART:-1}" == 1 ]]; then
   "${dc[@]}" up -d --force-recreate --no-deps --wait app
 fi
