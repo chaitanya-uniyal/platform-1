@@ -6,6 +6,9 @@
                                         store-read p50/p99 per store (from the histogram buckets, as Prometheus'
                                         histogram_quantile interpolates them), fallbacks, shadow comparisons and
                                         mismatches by class and outcome, cache hits and misses
+  metrics.py cache-window <before> <after>   the same for the cache tiers (I2 Phase 7, infra/dragonfly/switch_drill.sh):
+                                        lookups per tier, the share read from Dragonfly, cache results and miss ratio,
+                                        failed writes per tier, HTTP 5xx
   metrics.py value <url> <metric> [label=value ...]   the summed value of one metric now (for polling)
 
 Standard library only. Values are deltas over the window; the numbers come from the app's own counters.
@@ -105,12 +108,31 @@ def window(before, after):
     return 'RESULT window ' + ' '.join(parts)
 
 
+def cache_window(before, after):
+    redis = delta(before, after, 'entitlement_cache_tier_lookups_total', tier='redis')
+    df = delta(before, after, 'entitlement_cache_tier_lookups_total', tier='dragonfly')
+    results = {r: delta(before, after, 'entitlement_cache_total', result=r)
+               for r in ('hit', 'negative_hit', 'miss', 'error', 'write_error', 'evict_error')}
+    loads = results['hit'] + results['negative_hit'] + results['miss'] + results['error']
+    parts = [f'lookups_redis={redis:.0f}', f'lookups_dragonfly={df:.0f}',
+             f'dragonfly_share={(df / (redis + df) * 100 if redis + df else 0):.2f}%']
+    parts += [f'cache_{r}={v:.0f}' for r, v in results.items()]
+    parts.append(f'miss_ratio={(results["miss"] / loads if loads else 0):.3f}')
+    for tier in ('redis', 'dragonfly'):
+        for op in ('put', 'evict'):
+            parts.append(f'tier_error_{tier}_{op}={delta(before, after, "entitlement_cache_tier_errors_total", tier=tier, op=op):.0f}')
+    parts.append(f'http_5xx={delta(before, after, "http_server_requests_seconds_count", outcome="SERVER_ERROR"):.0f}')
+    return 'RESULT cache-window ' + ' '.join(parts)
+
+
 def main(argv):
     if argv[1] == 'snap':
         with open(argv[3], 'w') as f:
             f.write(fetch(argv[2]))
     elif argv[1] == 'window':
         print(window(parse(open(argv[2]).read()), parse(open(argv[3]).read())))
+    elif argv[1] == 'cache-window':
+        print(cache_window(parse(open(argv[2]).read()), parse(open(argv[3]).read())))
     elif argv[1] == 'value':
         want = dict(a.split('=', 1) for a in argv[4:])
         print(f'{total(parse(fetch(argv[2])), argv[3], **want):.0f}')
