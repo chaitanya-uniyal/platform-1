@@ -46,6 +46,7 @@ public class CachingEntitlementReader implements EntitlementReader {
 
     private final EntitlementSource source;
     private final EntitlementCache cache;
+    private final CacheTiers tiers;
     private final LoadingCache<Key, Optional<Entitlement>> singleFlight;
     /** Every call to find(), so lookups minus entitlement.cache loads = callers that shared another's load. */
     private final Counter lookups;
@@ -60,9 +61,20 @@ public class CachingEntitlementReader implements EntitlementReader {
      */
     private final Map<String, Counter> results;
 
-    public CachingEntitlementReader(EntitlementSource source, EntitlementCache cache, MeterRegistry metrics) {
+    /** entitlement.cache.tier.lookups{tier}: which tier answered each lookup (Phase 7). */
+    private final Map<CacheTier, Counter> tierLookups;
+    /** entitlement.cache.tier.errors{tier,op}: a failed write to a tier other than the one that served the read. */
+    private final Map<String, Counter> tierErrors;
+
+    public CachingEntitlementReader(EntitlementSource source, EntitlementCache cache, CacheTiers tiers, MeterRegistry metrics) {
         this.source = source;
         this.cache = cache;
+        this.tiers = tiers;
+        this.tierLookups = Stream.of(CacheTier.values()).collect(Collectors.toUnmodifiableMap(t -> t,
+                t -> metrics.counter("entitlement.cache.tier.lookups", "tier", t.tag())));
+        this.tierErrors = Stream.of(CacheTier.values()).flatMap(t -> Stream.of("put", "evict").map(op -> t.tag() + "/" + op))
+                .collect(Collectors.toUnmodifiableMap(k -> k, k -> metrics.counter("entitlement.cache.tier.errors",
+                        "tier", k.substring(0, k.indexOf('/')), "op", k.substring(k.indexOf('/') + 1))));
         this.singleFlight = Caffeine.newBuilder().expireAfterWrite(Duration.ZERO).build(this::load);
         this.lookups = metrics.counter("entitlement.lookups");
         this.dbLoad = Timer.builder("entitlement.db.load").publishPercentileHistogram().register(metrics);
@@ -70,14 +82,16 @@ public class CachingEntitlementReader implements EntitlementReader {
                 .collect(Collectors.toUnmodifiableMap(r -> r, r -> metrics.counter("entitlement.cache", "result", r)));
     }
 
-    /** One cache entry: a user in one store's namespace. */
-    private record Key(SourceStore store, String userId) {
+    /** One cache entry: a user in one store's namespace, on one tier. */
+    private record Key(CacheTier tier, SourceStore store, String userId) {
     }
 
     @Override
     public Optional<Entitlement> find(String userId) {
         lookups.increment();
-        return singleFlight.get(new Key(source.storeFor(userId), userId));
+        CacheTier tier = tiers.readTier(userId);
+        tierLookups.get(tier).increment();
+        return singleFlight.get(new Key(tier, source.storeFor(userId), userId));
     }
 
     /** A cache hit if there is one, otherwise the store; never writes the cache and is not counted as a lookup. */
@@ -85,7 +99,7 @@ public class CachingEntitlementReader implements EntitlementReader {
     public Optional<Entitlement> peek(String userId) {
         SourceStore store = source.storeFor(userId);
         try {
-            CacheLookup lookup = cache.get(store, userId);
+            CacheLookup lookup = cache.get(tiers.readTier(userId), store, userId);
             if (lookup instanceof CacheLookup.Hit hit) {
                 return Optional.of(hit.entitlement());
             }
@@ -98,14 +112,20 @@ public class CachingEntitlementReader implements EntitlementReader {
         return source.load(userId, store);
     }
 
-    /** Called after a write (Phase 4). Delete rather than overwrite: an older writer can never clobber a newer value. */
+    /**
+     * Called after a write (Phase 4). Delete rather than overwrite: an older writer can never clobber a newer value.
+     * Every written tier (Phase 7): a tier that is not evicted would keep the old entitlement until its TTL.
+     */
     public void invalidate(String userId) {
-        try {
-            cache.evict(userId);
-        } catch (RuntimeException e) {
-            // The entry will expire via TTL; staleness is bounded by it. Count it so it is visible.
-            count("evict_error");
-            log.warn("Cache eviction failed for user {}", userId, e);
+        for (CacheTier tier : tiers.writes().tiers()) {
+            try {
+                cache.evict(tier, userId);
+            } catch (RuntimeException e) {
+                // The entry will expire via TTL; staleness is bounded by it. Count it so it is visible.
+                count("evict_error");
+                tierErrors.get(tier.tag() + "/evict").increment();
+                log.warn("Cache eviction failed for user {} on {}", userId, tier, e);
+            }
         }
     }
 
@@ -113,7 +133,7 @@ public class CachingEntitlementReader implements EntitlementReader {
         String userId = key.userId();
         boolean cacheUsable = true;
         try {
-            CacheLookup lookup = cache.get(key.store(), userId);
+            CacheLookup lookup = cache.get(key.tier(), key.store(), userId);
             switch (lookup) {
                 case CacheLookup.Hit hit -> {
                     count("hit");
@@ -134,13 +154,30 @@ public class CachingEntitlementReader implements EntitlementReader {
         Optional<Entitlement> fromDb = dbLoad.record(() -> source.load(userId, key.store()));
         if (cacheUsable) {
             try {
-                fromDb.ifPresentOrElse(e -> cache.put(key.store(), e), () -> cache.putAbsent(key.store(), userId));
+                fill(key.tier(), key, fromDb);
             } catch (RuntimeException e) {
                 count("write_error");
                 log.warn("Cache write failed for user {}", userId, e);
             }
+            // The other written tier gets the same entry (Phase 7), so it stays a warm fallback. Synchronous on purpose:
+            // a delayed fill could land after a later eviction and leave an old entitlement there. A failure is
+            // counted, never passed to the request.
+            for (CacheTier other : tiers.writes().tiers()) {
+                if (other != key.tier()) {
+                    try {
+                        fill(other, key, fromDb);
+                    } catch (RuntimeException e) {
+                        tierErrors.get(other.tag() + "/put").increment();
+                        log.debug("Cache write to {} failed for user {}", other, userId, e);
+                    }
+                }
+            }
         }
         return fromDb;
+    }
+
+    private void fill(CacheTier tier, Key key, Optional<Entitlement> value) {
+        value.ifPresentOrElse(e -> cache.put(tier, key.store(), e), () -> cache.putAbsent(tier, key.store(), key.userId()));
     }
 
     private void count(String result) {

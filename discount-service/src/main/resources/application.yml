@@ -103,6 +103,13 @@ cache:
     jitter: 0.2               # +/-20% spread so keys written together do not expire together
   rules:
     refresh-after: 30s        # rules are few and hot: served from the JVM, refreshed in the background
+  # Initiative 2, Phase 7: the second cache tier. Empty host = no Dragonfly (everything stays on Redis). Which tiers are
+  # written and read is switched by rows (cache-writes, flag cache-dragonfly-reads; Flyway V13), not here.
+  dragonfly:
+    host: ${DRAGONFLY_HOST:}
+    port: ${DRAGONFLY_PORT:6379}
+    timeout: 100ms            # as spring.data.redis.timeout
+    connect-timeout: 200ms
 
 experiments:
   refresh-after: 30s          # a started/stopped experiment reaches each instance within about this long

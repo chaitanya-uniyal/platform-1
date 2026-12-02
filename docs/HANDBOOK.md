@@ -3358,6 +3358,17 @@ Easy to get wrong: (1) a rollback that the cache silently delays; (2) two "safe"
   `master_replid` and 0 keys for about 5 s (Redis's `repl-diskless-sync-delay 5`), then `master_replid:fe746b…
   slave_repl_offset:208662` and the data. Fix: wait for a non-empty `master_replid`. A monitor that trusted "link up"
   would have cut over to an empty cache.
+- Latency A/B (`MODE=steady RATE=2000 WARMUP=60s DURATION=120s OPTS_B=-Dspring.data.redis.host=dragonfly
+  infra/load/ab.sh p7cache 3 <img> <img>`, data `docs/data/i2-phase-7-cache-ab-2026-12-02.txt`): 6 of 6 VALID, every
+  measure "within noise" (client p50 0.211 vs 0.210 ms, p99 3.546 vs 3.428 ms, cache GET mean 0.055 vs 0.057 ms, miss
+  ratio 0.283 vs 0.284). The cache server used 0.04-0.05 of a core either way: at 2,000 requests/s the cache is far
+  from its limit, so this load cannot show Dragonfly's multi-threaded advantage, only that it is not slower.
+- A design hole found while writing `CacheTiersIT` (before any run): V13's first draft allowed DRAGONFLY_ONLY → BOTH
+  → reads 0%. Under DRAGONFLY_ONLY Redis misses every eviction, so going back would serve entries older than the last
+  write; the same holds for a Dragonfly that sat unwritten (and not replicating) under REDIS_ONLY. The database cannot
+  see the tier, so entering BOTH now needs a statement in the same transaction (`SET LOCAL cache.target_fresh =
+  'replica'` or `'flushed'`). `CacheTiersIT.aFalseFreshnessStatementServesAnOldEntryWhichIsWhyTheDatabaseAsksForIt`
+  shows the hazard: with a false 'flushed', the old entitlement (NONE instead of GOLD) is served from Redis.
 
 ---
 

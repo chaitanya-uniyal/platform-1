@@ -13,7 +13,13 @@ public enum Flag {
      * Initiative 2, Phase 6: read entitlements from ScyllaDB (new store) instead of PostgreSQL. The fallback is 0:
      * PostgreSQL is the store every instance read before the migration. Guarded by Flyway V12.
      */
-    NEW_STORE_READS("new-store-reads", new FlagState(0, false));
+    NEW_STORE_READS("new-store-reads", new FlagState(0, false)),
+
+    /**
+     * Initiative 2, Phase 7: read the entitlement cache from Dragonfly instead of Redis (only while both are written,
+     * {@code cache-writes = BOTH}). The fallback is 0: Redis is what every instance read before. Guarded by Flyway V13.
+     */
+    CACHE_DRAGONFLY_READS("cache-dragonfly-reads", new FlagState(0, false));
 
     private final String key;
     private final FlagState fallback;

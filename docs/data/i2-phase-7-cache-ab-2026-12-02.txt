@@ -1,0 +1,104 @@
+# Initiative 2, Phase 7: the same k6 load against the app on Redis (arm A) and on Dragonfly (arm B), interleaved.
+# Command: MODE=steady RATE=2000 WARMUP=60s DURATION=120s OPTS_B=-Dspring.data.redis.host=dragonfly \
+#          infra/load/ab.sh p7cache 3 platform1/discount-service:3426d749961e platform1/discount-service:3426d749961e
+# Date: 2026-12-02 (AC power). Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop (8 GB), macOS 27.0.1.
+# One image (commit 3426d74) for both arms; arm B only overrides the cache host. Phase 8's layout: app 1 core (0),
+# postgres 1-2, redis AND dragonfly both on core 3 (only the arm's server takes traffic; the other is idle), k6 5-9;
+# ScyllaDB stopped for the A/B. Each run: FLUSHALL of both servers, a fresh JVM, a fixed 120,000-request pre-warm,
+# 60 s warm-up, 120 s measured at 2,000 requests/s; SYNTHETIC lt-* users (Zipf s = 1.0), 40 items per request.
+# redis:7.4.12-alpine (noeviction, 512 MB); dragonfly v2.1.0 (--proactor_threads=1, 512 MB, --version_check=false).
+# "within noise" = the arms' min-max ranges overlap (infra/load/aggregate.py).
+=== A (platform1/discount-service:3426d749961e) vs B (platform1/discount-service:3426d749961e)
+arm p7cache-A-r: 3 valid: p7cache-A-r1, p7cache-A-r2, p7cache-A-r3
+arm p7cache-B-r: 3 valid: p7cache-B-r1, p7cache-B-r2, p7cache-B-r3
+
+measure                                          p7cache-A-r                         p7cache-B-r   verdict
+client p50 ms                        0.211 [0.208-0.221] n=3             0.210 [0.203-0.212] n=3   -0.2% within noise
+client p95 ms                        1.094 [0.985-1.255] n=3             1.158 [0.982-1.164] n=3   +5.8% within noise
+client p99 ms                        3.546 [3.225-3.809] n=3             3.428 [3.196-3.499] n=3   -3.3% within noise
+client p99.9 ms                    10.010 [6.706-13.391] n=3            8.523 [6.094-10.420] n=3   -14.9% within noise
+throughput /s               2000.008 [2000.000-2000.008] n=3    2000.008 [2000.008-2000.008] n=3   +0.0% within noise
+error rate                           0.000 [0.000-0.000] n=3             0.000 [0.000-0.000] n=3   +nan% within noise
+server mean ms                       0.213 [0.196-0.217] n=3             0.217 [0.195-0.221] n=3   +2.0% within noise
+service method mean ms               0.162 [0.147-0.165] n=3             0.166 [0.146-0.170] n=3   +2.5% within noise
+cache miss ratio                     0.283 [0.283-0.283] n=3             0.284 [0.282-0.285] n=3   +0.2% within noise
+redis GET mean ms                    0.055 [0.052-0.056] n=3             0.057 [0.052-0.059] n=3   +3.2% within noise
+app CPU ms / request                 0.140 [0.133-0.141] n=3             0.139 [0.134-0.143] n=3   -0.8% within noise
+alloc MB/s                     133.597 [125.472-135.859] n=3       132.329 [123.523-135.841] n=3   -0.9% within noise
+
+all runs, VALID and INVALID:
+measure                                          p7cache-A-r                         p7cache-B-r   verdict
+dropped iterations                   0.000 [0.000-0.000] n=3             0.000 [0.000-0.000] n=3   +nan% within noise
+client p99 ms                        3.546 [3.225-3.809] n=3             3.428 [3.196-3.499] n=3   -3.3% within noise
+client p99.9 ms                    10.010 [6.706-13.391] n=3            8.523 [6.094-10.420] n=3   -14.9% within noise
+client max ms                     33.800 [22.668-77.370] n=3         30.841 [13.412-113.594] n=3   -8.8% within noise
+tomcat threads max               69.000 [53.000-107.000] n=3         70.000 [57.000-131.000] n=3   +1.4% within noise
+app CPU ms / request                 0.140 [0.133-0.141] n=3             0.139 [0.134-0.143] n=3   -0.8% within noise
+
+## server-side RESULT lines, in run order (A-r1, B-r1, A-r2, B-r2, A-r3, B-r3)
+RESULT run=p7cache-A-r1-prewarm mode=prewarm rate=closed users=1000000 zipf_s=1
+RESULT client latency ms (prewarm, exact): p50=8.47 p90=16.12 p95=20.73 p99=40.69 p99.9=138.78 max=1300.53
+RESULT k6 validity=VALID
+RESULT run=p7cache-A-r1 mode=steady rate=2000/s users=1000000 zipf_s=1
+RESULT client latency ms (measure, exact): p50=0.22 p90=0.50 p95=1.26 p99=3.81 p99.9=10.01 max=33.80
+RESULT k6 validity=VALID
+RESULT server window=120s rps=2000.15 non_2xx=0.00 mean_ms=0.217 estimate_ms p50=0.14 p95=0.53 p99=1.33 p99.9=4.13 | service method mean_ms=0.165 p99_estimate=1.18 | in flight (mean)=0.43
+RESULT cache lookups=239998.96 loads={"error": 0, "hit": 126572, "miss": 67896, "negative_hit": 45221} miss_ratio=0.283 (halves 0.291 / 0.276) redis GET mean_ms=0.056 p99_estimate=0.33 db loads=67896.45 mean_ms=0.095 p99_estimate=0.48
+RESULT jvm process_cpu=0.29 of 1 cores gc_pause_s/s=0.002 gc_pauses=135.65 alloc_MB/s=125.47
+RESULT cpu cores (docker stats mean, 24 samples) app=0.28 dragonfly=0.00 grafana=0.00 kafka=0.01 postgres=0.03 prometheus=0.00 redis=0.05 k6=1.11 | app ms/request=0.14 k6 ms/request=0.55
+RESULT run validity=VALID
+RESULT run=p7cache-B-r1-prewarm mode=prewarm rate=closed users=1000000 zipf_s=1
+RESULT client latency ms (prewarm, exact): p50=5.40 p90=11.47 p95=16.64 p99=38.06 p99.9=87.48 max=626.82
+RESULT k6 validity=VALID
+RESULT run=p7cache-B-r1 mode=steady rate=2000/s users=1000000 zipf_s=1
+RESULT client latency ms (measure, exact): p50=0.21 p90=0.47 p95=1.16 p99=3.50 p99.9=10.42 max=113.59
+RESULT k6 validity=VALID
+RESULT server window=120s rps=1999.86 non_2xx=0.00 mean_ms=0.221 estimate_ms p50=0.13 p95=0.51 p99=1.25 p99.9=4.19 | service method mean_ms=0.170 p99_estimate=1.06 | in flight (mean)=0.44
+RESULT cache lookups=239996.87 loads={"error": 0, "hit": 126585, "miss": 68063, "negative_hit": 45071} miss_ratio=0.284 (halves 0.291 / 0.277) redis GET mean_ms=0.057 p99_estimate=0.30 db loads=68062.96 mean_ms=0.091 p99_estimate=0.42
+RESULT jvm process_cpu=0.29 of 1 cores gc_pause_s/s=0.002 gc_pauses=109.57 alloc_MB/s=135.84
+RESULT cpu cores (docker stats mean, 24 samples) app=0.28 dragonfly=0.05 grafana=0.00 kafka=0.01 postgres=0.03 prometheus=0.00 redis=0.01 k6=1.06 | app ms/request=0.14 k6 ms/request=0.53
+RESULT run validity=VALID
+RESULT run=p7cache-A-r2-prewarm mode=prewarm rate=closed users=1000000 zipf_s=1
+RESULT client latency ms (prewarm, exact): p50=5.45 p90=11.50 p95=16.56 p99=34.90 p99.9=87.50 max=840.46
+RESULT k6 validity=VALID
+RESULT run=p7cache-A-r2 mode=steady rate=2000/s users=1000000 zipf_s=1
+RESULT client latency ms (measure, exact): p50=0.21 p90=0.46 p95=1.09 p99=3.55 p99.9=13.39 max=77.37
+RESULT k6 validity=VALID
+RESULT server window=120s rps=1995.38 non_2xx=0.00 mean_ms=0.213 estimate_ms p50=0.13 p95=0.48 p99=1.21 p99.9=5.59 | service method mean_ms=0.162 p99_estimate=1.05 | in flight (mean)=0.42
+RESULT cache lookups=239468.87 loads={"error": 0, "hit": 126305, "miss": 67787, "negative_hit": 45066} miss_ratio=0.283 (halves 0.289 / 0.277) redis GET mean_ms=0.055 p99_estimate=0.32 db loads=67786.89 mean_ms=0.092 p99_estimate=0.45
+RESULT jvm process_cpu=0.28 of 1 cores gc_pause_s/s=0.001 gc_pauses=32.35 alloc_MB/s=133.60
+RESULT cpu cores (docker stats mean, 24 samples) app=0.27 dragonfly=0.00 grafana=0.00 kafka=0.00 postgres=0.02 prometheus=0.00 redis=0.04 k6=1.04 | app ms/request=0.13 k6 ms/request=0.52
+RESULT run validity=VALID
+RESULT run=p7cache-B-r2-prewarm mode=prewarm rate=closed users=1000000 zipf_s=1
+RESULT client latency ms (prewarm, exact): p50=5.35 p90=11.04 p95=16.03 p99=37.48 p99.9=86.85 max=837.53
+RESULT k6 validity=VALID
+RESULT run=p7cache-B-r2 mode=steady rate=2000/s users=1000000 zipf_s=1
+RESULT client latency ms (measure, exact): p50=0.21 p90=0.47 p95=1.16 p99=3.43 p99.9=8.52 max=30.84
+RESULT k6 validity=VALID
+RESULT server window=120s rps=2000.07 non_2xx=0.00 mean_ms=0.217 estimate_ms p50=0.13 p95=0.52 p99=1.32 p99.9=4.42 | service method mean_ms=0.166 p99_estimate=1.16 | in flight (mean)=0.43
+RESULT cache lookups=240001.04 loads={"error": 0, "hit": 126924, "miss": 67599, "negative_hit": 45240} miss_ratio=0.282 (halves 0.289 / 0.274) redis GET mean_ms=0.059 p99_estimate=0.33 db loads=67600.11 mean_ms=0.093 p99_estimate=0.46
+RESULT jvm process_cpu=0.28 of 1 cores gc_pause_s/s=0.003 gc_pauses=142.96 alloc_MB/s=132.33
+RESULT cpu cores (docker stats mean, 24 samples) app=0.29 dragonfly=0.05 grafana=0.00 kafka=0.00 postgres=0.03 prometheus=0.00 redis=0.01 k6=1.07 | app ms/request=0.14 k6 ms/request=0.54
+RESULT run validity=VALID
+RESULT run=p7cache-A-r3-prewarm mode=prewarm rate=closed users=1000000 zipf_s=1
+RESULT client latency ms (prewarm, exact): p50=5.64 p90=11.64 p95=16.70 p99=35.80 p99.9=100.76 max=1028.14
+RESULT k6 validity=VALID
+RESULT run=p7cache-A-r3 mode=steady rate=2000/s users=1000000 zipf_s=1
+RESULT client latency ms (measure, exact): p50=0.21 p90=0.44 p95=0.99 p99=3.22 p99.9=6.71 max=22.67
+RESULT k6 validity=VALID
+RESULT server window=120s rps=1999.89 non_2xx=0.00 mean_ms=0.196 estimate_ms p50=0.13 p95=0.45 p99=1.04 p99.9=2.87 | service method mean_ms=0.147 p99_estimate=0.92 | in flight (mean)=0.39
+RESULT cache lookups=239998.96 loads={"error": 0, "hit": 126890, "miss": 67773, "negative_hit": 45163} miss_ratio=0.283 (halves 0.290 / 0.275) redis GET mean_ms=0.052 p99_estimate=0.27 db loads=67772.87 mean_ms=0.083 p99_estimate=0.38
+RESULT jvm process_cpu=0.27 of 1 cores gc_pause_s/s=0.003 gc_pauses=146.09 alloc_MB/s=135.86
+RESULT cpu cores (docker stats mean, 24 samples) app=0.28 dragonfly=0.00 grafana=0.00 kafka=0.00 postgres=0.03 prometheus=0.00 redis=0.04 k6=1.04 | app ms/request=0.14 k6 ms/request=0.52
+RESULT run validity=VALID
+RESULT run=p7cache-B-r3-prewarm mode=prewarm rate=closed users=1000000 zipf_s=1
+RESULT client latency ms (prewarm, exact): p50=5.38 p90=11.18 p95=16.30 p99=34.66 p99.9=87.68 max=1063.34
+RESULT k6 validity=VALID
+RESULT run=p7cache-B-r3 mode=steady rate=2000/s users=1000000 zipf_s=1
+RESULT client latency ms (measure, exact): p50=0.20 p90=0.43 p95=0.98 p99=3.20 p99.9=6.09 max=13.41
+RESULT k6 validity=VALID
+RESULT server window=120s rps=1999.79 non_2xx=0.00 mean_ms=0.195 estimate_ms p50=0.13 p95=0.44 p99=1.02 p99.9=2.67 | service method mean_ms=0.146 p99_estimate=0.90 | in flight (mean)=0.39
+RESULT cache lookups=240001.04 loads={"error": 0, "hit": 126694, "miss": 68228, "negative_hit": 44797} miss_ratio=0.285 (halves 0.291 / 0.278) redis GET mean_ms=0.052 p99_estimate=0.24 db loads=68228.42 mean_ms=0.083 p99_estimate=0.37
+RESULT jvm process_cpu=0.27 of 1 cores gc_pause_s/s=0.002 gc_pauses=133.57 alloc_MB/s=123.52
+RESULT cpu cores (docker stats mean, 24 samples) app=0.27 dragonfly=0.04 grafana=0.00 kafka=0.00 postgres=0.03 prometheus=0.00 redis=0.00 k6=1.05 | app ms/request=0.13 k6 ms/request=0.52
+RESULT run validity=VALID

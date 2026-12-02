@@ -11,3 +11,9 @@ legacy:
     simulator:
       enabled: true
       port: 8090
+
+# Initiative 2, Phase 7: Dragonfly from infra/docker-compose.yml (--profile dragonfly), published on 6380.
+cache:
+  dragonfly:
+    host: localhost
+    port: 6380

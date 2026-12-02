@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 /**
@@ -17,6 +16,9 @@ import org.springframework.stereotype.Component;
  * <p>One namespace per {@link SourceStore} (Initiative 2, Phase 6): PostgreSQL answers keep the original keys
  * ({@code ent:v1:<user>}, so the deploy needed no flush), ScyllaDB answers live under {@code ent:scylla:v1:<user>}. A
  * user moved back to PostgreSQL by a rollback reads the PostgreSQL key at once, whatever ScyllaDB put in the cache.
+ *
+ * <p>Every call names its {@link CacheTier} (Redis or Dragonfly, Initiative 2, Phase 7): the same keys and values on
+ * either server; which tiers are read and written is decided by {@link CacheTiers}.
  */
 @Component
 public class EntitlementCache {
@@ -28,18 +30,18 @@ public class EntitlementCache {
     private static final String SCYLLA_PREFIX = "ent:scylla:v1:";
     private static final String ABSENT = "__absent__";
 
-    private final StringRedisTemplate redis;
+    private final CacheTiers tiers;
     private final ObjectMapper json;
     private final EntitlementCacheProperties props;
 
-    public EntitlementCache(StringRedisTemplate redis, ObjectMapper json, EntitlementCacheProperties props) {
-        this.redis = redis;
+    public EntitlementCache(CacheTiers tiers, ObjectMapper json, EntitlementCacheProperties props) {
+        this.tiers = tiers;
         this.json = json;
         this.props = props;
     }
 
-    public CacheLookup get(SourceStore store, String userId) {
-        String raw = redis.opsForValue().get(key(store, userId));
+    public CacheLookup get(CacheTier tier, SourceStore store, String userId) {
+        String raw = tiers.template(tier).opsForValue().get(key(store, userId));
         if (raw == null) {
             return new CacheLookup.Miss();
         }
@@ -55,9 +57,9 @@ public class EntitlementCache {
         }
     }
 
-    public void put(SourceStore store, Entitlement e) {
+    public void put(CacheTier tier, SourceStore store, Entitlement e) {
         try {
-            redis.opsForValue().set(key(store, e.userId()), json.writeValueAsString(e),
+            tiers.template(tier).opsForValue().set(key(store, e.userId()), json.writeValueAsString(e),
                     Ttl.jittered(props.ttl(), props.jitter(), ThreadLocalRandom.current()));
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("cannot serialize entitlement", ex);
@@ -65,8 +67,8 @@ public class EntitlementCache {
     }
 
     /** Negative caching: remember "no row" briefly so unknown users do not hit the database every request. */
-    public void putAbsent(SourceStore store, String userId) {
-        redis.opsForValue().set(key(store, userId), ABSENT,
+    public void putAbsent(CacheTier tier, SourceStore store, String userId) {
+        tiers.template(tier).opsForValue().set(key(store, userId), ABSENT,
                 Ttl.jittered(props.negativeTtl(), props.jitter(), ThreadLocalRandom.current()));
     }
 
@@ -74,8 +76,8 @@ public class EntitlementCache {
      * Preferred after a write: delete, and let the next read reload the committed row (see Phase 4 notes). Both
      * namespaces, in one DEL: a write changes the user's entitlement whichever store their reads use.
      */
-    public void evict(String userId) {
-        redis.delete(List.of(key(SourceStore.POSTGRES, userId), key(SourceStore.SCYLLA, userId)));
+    public void evict(CacheTier tier, String userId) {
+        tiers.template(tier).delete(List.of(key(SourceStore.POSTGRES, userId), key(SourceStore.SCYLLA, userId)));
     }
 
     static String key(SourceStore store, String userId) {
