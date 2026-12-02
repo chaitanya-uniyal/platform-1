@@ -3596,6 +3596,20 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 >   (`writetime(version)= 1796230140513801` against a real write's timestamp = version, 1), so no repair written with
 >   `USING TIMESTAMP = version` can win against them. The drill's way out: TRUNCATE ScyllaDB's table (data and
 >   tombstones) and backfill again, 65.0 s, then parity-scan PASS.
+> - Drill 4 (`cutover_rollback.sh before-1`, 3bb8c53, on battery): every rollback was clean (last ScyllaDB-served read
+>   0.0 / 5.3 / 3.8 / 5.0 s after the UPDATE at 1 / 10 / 50 / 100%, 0 HTTP 5xx), but the parity-scan after the
+>   DUAL_NEW_PRIMARY -> DUAL_OLD_PRIMARY rollback FAILED: `same_version_different=1`, usr-0300893, `postgres=...
+>   updatedAt=2026-12-02T17:26:46.590Z scylla=... updatedAt=2026-12-02T17:26:46.589Z`. No fault was injected. Cause:
+>   in its Linux container the app's clock has NANOSECONDS (on the macOS host, earlier drills, microseconds);
+>   PostgreSQL stored `.590000` (ROUNDED from about .5899997) while the CQL path TRUNCATES to `.589`. Expected about
+>   1 in 2,000 events (sub-microsecond part rounding across a millisecond); 1 of 5,000 here. The Phase 2 rule "every
+>   writer truncates the same way" missed that PostgreSQL itself converts too. Fix: `Entitlement` truncates updatedAt
+>   to microseconds. The row was repaired by hand: PostgreSQL's row written to ScyllaDB at the same timestamp (a tie
+>   keeps the larger value, .590). The drill had stopped at step 3 by design (no recent PASS for the raise).
+> - Same run, rb-1: server-side evaluate p99 1,215 ms (k6's measured window: 10.43 ms): the app's first seconds of
+>   traffic (fresh JVM) fell into the server-side window; and `shadow_errors=1358`: the shadow's "not connected" in the
+>   first second of DUAL_OLD_PRIMARY (the I2 Phase 6 open issue, now `skipped{reason=not_connected}`). Drill 4 now warms
+>   the JVM for 30 s before step 1.
 > - Drill 2 also showed: the `entitlement_store_new_connected` gauge stayed 1 for the whole outage (it means "has a
 >   session", not "can reach ScyllaDB"); the dashboard's failed-writes panel and the outbox panel are what show it.
 

@@ -1,0 +1,40 @@
+# I2 Phase 8, drill 4, BEFORE the read-path fixes: infra/drills/cutover_rollback.sh before-1, 2026-12-02 22:50-23:02 IST.
+# Jars and app image from 3bb8c53; the script from an uncommitted copy of the tree (committed next, unchanged).
+# Apple M4 (10 cores), 16 GB, Docker Desktop 29.9.3 (8 GB VM), ON BATTERY (80%, Low Power Mode off). k6 500/s, Zipf
+# s=1.0 over 5,000,000 SYNTHETIC users; 5,000 SYNTHETIC order events in step 2. rb-1's server-side p99 includes the
+# app's first seconds of traffic (fresh JVM); k6's measured window does not. The run stopped at step 3 by design:
+# the parity-scan after the strategy rollback FAILED (1 same_version_different row: nanosecond rounding, see HANDBOOK).
+
+DRILL 22:50:37 drill rollback run before-1: code dev-copy image platform1/discount-service:3bb8c53 (revision 3bb8c53) harness_dirty=0
+DRILL 22:50:37 host Apple M4, 10 cores, 16 GB; Docker 29.9.3; Battery Power
+DRILL 22:50:38 fault proxy ready: toxiproxy:9142 -> scylla:9042
+DRILL 22:50:49 app ready: platform1/discount-service:3bb8c53, ScyllaDB at toxiproxy:9142
+DRILL 22:52:56 scan-0-gate exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] seconds=116
+DRILL 22:52:56 0. gate PASS recorded; DUAL_OLD_PRIMARY
+DRILL 22:53:04 1. new-store-reads 1% (shadow on)
+DRILL 22:53:50 rb-1: last ScyllaDB-served read 0.0 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 22:53:50 rb-1: reads_postgres=11921 reads_scylla=81 scylla_share=0.67% fallback_not_connected=11 fallback_error=0 shadow_comparisons=10644 shadow_mismatches=[] shadow_errors=1358 shadow_skipped=0 http_5xx=0 evaluate=22275 evaluate_p50_ms=0.44 evaluate_p99_ms=1215.18 evaluate_p999_ms=2610.05
+DRILL 22:53:50 rb-1: k6 RESULT run=drill-rb-1 mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.51 p90=2.71 p95=3.63 p99=10.43 p99.9=33.86 max=51.30|RESULT throughput=500.00/s (count / 40 s) requests=20000 failed_rate=0 dropped=0 checks_rate=1 vus_max=615|RESULT k6 validity=VALID
+DRILL 22:53:57 1. new-store-reads 10% (shadow on)
+DRILL 22:54:43 rb-10: last ScyllaDB-served read 5.3 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 22:54:43 rb-10: reads_postgres=9655 reads_scylla=807 scylla_share=7.71% fallback_not_connected=0 fallback_error=0 shadow_comparisons=10462 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=22501 evaluate_p50_ms=0.28 evaluate_p99_ms=3.01 evaluate_p999_ms=16.08
+DRILL 22:54:43 rb-10: k6 RESULT run=drill-rb-10 mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.37 p90=0.79 p95=1.55 p99=5.50 p99.9=41.06 max=55.96|RESULT throughput=500.00/s (count / 40 s) requests=20000 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 22:54:50 1. new-store-reads 50% (shadow on)
+DRILL 22:55:37 rb-50: last ScyllaDB-served read 3.8 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 22:55:37 rb-50: reads_postgres=6384 reads_scylla=4025 scylla_share=38.67% fallback_not_connected=0 fallback_error=0 shadow_comparisons=10409 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=22500 evaluate_p50_ms=0.27 evaluate_p99_ms=4.94 evaluate_p999_ms=26.56
+DRILL 22:55:37 rb-50: k6 RESULT run=drill-rb-50 mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.34 p90=0.77 p95=1.74 p99=38.12 p99.9=187.71 max=383.42|RESULT throughput=500.00/s (count / 40 s) requests=20000 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 22:55:44 1. new-store-reads 100% (shadow on)
+DRILL 22:56:30 rb-100: last ScyllaDB-served read 5.0 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 22:56:30 rb-100: reads_postgres=3182 reads_scylla=7624 scylla_share=70.55% fallback_not_connected=0 fallback_error=0 shadow_comparisons=10806 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=22502 evaluate_p50_ms=0.25 evaluate_p99_ms=1.61 evaluate_p999_ms=5.67
+DRILL 22:56:30 rb-100: k6 RESULT run=drill-rb-100 mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.31 p90=0.52 p95=0.68 p99=2.62 p99.9=8.37 max=20.19|RESULT throughput=500.02/s (count / 40 s) requests=20001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 22:56:44 2. reads 100%, strategy DUAL_NEW_PRIMARY (ScyllaDB is the source of truth)
+DRILL 22:57:30 2. 5000 events processed in 0.1 s after the load window
+DRILL 22:57:30 2. under DUAL_NEW_PRIMARY: reads_postgres=0 reads_scylla=10086 scylla_share=100.00% fallback_not_connected=0 fallback_error=0 shadow_comparisons=10086 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=22502 evaluate_p50_ms=0.21 evaluate_p99_ms=2.17 evaluate_p999_ms=6.47 | k6 RESULT run=drill-2-new-primary mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.26 p90=0.55 p95=0.70 p99=2.98 p99.9=13.86 max=37.23|RESULT throughput=500.02/s (count / 40 s) requests=20001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 22:57:37 2. strategy back to DUAL_OLD_PRIMARY (PostgreSQL is the source of truth again)
+DRILL 22:58:23 rb-strategy: last ScyllaDB-served read 2.5 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 22:58:23 rb-strategy: reads_postgres=3741 reads_scylla=5672 scylla_share=60.26% fallback_not_connected=0 fallback_error=0 shadow_comparisons=9413 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=22502 evaluate_p50_ms=0.18 evaluate_p99_ms=1.50 evaluate_p999_ms=6.08
+DRILL 22:58:23 rb-strategy: k6 RESULT run=drill-rb-strategy mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.26 p90=0.56 p95=0.72 p99=3.30 p99.9=11.48 max=22.94|RESULT throughput=500.02/s (count / 40 s) requests=20001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 23:00:09 scan-2-after-new-primary exit=1 RESULT parity-scan verdict=FAIL keysOld=5599962 keysNew=5599962 mismatches=1 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=1 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=1 missing_in_old=0 invalid_in_new=0] seconds=102
+DRILL 23:00:09 2. parity-scan after the write-strategy rollback: exit 1 (0 = PASS); reported: usr-0300893 same_version_different
+DRILL 23:01:58 scan-3-gate exit=1 RESULT parity-scan verdict=FAIL keysOld=5599962 keysNew=5599962 mismatches=1 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=1 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=1 missing_in_old=0 invalid_in_new=0] seconds=105
+DRILL 23:01:58 FAILED: no recent parity-scan PASS: cannot raise reads for step 3

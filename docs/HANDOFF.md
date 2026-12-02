@@ -1,101 +1,65 @@
 # Handoff
 
-**Status (2026-12-02):** Initiative 1 is done. Initiative 2, Phases 1-7 are done (Phase 7: cache replacement, Redis
-to Dragonfly; HANDBOOK section "Initiative 2, Phase 7"), plus the open-issue sweep. CI runs on GitHub (`origin` =
-github.com/chaitanya-uniyal/platform-1, public; `gh` logged in) and is green at 9600d5a. **Waiting for the user's "go"**
-before Initiative 2, Phase 8 ("Failure drills"), the last phase of Initiative 2; after it, the Initiative 2
-retrospective in the HANDBOOK. Do not start Phase 8 without "go".
+**Status (2026-12-02, 22:45 IST):** Initiative 1 done; Initiative 2 Phases 1-7 done; **Initiative 2, Phase 8 ("Failure
+drills") IN PROGRESS** (the user said "go"). After Phase 8: finish its HANDBOOK section, write the Initiative 2
+retrospective, run the full suite, update "Start here", STOP for the user (do not start Initiative 3a without "go").
 
-**Goal.** Build the Promotions Platform from `docs/PLAN.md` step by step, at production quality, so the user can
-explain and defend every part. Order: Initiative 1 (done), then 2 (Phase 8 left), then 3a, then 4. Ask before the
-stretch modules 3b and 3c.
+**Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
+Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (section "Initiative 2, Phase 8: Failure drills" after Phase 7,
+with `> WORK IN PROGRESS` raw notes under "Wrong assumptions" and "Errors"; they must be turned into the final fixed
+subheadings). Data: `docs/data/i2-phase-8-*`.
 
-**Where things live.** Scope: `docs/PLAN.md`. Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with
-the status table; Initiative 2 sections after the "Initiative 1 completion audit"; "Open-issue sweep" between Phase 5
-and Phase 6; Glossary; Open issues last). Raw data: `docs/data/` (`i2-phase-<n>-...`, `sweep-...`). Initiative 1 study
-book and interview guide: `docs/initiative-1-notes/`, `docs/initiative-1-interview-guide/`.
+**Phase 8 so far** (all pushed to origin/main; CI green at bd6f940, later pushes to check with `gh run list`):
+- cf4af1e `infra/drills/` harness: `build.sh` (worktree build of HEAD + app image tagged with the commit; prints
+  exports), `lib.sh` (app in its Compose container, k6 on the Compose network, toolkit in a pinned container,
+  toxiproxy helpers, parity-sample on the host), Compose: app gets `SCYLLA_CONTACT_POINTS` (`APP_SCYLLA`), service
+  `toxiproxy` (profile `faults`, ghcr.io/shopify/toxiproxy:2.12.0, API 127.0.0.1:8474); `metrics.py window` reports
+  evaluate p50/p99/p99.9.
+- Drill 1 `backfill_store_kill.sh`: found acknowledged-write loss behind the checkpoint (46 rows) -> d26b193 safe resume
+  point (`backfill.durability-window` 15 s, CQL V3 + migrator's idempotent `ALTER TABLE ... ADD`), bd6f940 SIGTERM hook
+  waits for the RESULT line + coverage tests. After-run (d26b193) PASS. Part A (source under 1,000/s load): evaluate
+  p99 1.34 ms none / 1.45 ms at 20,000 rows/s / 2.59 ms unlimited (~99k rows/s); PostgreSQL CPU 2.5% / 5.2% / 14.8%.
+- Drill 2 `dualwrite_faults.sh` (+ dashboard panels, 3990f63): link cut -> dashboard/alert showed it, outbox drained
+  11.3 s after; half-success bug (PostgreSQL never caught up under DUAL_NEW_PRIMARY) -> da42483 `catchUpOld`.
+- Drill 3 `corrupt_rows.sh`: invalid row (version 0) crashed scan + reconcile; reconcile copied a corrupt row into
+  PostgreSQL -> 3bb8c53 `INVALID_IN_NEW` class, `ReconcileJob.Directions` (+ `--reconcile.to-old`), rebuild = TRUNCATE +
+  backfill.
+- Evidence before the fixes: `docs/data/i2-phase-8-drill{1,2,3}-*-before-fix-2026-12-02.txt`; drill 1 after:
+  `i2-phase-8-drill1-backfill-store-kill-2026-12-02.txt`.
 
-**State of the code** (clean `mvn -B clean verify` at 7c967a3, 2026-12-02 20:47 IST, in a git worktree; later commits
-are docs only): migration-core 10 + 12; discount-service 206 + 145, 93.74% lines / 82.60% branches; migration-toolkit
-38 + 42, 94.49% / 93.22%; 18 Python tests OK; promtool rule tests SUCCESS. The integration suite also passes on
-Dragonfly (`-Dtest.cache.server=dragonfly`: 137 run, 0 failed, 1 skipped).
-- `migration-core` (library): `EntitlementRow`, `RowComparison` (5 classes incl. `MISSING_IN_OLD`), `RepeatTiers`,
-  `ScyllaEntitlementStore`, CQL migrations V1/V2, the `TestScylla` test-jar.
-- `discount-service`, Flyway V1-V13 (Flyway's PostgreSQL transactional lock is OFF: it deadlocks
-  `CREATE INDEX CONCURRENTLY`):
-  - Phase 4-5: dual writes (`dualwrite/`, strategy row `entitlement-write-strategy`, outbox, relay).
-  - Phase 6 `cutover/`: `ReadCutover` (the cache's `EntitlementSource`; routes each user to PostgreSQL or ScyllaDB by
-    flag `new-store-reads`, ABOVE the cache), `StoreShadow` (RowComparison + recheck). Redis keys `ent:v1:<user>`
-    (PostgreSQL answers) and `ent:scylla:v1:<user>` (ScyllaDB answers). V12: `parity_scan_runs`, setting
-    `parity-gate-max-age` (1 hour), guards (raise needs a recent PASS; a store is read only while written).
-  - Phase 7 `cache/`: `CacheTiers` (Redis and Dragonfly; row `cache-writes` REDIS_ONLY|BOTH|DRAGONFLY_ONLY, flag
-    `cache-dragonfly-reads`; under BOTH every fill and eviction goes to both tiers). V13 guards; entering BOTH needs
-    `SET LOCAL cache.target_fresh = 'replica'|'flushed'` in the same transaction. `rollout/SettingSwitch` (row-backed
-    enum switch) used by the write strategy and the cache writes. `RedisBudgetGuard` works on Dragonfly (INFO memory
-    policy; start-time identity where there is no `run_id`).
-  - Tests move the switches with `support/MigrationSteps` (raw UPDATEs that break the invariants are refused).
-  - Earlier: V9 hash index (parity sampler), V10 `processed_events` age index, V11 `config_audit` + experiment freeze;
-    sweep additions (`BudgetReconciler`, in-flight Redis reservations, `ProcessedEventsJanitor`, `CircuitBreaker`).
-- `migration-toolkit`: `seed`, `scylla-migrate`, `bench*`, `backfill*`, `reconcile` (re-reads repairs), `parity-scan`
-  (records its verdict in `parity_scan_runs`), `parity-sample`; `/metrics` on 9464 while a long command runs.
-- infra: Compose (redis pinned `7.4.12-alpine`; `dragonfly` v2.1.0 under `--profile dragonfly` on 6380, always
-  `--version_check=false`), Prometheus + rules, Grafana dashboards `discount-load` and `migration-parity`. Drill
-  scripts: `infra/backfill/kill_drill.sh`, `infra/dualwrite/outage_drill.sh`, `infra/parity/parity_drill.sh`,
-  `infra/cutover/cutover_drill.sh` (+ `metrics.py`), `infra/dragonfly/replica_drill.sh`, `switch_drill.sh`, `kv.py`.
-  Load: `infra/load/run.sh`, `ab.sh` (k6 `USER_PREFIX`/`USER_PAD` select `usr-*` users).
-- CI (`.github/workflows/ci.yml`): build + all tests + coverage floors, Python tests, promtool, image; `test-reports`
-  artifact on failure. Push `main` after each committed step and check the run (`gh run list`, `gh run view <id>
-  --log-failed`). A newer push cancels a running one (concurrency group); that is not a failure.
+**Uncommitted in the working tree (the next step, tested: discount-service 207 unit + DualWriteIT/ReadCutoverIT green):**
+read path fixes: `dual-write.read-timeout` 50 ms (`DualWriteProperties`, `application.yml`), `ScyllaEntitlementStore.find(
+userId, Duration)`, `ReadCutover` uses it for served and shadow reads; `StoreShadow` counts "not connected" as
+`skipped{reason=not_connected}` (queue full = `reason=queue_full`); tests updated. Plus `infra/drills/cutover_rollback.sh`
+(drill 4: rollback at 1/10/50/100% under load, write-strategy rollback from DUAL_NEW_PRIMARY, slow ScyllaDB +500 ms).
 
-**Build outside VS Code's reach.** The editor's Java extension compiles into the same `target/classes` and has written
-broken classes there before.
-- Tests during work: a scratchpad copy, e.g. a helper `mvnx.sh`:
-  `rsync -a --delete --exclude target --exclude .git <repo>/ <scratchpad>/tree/ && cd <scratchpad>/tree && mvn -B "$@"`
-  (with `JAVA_HOME=$(/usr/libexec/java_home -v 21)`).
-- Drills and final verification: `git worktree add --detach <scratchpad>/wt HEAD`, build there, then remove it.
-- Do not run Maven or Testcontainers during a load measurement (CPU), and do not touch `infra/` while `ab.sh` runs
-  (`run.sh` refuses a dirty harness).
-- Check with `command grep -rla 'Unresolved compilation' */target/classes`.
-- A partial build reports only its own coverage; add `-Djacoco.skip=true` to it.
-- A second constructor on a `@ConfigurationProperties` record needs `@ConstructorBinding`.
-- zsh does not split words in a variable (`R="docker exec x redis-cli"; $R ...` fails): use shell functions.
-- Check the battery before a long load run (`pmset -g batt`); run only on AC.
+**Next actions:**
+1. Drill 4 "before" dev run was started at 22:45 on 3bb8c53 (`infra/drills/results/rollback/before-1` in the scratchpad
+   dev copy). Save its drill.txt to `docs/data/i2-phase-8-drill4-rollback-before-fix-2026-12-02.txt`.
+2. Commit the read-path fix + drill 4 script; push; check CI.
+3. Recorded runs on the final commit from the worktree (`eval "$(infra/drills/build.sh <scratch>/wt)"`, then run
+   `<scratch>/wt/infra/drills/<drill>.sh <run>`): drill 4 (after the read-timeout fix), drill 2 and drill 3 (after their
+   fixes). Save each drill.txt to `docs/data/i2-phase-8-drill<n>-...-2026-12-02.txt`.
+4. Full `mvn -B clean verify` in a worktree + Python tests + promtool; record counts and coverage.
+5. HANDBOOK: final Phase 8 section (all fixed subheadings; Measurements with commands/hardware/date), the Initiative 2
+   retrospective after Phase 8, Open issues (close: shadow not-connected, read timeout, host port proxy, backfill rate
+   limit vs live source; add new ones), Glossary terms (safe point, durability window, half-success, INVALID_IN_NEW),
+   "Start here" status table + architecture lines. Then overwrite this HANDOFF and STOP for the user (3-5 lines).
 
-**Local stack** (Docker Compose `infra/docker-compose.yml`), checked 2026-12-02 21:10 IST:
-- postgres: 5,599,962 SYNTHETIC entitlements, Flyway at V13; `entitlement-write-strategy` OLD_ONLY; `new-store-reads`
-  0%, shadow off; `cache-writes` REDIS_ONLY; `cache-dragonfly-reads` 0%; `parity-gate-max-age` 1 hour; outbox empty;
-  `parity_scan_runs` 7 runs (PASS x5 from Phase 6, then Phase 7's FAIL and PASS). Users usr-0000001..usr-0005000
-  carry versions 80,000,000+ (Phase 7 drill events): later drill events need versions above 80,005,000.
-- ScyllaDB `discount.entitlements` equal to PostgreSQL (`parity-scan` PASS on 2026-12-02 after `reconcile` repaired
-  the 5,000 rows the Phase 7 drill wrote under OLD_ONLY). Tombstones exist for `drill-stray-1..5` and
-  `drill-drill-3-stray-1..5`: never reuse those IDs.
-- redis 7.4.12 and dragonfly (master) both empty.
-- Kafka container still runs 3.8.1 (Compose says 3.9.1; recreating it drops its topics, so it was left to the user).
-  Whether the one SYNTHETIC malformed record from the DLT replay check was dead-lettered is [UNVERIFIED].
-- Running: postgres, redis, dragonfly, scylla, kafka, prometheus, grafana. Stopped: the Compose `app` (exit 143 after
-  the A/B), cassandra. Never `down -v` without asking. The user's uncommitted `.vscode/settings.json` change is
-  theirs: do not commit it.
+**Rules learned this phase:** never edit a drill script while bash runs it (bash reads scripts by offset): dev runs
+use `<scratch>/devrun.sh <drill>.sh <run>` (rsync copy without .git, code=dev-copy), recorded runs use the worktree.
+Do not run Testcontainers while a drill runs (8 GB Docker VM). A partial Maven build needs `-Djacoco.skip=true`.
 
-**Inputs for Phase 8** (plan: kill the new store partway through the backfill and confirm the checkpoint resumes;
-inject write failures into the dual-write path and confirm the parity dashboard shows them; corrupt a handful of rows
-in the new store and confirm the checker finds exactly those; practise the rollback at every cutover percentage).
-Open issues it owns: shadow "not connected" counted as errors; ScyllaDB reads use the 1 s write timeout; drills with
-the app on the host hit Docker Desktop's port proxy (`dial: i/o timeout`; run the app in a container for drills).
-Several of these drills exist in part (Phase 3 kill drill, Phase 4 outage drill, Phase 5 parity drill, Phase 6
-cutover drill): Phase 8 should run them as one set against the current code and close the gaps, not re-invent them.
-
-**Next action:** wait for "go". On "go": read Initiative 2, Phase 8 in `docs/PLAN.md`, add `## Initiative 2, Phase 8`
-with a `> WORK IN PROGRESS` marker to the HANDBOOK (after the Phase 7 section), and follow the loop: announce, build,
-test, commit, push (CI must stay green). Watch the 16 GB of RAM: run only the stores a step needs. When Phase 8 ends,
-also write the Initiative 2 retrospective (CLAUDE.md) and stop for the user.
+**Local stack now:** postgres (5,599,962 SYNTHETIC rows, Flyway V13; users usr-0100001..0130100 carry versions 90M+,
+usr-0200001..05 91M+; drill 4 uses usr-0300001..0305000 at 92M+), ScyllaDB (CQL V3 applied; equal to PostgreSQL after
+each drill's final scan), redis, dragonfly, kafka, prometheus, grafana; toxiproxy started/stopped by drills. Baseline
+switches: OLD_ONLY, new-store-reads 0% shadow off, cache-writes REDIS_ONLY. Never `down -v`. Do not commit
+`.vscode/settings.json` (the user's).
 
 **Run and test.**
 ```
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)
-mvn -B clean verify          # log to a file and grep it; never pipe mvn into head
+mvn -B clean verify          # in a worktree; log to a file and grep it
 python3 -m unittest discover -s discount-service/analysis -v
 docker run --rm --entrypoint promtool -v "$PWD/infra/prometheus:/etc/prometheus:ro" prom/prometheus:v3.5.0 test rules /etc/prometheus/rules_test.yml
-# one test or experiment: mvn -B -pl <module> -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false \
-#   -Dfailsafe.failIfNoSpecifiedTests=false -Dit.test=<Name> -Djacoco.skip=true
-# every integration test on Dragonfly: add -Dtest.cache.server=dragonfly
 ```

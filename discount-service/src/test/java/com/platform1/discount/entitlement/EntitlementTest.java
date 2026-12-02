@@ -78,4 +78,15 @@ class EntitlementTest {
         assertThatThrownBy(() -> new OrderStateChange("e", "u1", "o", OrderStatus.PLACED, 1, 0, T0))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    /** I2 Phase 8, drill 4: PostgreSQL rounds nanoseconds, the CQL path truncates; both must start from microseconds. */
+    @Test
+    void updatedAtIsTruncatedToMicrosecondsSoBothStoresConvertTheSameValue() {
+        Instant nanos = Instant.parse("2026-12-02T17:26:46.589999700Z");   // PostgreSQL would store .590000
+
+        Entitlement e = new Entitlement("u1", false, RepeatTier.SILVER, 92_000_892, nanos);
+
+        assertThat(e.updatedAt()).isEqualTo(Instant.parse("2026-12-02T17:26:46.589999Z"));
+        assertThat(Entitlement.initial("u1", nanos).updatedAt().getNano() % 1_000).isZero();
+    }
 }
