@@ -13,7 +13,7 @@
 # (a `cpus:` limit throttles inside each 100 ms period, which shows up as p99 spikes). The VM's CPUs still run on
 # whatever host cores macOS picks (performance or efficiency), which cpuset cannot control, and containers started
 # outside this file are not pinned (run.sh refuses to run while any are running).
-#   app 0 · postgres 1-2 · redis 3 · kafka, prometheus, grafana 4 · k6 5-9
+#   app 0 · postgres 1-2 · redis 3 (and dragonfly, Initiative 2 Phase 7) · kafka, prometheus, grafana 4 · k6 5-9
 # The service under test must run out of CPU before the load generator does. Measured (HANDBOOK Phase 8, ramp on
 # 2 app cores): k6 spends about 0.50 ms of CPU per request, the app about 0.24 ms, and the 2-core app was at 26% at
 # 2,500/s. So the app gets 1 core (a common small-container size) and k6 5; run.sh marks a run INVALID if k6
@@ -38,11 +38,29 @@ services:
   # noeviction, so running out of memory is a visible write error instead of silently evicted keys
   # (budget keys must never be evicted, Phase 5).
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine   # pinned (was redis:7-alpine, I2 Phase 7): Dragonfly's replication is tested against this one
     cpuset: "3"
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb",
               "--maxmemory-policy", "noeviction"]
     ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Initiative 2, Phase 7: the Redis replacement. The same limits as redis (core 3, 512 MB, no persistence), and one
+  # I/O thread for that one core, so the comparison is per core. Started with `--profile dragonfly`; port 6380 on the
+  # host. --version_check=false: the daily version check reports anonymous deployment data. Dragonfly has no
+  # maxmemory-policy setting: without --cache_mode it never evicts (INFO memory reports maxmemory_policy:noeviction).
+  dragonfly:
+    profiles: [dragonfly]
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:v2.1.0
+    cpuset: "3"
+    command: ["--version_check=false", "--proactor_threads=1", "--maxmemory=512mb", "--dbfilename="]
+    ulimits:
+      memlock: -1                # Dragonfly's documented setting for io_uring buffers
+    ports: ["127.0.0.1:6380:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -131,7 +149,7 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/discount
       DB_USER: discount
       DB_PASSWORD: discount
-      REDIS_HOST: redis
+      REDIS_HOST: ${APP_REDIS_HOST:-redis}   # I2 Phase 7: dragonfly for the A/B load runs
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       # Fixed heap (no resize noise); the collector stated explicitly (ergonomics would pick Serial below 2 CPUs or
       # 1792 MB), and replaceable as a whole with APP_GC (two collector flags at once stop the JVM at start); the

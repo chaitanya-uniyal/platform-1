@@ -3351,6 +3351,13 @@ Easy to get wrong: (1) a rollback that the cache silently delays; (2) two "safe"
   integration tests, 11 new in `DragonflyBudgetLedgerIT`: the ledger contract, a stable identity over 3 s of checks, a
   restore detected, cache mode refused, on Dragonfly containers of its own so CI runs them); the same suite with
   `-Dtest.cache.server=dragonfly`: 137 run, 0 failed, 1 skipped (the Redis-only `CONFIG SET` test).
+- Wrong assumption (my `kv.py wait-sync`): "link up and no sync in progress" means the replica holds the data. First
+  smoke run (`infra/dragonfly/replica_drill.sh smoke 20000`): `RESULT sync ... up_after_s=0.0`, then
+  `RESULT compare ... keys=20998 equal=0 missing=20998 ... dbsize_replica=0`. Polling `INFO replication` every 0.5 s
+  after `REPLICAOF` showed Dragonfly reporting `master_link_status:up master_sync_in_progress:0` with an EMPTY
+  `master_replid` and 0 keys for about 5 s (Redis's `repl-diskless-sync-delay 5`), then `master_replid:fe746b…
+  slave_repl_offset:208662` and the data. Fix: wait for a non-empty `master_replid`. A monitor that trusted "link up"
+  would have cut over to an empty cache.
 
 ---
 

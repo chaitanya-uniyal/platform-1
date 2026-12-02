@@ -1,0 +1,70 @@
+# Initiative 2, Phase 7: Dragonfly as a replica of Redis, and memory per million keys (SYNTHETIC cache entries).
+# Command: infra/dragonfly/replica_drill.sh million-<1|2|3> 1000000   (code 8f7d301 + this step's uncommitted harness:
+#          infra/dragonfly/kv.py and replica_drill.sh as committed in the next commit, docker-compose dragonfly service)
+# Date: 2026-12-02 19:51-19:53 IST. Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop (8 GB), macOS 27.0.1.
+# Servers (Compose, both pinned to VM core 3, no persistence, maxmemory 512mb): redis:7.4.12-alpine (noeviction);
+# docker.dragonflydb.io/dragonflydb/dragonfly:v2.1.0 --proactor_threads=1 --version_check=false.
+# Keys: ent:v1:usr-<7 digits> = 132-byte entitlement JSON (the service's cache shape), EX 3600, loaded by pipelined SET
+# (2,000 per round trip). "MiB per million" = (after - before) / keys * 1e6 / 2^20; used_memory is the server's own
+# accounting, RSS the process's resident memory (includes allocator slack; Dragonfly's empty RSS is about 42 MiB).
+# RSS MiB per million keys (computed from the same lines):
+#   run 1: redis 247.9, dragonfly replica 200.9, dragonfly direct 204.9
+#   run 2: redis 248.1, dragonfly replica 202.6, dragonfly direct 204.8
+#   run 3: redis 246.2, dragonfly replica 201.0, dragonfly direct 202.5
+## run 1
+DRILL 19:51:15 code 8f7d301 keys=1000000; redis redis_version:7.4.12; dragonfly dragonfly_version:df-v2.1; host Apple M4, 10 cores
+DRILL 19:51:15 redis-empty RESULT mem addr=127.0.0.1:6379 keys=0 used_memory=2432184 used_memory_rss=17657856 maxmemory_policy=noeviction
+RESULT load addr=127.0.0.1:6379 keys=1000000 first=1 ttl_s=3600 seconds=5.7
+DRILL 19:51:20 redis-loaded RESULT mem addr=127.0.0.1:6379 keys=1000000 used_memory=267209512 used_memory_rss=277573632 maxmemory_policy=noeviction
+DRILL 19:51:20 RESULT redis MiB per million keys: 252.5 (used_memory delta)
+DRILL 19:51:21 dragonfly-empty RESULT mem addr=127.0.0.1:6380 keys=0 used_memory=282696 used_memory_rss=46182400 maxmemory_policy=noeviction
+DRILL 19:51:21 REPLICAOF redis 6379: OK
+RESULT sync addr=127.0.0.1:6380 up_after_s=7.2 role=slave
+DRILL 19:51:28 I20261202 14:21:26.448379    12 replica.cc:515] Starting full sync with Redis master W20261202 14:21:26.449962    12 rdb_load.cc:3210] Unrecognized RDB AUX field: 'aof-base' I20261202 14:21:28.168859    12 replica.cc:782] Transitioned into stable sync 
+DRILL 19:51:29 after live writes: redis dbsize=1000998 dragonfly dbsize=1000998; usr-0000003 on dragonfly=overwritten ttl usr-0000004=119
+RESULT compare master=127.0.0.1:6379 replica=127.0.0.1:6380 match=ent:* keys=1000998 equal=1000998 missing=0 value_diff=0 type_diff=0 ttl_diff=0 dbsize_master=1000998 dbsize_replica=1000998 seconds=20.4 examples=[]
+DRILL 19:51:50 dragonfly-replica RESULT mem addr=127.0.0.1:6380 keys=1000998 used_memory=211289336 used_memory_rss=257060864 maxmemory_policy=noeviction
+DRILL 19:51:50 RESULT dragonfly (replica) MiB per million keys: 201.0
+DRILL 19:51:51 dragonfly-empty-again RESULT mem addr=127.0.0.1:6380 keys=0 used_memory=282696 used_memory_rss=44437504 maxmemory_policy=noeviction
+RESULT load addr=127.0.0.1:6380 keys=1000000 first=1 ttl_s=3600 seconds=5.2
+DRILL 19:51:56 dragonfly-loaded RESULT mem addr=127.0.0.1:6380 keys=1000000 used_memory=211145736 used_memory_rss=259293184 maxmemory_policy=noeviction
+DRILL 19:51:56 RESULT dragonfly (direct) MiB per million keys: 201.1
+DRILL 19:51:57 done: both flushed, dragonfly role master
+## run 2
+DRILL 19:51:57 code 8f7d301 keys=1000000; redis redis_version:7.4.12; dragonfly dragonfly_version:df-v2.1; host Apple M4, 10 cores
+DRILL 19:51:57 redis-empty RESULT mem addr=127.0.0.1:6379 keys=0 used_memory=2432992 used_memory_rss=19398656 maxmemory_policy=noeviction
+RESULT load addr=127.0.0.1:6379 keys=1000000 first=1 ttl_s=3600 seconds=5.3
+DRILL 19:52:02 redis-loaded RESULT mem addr=127.0.0.1:6379 keys=1000000 used_memory=267210352 used_memory_rss=279576576 maxmemory_policy=noeviction
+DRILL 19:52:02 RESULT redis MiB per million keys: 252.5 (used_memory delta)
+DRILL 19:52:02 dragonfly-empty RESULT mem addr=127.0.0.1:6380 keys=0 used_memory=282696 used_memory_rss=44470272 maxmemory_policy=noeviction
+DRILL 19:52:02 REPLICAOF redis 6379: OK
+RESULT sync addr=127.0.0.1:6380 up_after_s=6.7 role=slave
+DRILL 19:52:09 I20261202 14:22:07.996970    12 replica.cc:515] Starting full sync with Redis master W20261202 14:22:07.997825    12 rdb_load.cc:3210] Unrecognized RDB AUX field: 'aof-base' I20261202 14:22:09.463433    12 replica.cc:782] Transitioned into stable sync 
+DRILL 19:52:10 after live writes: redis dbsize=1000998 dragonfly dbsize=1000998; usr-0000003 on dragonfly=overwritten ttl usr-0000004=119
+RESULT compare master=127.0.0.1:6379 replica=127.0.0.1:6380 match=ent:* keys=1000998 equal=1000998 missing=0 value_diff=0 type_diff=0 ttl_diff=0 dbsize_master=1000998 dbsize_replica=1000998 seconds=20.2 examples=[]
+DRILL 19:52:31 dragonfly-replica RESULT mem addr=127.0.0.1:6380 keys=1000998 used_memory=211289336 used_memory_rss=257122304 maxmemory_policy=noeviction
+DRILL 19:52:31 RESULT dragonfly (replica) MiB per million keys: 201.0
+DRILL 19:52:32 dragonfly-empty-again RESULT mem addr=127.0.0.1:6380 keys=0 used_memory=282696 used_memory_rss=44617728 maxmemory_policy=noeviction
+RESULT load addr=127.0.0.1:6380 keys=1000000 first=1 ttl_s=3600 seconds=5.3
+DRILL 19:52:37 dragonfly-loaded RESULT mem addr=127.0.0.1:6380 keys=1000000 used_memory=211145736 used_memory_rss=259387392 maxmemory_policy=noeviction
+DRILL 19:52:37 RESULT dragonfly (direct) MiB per million keys: 201.1
+DRILL 19:52:38 done: both flushed, dragonfly role master
+## run 3
+DRILL 19:52:38 code 8f7d301 keys=1000000; redis redis_version:7.4.12; dragonfly dragonfly_version:df-v2.1; host Apple M4, 10 cores
+DRILL 19:52:38 redis-empty RESULT mem addr=127.0.0.1:6379 keys=0 used_memory=2433160 used_memory_rss=19587072 maxmemory_policy=noeviction
+RESULT load addr=127.0.0.1:6379 keys=1000000 first=1 ttl_s=3600 seconds=5.3
+DRILL 19:52:44 redis-loaded RESULT mem addr=127.0.0.1:6379 keys=1000000 used_memory=267231008 used_memory_rss=277798912 maxmemory_policy=noeviction
+DRILL 19:52:44 RESULT redis MiB per million keys: 252.5 (used_memory delta)
+DRILL 19:52:44 dragonfly-empty RESULT mem addr=127.0.0.1:6380 keys=0 used_memory=282696 used_memory_rss=46202880 maxmemory_policy=noeviction
+DRILL 19:52:44 REPLICAOF redis 6379: OK
+RESULT sync addr=127.0.0.1:6380 up_after_s=7.0 role=slave
+DRILL 19:52:51 I20261202 14:22:49.529013    12 replica.cc:515] Starting full sync with Redis master W20261202 14:22:49.529809    12 rdb_load.cc:3210] Unrecognized RDB AUX field: 'aof-base' I20261202 14:22:51.020383    12 replica.cc:782] Transitioned into stable sync 
+DRILL 19:52:52 after live writes: redis dbsize=1000998 dragonfly dbsize=1000998; usr-0000003 on dragonfly=overwritten ttl usr-0000004=119
+RESULT compare master=127.0.0.1:6379 replica=127.0.0.1:6380 match=ent:* keys=1000998 equal=1000998 missing=0 value_diff=0 type_diff=0 ttl_diff=0 dbsize_master=1000998 dbsize_replica=1000998 seconds=20.6 examples=[]
+DRILL 19:53:13 dragonfly-replica RESULT mem addr=127.0.0.1:6380 keys=1000998 used_memory=211289336 used_memory_rss=257191936 maxmemory_policy=noeviction
+DRILL 19:53:13 RESULT dragonfly (replica) MiB per million keys: 201.0
+DRILL 19:53:14 dragonfly-empty-again RESULT mem addr=127.0.0.1:6380 keys=0 used_memory=282696 used_memory_rss=44634112 maxmemory_policy=noeviction
+RESULT load addr=127.0.0.1:6380 keys=1000000 first=1 ttl_s=3600 seconds=5.5
+DRILL 19:53:20 dragonfly-loaded RESULT mem addr=127.0.0.1:6380 keys=1000000 used_memory=211145736 used_memory_rss=256978944 maxmemory_policy=noeviction
+DRILL 19:53:20 RESULT dragonfly (direct) MiB per million keys: 201.1
+DRILL 19:53:20 done: both flushed, dragonfly role master
