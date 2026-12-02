@@ -12,7 +12,7 @@
   "from": "now-30m",
   "to": "now"
  },
- "description": "Parity between PostgreSQL and ScyllaDB (parity-sample, parity-scan) and backfill progress. Committed JSON: edit here, not in the UI.",
+ "description": "Parity between PostgreSQL and ScyllaDB (parity-sample, parity-scan), backfill progress, and (I2 Phase 8) the dual-write path that causes divergence. Committed JSON: edit here, not in the UI.",
  "templating": {
   "list": []
  },
@@ -456,6 +456,134 @@
      "expr": "sum by (job) (rate(backfill_rows_copied_total[$__rate_interval]))",
      "legendFormat": "{{job}}",
      "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 10,
+   "type": "timeseries",
+   "title": "Dual writes to ScyllaDB by path and result",
+   "description": "discount-service: every ScyllaDB write of the write path. sync = inside the event (new-primary strategies); after-commit = DUAL_OLD_PRIMARY's first try; outbox = the relay's retries. A failed write here is owed (outbox) or retried (Kafka), not lost: the parity panels above show whether the stores actually diverged.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 0,
+    "y": 32
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ops",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "expr": "sum by (path, result) (rate(entitlement_dualwrite_new_total[$__rate_interval]))",
+     "legendFormat": "{{path}} {{result}}",
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "expr": "sum(rate(entitlement_outbox_delivered_total[$__rate_interval]))",
+     "legendFormat": "outbox delivered",
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "expr": "sum(rate(entitlement_outbox_failed_total[$__rate_interval]))",
+     "legendFormat": "outbox failed",
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 11,
+   "type": "timeseries",
+   "title": "Outbox: ScyllaDB writes still owed",
+   "description": "DUAL_OLD_PRIMARY: rows committed in PostgreSQL whose ScyllaDB write has not been acknowledged yet, and the age of the oldest. While this is above zero, those users differ between the stores (STALE_IN_NEW or MISSING_IN_NEW).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 12,
+    "y": 32
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "expr": "sum(entitlement_outbox_pending)",
+     "legendFormat": "rows owed",
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "expr": "max(entitlement_outbox_oldest_age_seconds)",
+     "legendFormat": "oldest age (s)",
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "expr": "min(entitlement_store_new_connected)",
+     "legendFormat": "ScyllaDB session (1 = connected)",
+     "refId": "C",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
