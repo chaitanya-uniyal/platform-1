@@ -6,6 +6,7 @@ import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.Row;
 import com.platform1.discount.migration.entitlement.EntitlementRow;
 import com.platform1.discount.migration.entitlement.EntitlementWriter;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
@@ -42,8 +43,21 @@ public final class ScyllaEntitlementStore implements EntitlementWriter {
                 + "(user_id, first_order_eligible, repeat_tier, version, updated_at) VALUES (?, ?, ?, ?, ?) USING TIMESTAMP ?");
     }
 
+    /** A read with the session's request timeout (the write path's: it waits for the store anyway). */
     public Optional<EntitlementRow> find(String userId) {
-        Row row = session.execute(select.bind(userId)).one();
+        return read(select.bind(userId));
+    }
+
+    /**
+     * A read bounded by {@code timeout} instead of the session's request timeout: for reads on a request path with a
+     * fallback, where a slow answer costs more than none (discount-service's read cutover).
+     */
+    public Optional<EntitlementRow> find(String userId, Duration timeout) {
+        return read(select.bind(userId).setTimeout(timeout));
+    }
+
+    private Optional<EntitlementRow> read(BoundStatement statement) {
+        Row row = session.execute(statement).one();
         return row == null ? Optional.empty() : Optional.of(map(row));
     }
 

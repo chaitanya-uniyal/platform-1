@@ -154,6 +154,9 @@ dual-write:
   local-datacenter: ${SCYLLA_DATACENTER:datacenter1}
   keyspace: ${SCYLLA_KEYSPACE:discount}
   request-timeout: 1s            # the write path waits for it in the new-primary strategies
+  # I2 Phase 8: reads that serve a page view (read cutover, shadow). ScyllaDB's read p99 was 3.14 ms in the Phase 6
+  # drill; a read slower than this falls back to PostgreSQL instead of holding the request (it held it up to 1 s).
+  read-timeout: 50ms
   connect-retry-interval: 10s
   strategy-refresh-after: 5s     # a switch reaches every instance within about this (like the feature flags)
   relay-interval: 2s

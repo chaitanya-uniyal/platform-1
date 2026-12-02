@@ -9,6 +9,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *
  * @param contactPoints        host:port of ScyllaDB nodes
  * @param requestTimeout       per ScyllaDB request; short, because the write path waits for it in DUAL_NEW_PRIMARY
+ * @param readTimeout          per ScyllaDB read on the request path (read cutover, shadow reads); a read that takes
+ *                             longer falls back to PostgreSQL while PostgreSQL is written (I2 Phase 8)
  * @param connectRetryInterval after a failed connection attempt, wait this long before the next (never on a request thread)
  * @param strategyRefreshAfter how long an instance may keep using the previous write strategy after a change
  * @param relayInterval        how often the relay looks for due outbox rows
@@ -22,6 +24,7 @@ public record DualWriteProperties(
         String localDatacenter,
         String keyspace,
         Duration requestTimeout,
+        Duration readTimeout,
         Duration connectRetryInterval,
         Duration strategyRefreshAfter,
         Duration relayInterval,

@@ -1,6 +1,7 @@
 package com.platform1.discount.cutover;
 
 import com.platform1.discount.dualwrite.DualWriteEntitlementRepository;
+import com.platform1.discount.dualwrite.DualWriteProperties;
 import com.platform1.discount.dualwrite.NewStoreUnavailableException;
 import com.platform1.discount.dualwrite.ScyllaConnection;
 import com.platform1.discount.dualwrite.WriteStrategy;
@@ -16,6 +17,7 @@ import com.platform1.discount.rollout.FlagState;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -42,7 +44,9 @@ import org.springframework.stereotype.Component;
  * may pick up the two switches a few seconds apart; this keeps it safe in between.
  *
  * <p><b>Failures.</b> If ScyllaDB is not connected or a read fails, the read falls back to PostgreSQL while PostgreSQL
- * is still written (every strategy but NEW_ONLY), and the fallback is counted. Under NEW_ONLY there is nothing to fall
+ * is still written (every strategy but NEW_ONLY), and the fallback is counted. ScyllaDB reads here are bounded by
+ * {@code dual-write.read-timeout} (50 ms), not the write path's 1 s request timeout: a slow ScyllaDB costs a miss at
+ * most that much before the fallback (I2 Phase 8 measured both). Under NEW_ONLY there is nothing to fall
  * back to: the error reaches the caller (503). A fallback answer is cached in ScyllaDB's namespace: it is correct (both
  * stores are written), and it expires or is evicted like any other.
  *
@@ -64,17 +68,19 @@ public class ReadCutover implements EntitlementSource {
     private final WriteStrategySwitch strategies;
     private final FeatureFlags flags;
     private final StoreShadow shadow;
+    private final Duration readTimeout;
     private final Map<SourceStore, Timer> reads;
     private final Counter notConnected;
     private final Counter readErrors;
 
     public ReadCutover(EntitlementRepository old, ScyllaConnection scylla, WriteStrategySwitch strategies,
-                       FeatureFlags flags, StoreShadow shadow, MeterRegistry metrics) {
+                       FeatureFlags flags, StoreShadow shadow, DualWriteProperties props, MeterRegistry metrics) {
         this.old = old;
         this.scylla = scylla;
         this.strategies = strategies;
         this.flags = flags;
         this.shadow = shadow;
+        this.readTimeout = props.readTimeout();
         this.reads = Stream.of(SourceStore.values()).collect(Collectors.toUnmodifiableMap(s -> s,
                 s -> Timer.builder("entitlement.store.read").tag("store", s.tag()).publishPercentileHistogram()
                         .description("Store reads that served a cache miss").register(metrics)));
@@ -134,7 +140,7 @@ public class ReadCutover implements EntitlementSource {
     /** For the shadow: not counted as served. */
     private Optional<Entitlement> readUntimed(SourceStore store, String userId) {
         return store == SourceStore.POSTGRES ? old.find(userId)
-                : scylla.requireStore().find(userId).map(DualWriteEntitlementRepository::toEntitlement);
+                : scylla.requireStore().find(userId, readTimeout).map(DualWriteEntitlementRepository::toEntitlement);
     }
 
     private Optional<Entitlement> readOld(String userId) {
@@ -143,6 +149,6 @@ public class ReadCutover implements EntitlementSource {
 
     private Optional<Entitlement> readNew(String userId) {
         ScyllaEntitlementStore store = scylla.requireStore();
-        return reads.get(SourceStore.SCYLLA).record(() -> store.find(userId).map(DualWriteEntitlementRepository::toEntitlement));
+        return reads.get(SourceStore.SCYLLA).record(() -> store.find(userId, readTimeout).map(DualWriteEntitlementRepository::toEntitlement));
     }
 }

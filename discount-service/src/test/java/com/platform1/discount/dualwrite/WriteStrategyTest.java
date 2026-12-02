@@ -31,7 +31,7 @@ class WriteStrategyTest {
 
     static DualWriteProperties props() {
         return new DualWriteProperties(List.of("localhost:9042"), "datacenter1", "discount", Duration.ofSeconds(1),
-                Duration.ofSeconds(10), Duration.ofSeconds(5), Duration.ofSeconds(2), 200, Duration.ofSeconds(2),
+                Duration.ofMillis(50), Duration.ofSeconds(10), Duration.ofSeconds(5), Duration.ofSeconds(2), 200, Duration.ofSeconds(2),
                 Duration.ofSeconds(60));
     }
 

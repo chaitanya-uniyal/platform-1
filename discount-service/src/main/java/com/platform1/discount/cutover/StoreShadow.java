@@ -1,6 +1,7 @@
 package com.platform1.discount.cutover;
 
 import com.platform1.discount.dualwrite.DualWriteEntitlementRepository;
+import com.platform1.discount.dualwrite.NewStoreUnavailableException;
 import com.platform1.discount.entitlement.Entitlement;
 import com.platform1.discount.entitlement.SourceStore;
 import com.platform1.discount.migration.entitlement.EntitlementRow;
@@ -45,8 +46,10 @@ import org.springframework.stereotype.Component;
  * never an exception into the request, rate-limited logs.
  *
  * <p><b>Metrics</b>, all registered at start: {@code entitlement.read.shadow.comparisons},
- * {@code entitlement.read.shadow.mismatch{difference,outcome}}, {@code entitlement.read.shadow.errors},
- * {@code entitlement.read.shadow.skipped}.
+ * {@code entitlement.read.shadow.mismatch{difference,outcome}}, {@code entitlement.read.shadow.errors} (a store read
+ * failed), {@code entitlement.read.shadow.skipped{reason}}: {@code queue_full}, or {@code not_connected} while this
+ * instance has no ScyllaDB session yet (it connects in the background on first use; I2 Phase 6 counted that second of
+ * every switch as errors).
  */
 @Component
 public class StoreShadow {
@@ -67,7 +70,7 @@ public class StoreShadow {
 
     private final Executor executor;
     private final Consumer<Runnable> recheckLater;
-    private final Counter comparisons, errors, skipped;
+    private final Counter comparisons, errors, skippedQueueFull, skippedNotConnected;
     private final Map<Difference, Map<String, Counter>> mismatches = new EnumMap<>(Difference.class);
     private final ShadowPool.LogLimiter logs = new ShadowPool.LogLimiter(10);
 
@@ -83,7 +86,8 @@ public class StoreShadow {
         this.recheckLater = recheckLater;
         this.comparisons = metrics.counter("entitlement.read.shadow.comparisons");
         this.errors = metrics.counter("entitlement.read.shadow.errors");
-        this.skipped = metrics.counter("entitlement.read.shadow.skipped");
+        this.skippedQueueFull = metrics.counter("entitlement.read.shadow.skipped", "reason", "queue_full");
+        this.skippedNotConnected = metrics.counter("entitlement.read.shadow.skipped", "reason", "not_connected");
         for (Difference d : Difference.values()) {
             if (d.isMismatch()) {
                 mismatches.put(d, Map.of(
@@ -108,7 +112,7 @@ public class StoreShadow {
                 }
             });
         } catch (RejectedExecutionException e) {
-            skipped.increment();
+            skippedQueueFull.increment();
         }
     }
 
@@ -122,6 +126,8 @@ public class StoreShadow {
                 recheckLater.accept(() -> recheck(userId, first, stores));
             }
             comparisons.increment();
+        } catch (NewStoreUnavailableException e) {
+            skippedNotConnected.increment();   // nothing to compare with yet; not a failure of either store
         } catch (RuntimeException e) {
             errors.increment();
             if (logs.tryAcquire()) {
@@ -144,6 +150,8 @@ public class StoreShadow {
                 log.warn("Store shadow mismatch user={} difference={} postgres={} scylla={} (first look: {})", userId, d,
                         now.old().orElse(null), now.neu().orElse(null), first.difference());
             }
+        } catch (NewStoreUnavailableException e) {
+            skippedNotConnected.increment();
         } catch (RuntimeException e) {
             errors.increment();
         }

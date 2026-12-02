@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.DriverTimeoutException;
 import com.platform1.discount.dualwrite.NewStoreUnavailableException;
+import com.platform1.discount.dualwrite.DualWriteProperties;
 import com.platform1.discount.dualwrite.ScyllaConnection;
 import com.platform1.discount.dualwrite.WriteStrategy;
 import com.platform1.discount.dualwrite.WriteStrategySwitch;
@@ -26,7 +27,9 @@ import com.platform1.discount.rollout.FeatureFlags;
 import com.platform1.discount.rollout.Flag;
 import com.platform1.discount.rollout.FlagState;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -37,6 +40,11 @@ class ReadCutoverTest {
 
     static final Instant T = Instant.parse("2026-12-01T10:00:00Z");
 
+    static final Duration READ_TIMEOUT = Duration.ofMillis(50);
+    static final DualWriteProperties PROPS = new DualWriteProperties(List.of("localhost:9042"), "datacenter1", "discount",
+            Duration.ofSeconds(1), READ_TIMEOUT, Duration.ofSeconds(10), Duration.ofSeconds(5), Duration.ofSeconds(2), 200,
+            Duration.ofSeconds(2), Duration.ofSeconds(60));
+
     final EntitlementRepository old = mock(EntitlementRepository.class);
     final ScyllaConnection connection = mock(ScyllaConnection.class);
     final ScyllaEntitlementStore scylla = mock(ScyllaEntitlementStore.class);
@@ -44,7 +52,7 @@ class ReadCutoverTest {
     final FeatureFlags flags = mock(FeatureFlags.class);
     final StoreShadow shadow = mock(StoreShadow.class);
     final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
-    final ReadCutover cutover = new ReadCutover(old, connection, strategy, flags, shadow, metrics);
+    final ReadCutover cutover = new ReadCutover(old, connection, strategy, flags, shadow, PROPS, metrics);
 
     final Entitlement inPostgres = new Entitlement("u1", false, RepeatTier.SILVER, 4, T);
     final EntitlementRow inScylla = new EntitlementRow("u1", false, "GOLD", 5, T);
@@ -105,7 +113,7 @@ class ReadCutoverTest {
     void aRoutedUserIsServedByScylla() {
         given(WriteStrategy.DUAL_OLD_PRIMARY, 100);
         when(connection.requireStore()).thenReturn(scylla);
-        when(scylla.find("u1")).thenReturn(Optional.of(inScylla));
+        when(scylla.find("u1", READ_TIMEOUT)).thenReturn(Optional.of(inScylla));
 
         assertThat(read("u1")).hasValueSatisfying(e -> {
             assertThat(e.repeatTier()).isEqualTo(RepeatTier.GOLD);
@@ -133,7 +141,7 @@ class ReadCutoverTest {
         assertThat(fallbacks("not_connected")).isEqualTo(1);
 
         doReturn(scylla).when(connection).requireStore();   // when(...) would call the stub that throws
-        when(scylla.find("u1")).thenThrow(new DriverTimeoutException("slow"));
+        when(scylla.find("u1", READ_TIMEOUT)).thenThrow(new DriverTimeoutException("slow"));
         assertThat(read("u1")).contains(inPostgres);
         assertThat(fallbacks("error")).isEqualTo(1);
         assertThat(served(SourceStore.POSTGRES)).isEqualTo(2);
@@ -143,7 +151,7 @@ class ReadCutoverTest {
     void underNewOnlyThereIsNothingToFallBackTo() {
         given(WriteStrategy.NEW_ONLY, 0);
         when(connection.requireStore()).thenReturn(scylla);
-        when(scylla.find("u1")).thenThrow(new DriverTimeoutException("slow"));
+        when(scylla.find("u1", READ_TIMEOUT)).thenThrow(new DriverTimeoutException("slow"));
 
         assertThatThrownBy(() -> read("u1")).isInstanceOf(NewStoreUnavailableException.class)
                 .hasMessageContaining("under NEW_ONLY").hasCauseInstanceOf(DriverTimeoutException.class);

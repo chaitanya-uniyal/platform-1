@@ -2,6 +2,7 @@ package com.platform1.discount.cutover;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.platform1.discount.dualwrite.NewStoreUnavailableException;
 import com.platform1.discount.entitlement.Entitlement;
 import com.platform1.discount.entitlement.RepeatTier;
 import com.platform1.discount.entitlement.SourceStore;
@@ -100,11 +101,15 @@ class StoreShadowTest {
         assertThat(mismatch("MISSING_IN_NEW", "confirmed")).isZero();
     }
 
+    double skipped(String reason) {
+        return metrics.counter("entitlement.read.shadow.skipped", "reason", reason).count();
+    }
+
     @Test
     void aFailingReadOrAFullQueueNeverReachesTheRequest() {
         stores.put(SourceStore.POSTGRES, e(4, RepeatTier.SILVER));
         shadow.submit("u1", SourceStore.POSTGRES, stores.get(SourceStore.POSTGRES), (s, u) -> {
-            throw new IllegalStateException("ScyllaDB is not connected (yet)");
+            throw new IllegalStateException("read timed out");
         });
         assertThat(metrics.counter("entitlement.read.shadow.errors").count()).isEqualTo(1);
 
@@ -112,6 +117,35 @@ class StoreShadowTest {
             throw new RejectedExecutionException("queue full");
         }, rechecks::add, metrics);
         full.submit("u1", SourceStore.POSTGRES, stores.get(SourceStore.POSTGRES), (s, u) -> stores.get(s));
-        assertThat(metrics.counter("entitlement.read.shadow.skipped").count()).isEqualTo(1);
+        assertThat(skipped("queue_full")).isEqualTo(1);
+    }
+
+    /** I2 Phase 6 open issue: the first second after a switch (no ScyllaDB session yet) showed up as shadow errors. */
+    @Test
+    void aStoreThatIsNotConnectedYetIsASkipNotAnError() {
+        stores.put(SourceStore.POSTGRES, e(4, RepeatTier.SILVER));
+        stores.put(SourceStore.SCYLLA, n(3, RepeatTier.BRONZE));
+        boolean[] connected = {false};
+        StoreShadow.StoreReader reader = (s, u) -> {
+            if (s == SourceStore.SCYLLA && !connected[0]) {
+                throw new NewStoreUnavailableException("ScyllaDB is not connected (yet)");
+            }
+            return stores.get(s);
+        };
+
+        shadow.submit("u1", SourceStore.POSTGRES, stores.get(SourceStore.POSTGRES), reader);   // first look: no session
+        assertThat(skipped("not_connected")).isEqualTo(1);
+        assertThat(comparisons()).isZero();
+        assertThat(rechecks).isEmpty();
+
+        connected[0] = true;
+        shadow.submit("u1", SourceStore.POSTGRES, stores.get(SourceStore.POSTGRES), reader);   // a difference ...
+        connected[0] = false;
+        runRechecks();                                                                          // ... rechecked without a session
+
+        assertThat(skipped("not_connected")).isEqualTo(2);
+        assertThat(comparisons()).isEqualTo(1);
+        assertThat(metrics.counter("entitlement.read.shadow.errors").count()).isZero();
+        assertThat(mismatch("STALE_IN_NEW", "confirmed")).isZero();
     }
 }
