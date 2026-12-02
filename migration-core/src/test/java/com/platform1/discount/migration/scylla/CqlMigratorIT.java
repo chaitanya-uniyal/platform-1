@@ -108,4 +108,18 @@ class CqlMigratorIT {
         assertThat(session.execute("SELECT table_name FROM system_schema.tables WHERE keyspace_name = ?", ks).all())
                 .extracting(r -> r.getString("table_name")).contains("a", "b", "schema_history");
     }
+
+    /** ScyllaDB has no ADD IF NOT EXISTS: the migrator adds only the missing columns, so a re-run is safe (I2 Phase 8). */
+    @Test
+    void addColumnsAddsOnlyWhatIsMissingSoAReRunIsSafe() {
+        String ks = freshKeyspace();
+        migrator(ks).migrate(List.of());
+        session.execute("CREATE TABLE IF NOT EXISTS " + ks + ".a (id text PRIMARY KEY, x text)");
+        session.execute("ALTER TABLE " + ks + ".a ADD (y bigint)");   // a crash after part of the work: y exists already
+        CqlMigration v1 = v(1, "ALTER TABLE ${keyspace}.a ADD (y bigint, z text);", ks);
+
+        assertThat(migrator(ks).migrate(List.of(v1))).containsExactly(1);
+        assertThat(session.execute("SELECT column_name FROM system_schema.columns WHERE keyspace_name = ? AND table_name = 'a'", ks)
+                .all()).extracting(r -> r.getString("column_name")).containsExactlyInAnyOrder("id", "x", "y", "z");
+    }
 }

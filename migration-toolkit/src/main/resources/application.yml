@@ -66,6 +66,9 @@ backfill:
   query-timeout-seconds: 30     # per page query
   restart: false
   sample-share: 0.002           # backfill-verify: compare 0.2% of the rows (about 11,000 of 5.6 million)
+  # I2 Phase 8: a resume restarts from a checkpoint at least this old. ScyllaDB acknowledges before its commit log is
+  # on disk (commitlog_sync: periodic, every 10 s): killed, it lost acknowledged writes behind a surviving checkpoint.
+  durability-window: 15s
 
 # Parity checker (Initiative 2, Phase 5): `parity-scan` (full scan) and `parity-sample` (continuous).
 parity:

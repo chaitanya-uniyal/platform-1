@@ -12,6 +12,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.Optional;
+import java.util.LinkedHashSet;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -77,7 +81,7 @@ public final class CqlMigrator {
         List<Integer> done = new ArrayList<>();
         for (CqlMigration m : pending) {
             log.info("applying V{} {} ({} statements)", m.version(), m.description(), m.statements().size());
-            m.statements().forEach(this::execute);
+            m.statements().forEach(this::apply);
             session.execute(SimpleStatement.newInstance("INSERT INTO " + ks + ".schema_history "
                     + "(version, description, checksum, applied_at) VALUES (?, ?, ?, ?)",
                     m.version(), m.description(), m.checksum(), Instant.now()));
@@ -118,6 +122,27 @@ public final class CqlMigrator {
             }
         }
         return pending;
+    }
+
+    /** One migration statement; an {@code ALTER TABLE ... ADD} adds only the columns that are missing (re-runnable). */
+    private void apply(String cql) {
+        Optional<CqlMigration.AddColumns> add = CqlMigration.AddColumns.parse(cql);
+        if (add.isEmpty()) {
+            execute(cql);
+            return;
+        }
+        Set<String> existing = new HashSet<>();
+        for (Row row : session.execute(SimpleStatement.newInstance("SELECT column_name FROM system_schema.columns "
+                + "WHERE keyspace_name = ? AND table_name = ?", add.get().keyspace(), add.get().table()))) {
+            existing.add(row.getString("column_name"));
+        }
+        Set<String> missing = new LinkedHashSet<>(add.get().columns().keySet());
+        missing.removeAll(existing);
+        if (missing.isEmpty()) {
+            log.info("{}.{} already has {}; nothing to add", add.get().keyspace(), add.get().table(), add.get().columns().keySet());
+            return;
+        }
+        execute(add.get().statementFor(missing));
     }
 
     private void execute(String cql) {

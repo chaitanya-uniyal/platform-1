@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -76,7 +77,14 @@ class BackfillJobIT {
 
     static BackfillJob job(String jobId, EntitlementWriter writer, BackfillJob.PageListener listener) {
         return new BackfillJob(new SourcePager(source, 30), writer, checkpoints, new RateLimiter(1_000_000),
-                new BackfillJob.Settings(jobId, PAGE, 3, Duration.ofMillis(10), 10), listener);
+                new BackfillJob.Settings(jobId, PAGE, 3, Duration.ofMillis(10), 10, Duration.ZERO), listener);
+    }
+
+    /** A job whose clock is {@code clock} (nanoseconds), with a durability window. */
+    static BackfillJob job(String jobId, EntitlementWriter writer, BackfillJob.PageListener listener, Duration window,
+                           AtomicLong clock) {
+        return new BackfillJob(new SourcePager(source, 30), writer, checkpoints, new RateLimiter(1_000_000),
+                new BackfillJob.Settings(jobId, PAGE, 3, Duration.ofMillis(10), 10, window), listener, clock::get);
     }
 
     static BackfillJob job(String jobId, BackfillJob.PageListener listener) {
@@ -123,6 +131,51 @@ class BackfillJobIT {
         long version = target.find(pageSevenKeys.get(0)).orElseThrow().version();
         assertThat(session.execute("SELECT writetime(repeat_tier) AS wt FROM " + KS + ".entitlements WHERE user_id = ?",
                 pageSevenKeys.get(0)).one().getLong("wt")).isEqualTo(version);   // the replay rewrote the same cells
+    }
+
+    /**
+     * I2 Phase 8, drill 1: a killed ScyllaDB lost writes it had ACKNOWLEDGED (its commit log reaches disk every 10 s)
+     * while the checkpoint written after them survived, and the resume left a gap. Here the store acknowledges pages
+     * 7-9 without keeping them, then the run dies after page 10. Each page takes 1 ms on the job's clock.
+     */
+    long[] crashAfterTheStoreLostPagesSevenToNine(String jobId, Duration window) throws Exception {
+        AtomicLong clock = new AtomicLong();
+        AtomicInteger written = new AtomicInteger();
+        EntitlementWriter forgetful = row -> {
+            int page = written.getAndIncrement() / PAGE + 1;   // pages are written one after another
+            return page >= 7 && page <= 9 ? CompletableFuture.completedFuture(null) : target.upsertAsync(row);
+        };
+        BackfillJob dying = job(jobId, forgetful, (page, rows) -> {
+            clock.addAndGet(1_000_000);
+            if (page == 10) {
+                throw new IllegalStateException("ScyllaDB killed");
+            }
+        }, window, clock);
+        assertThatThrownBy(() -> dying.run("run-1")).hasMessage("ScyllaDB killed");
+        Checkpoint cp = checkpoints.load(jobId).orElseThrow();
+
+        BackfillJob.Report r = job(jobId, target, (page, rows) -> { }, window, new AtomicLong()).run("run-2");
+        assertThat(r.outcome()).isEqualTo(BackfillJob.Outcome.DONE);
+        return new long[] {cp.pages(), cp.resumeFrom().pages(), r.rowsThisRun(), missingInTarget()};
+    }
+
+    @Test
+    void aResumeStartsFromTheSafePointSoAcknowledgedWritesTheStoreLostAreCopiedAgain() throws Exception {
+        long[] r = crashAfterTheStoreLostPagesSevenToNine("safe", Duration.ofNanos(3_500_000));   // 3.5 pages
+
+        assertThat(r[0]).isEqualTo(9);                       // the checkpoint survived at page 9 ...
+        assertThat(r[1]).isEqualTo(5);                       // ... but the resume trusted only page 5 (9 - 3.5 ms)
+        assertThat(r[2]).isEqualTo(total - 5L * PAGE);       // pages 6-9 copied again
+        assertThat(r[3]).isZero();
+        assertTargetEqualsSource();
+    }
+
+    @Test
+    void withoutADurabilityWindowTheSameLossLeavesAGap() throws Exception {
+        long[] r = crashAfterTheStoreLostPagesSevenToNine("unsafe", Duration.ZERO);   // the behaviour before Phase 8
+
+        assertThat(r[1]).isEqualTo(9);                       // resumed after page 9
+        assertThat(r[3]).isEqualTo(3L * PAGE);               // pages 7-9 never reach the target
     }
 
     @Test
@@ -222,6 +275,20 @@ class BackfillJobIT {
     }
 
     // ---- helpers ----
+
+    /** Source rows the target does not have. */
+    static long missingInTarget() throws Exception {
+        long missing = 0;
+        try (Connection c = source.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT user_id FROM entitlements")) {
+            while (rs.next()) {
+                if (target.find(rs.getString(1)).isEmpty()) {
+                    missing++;
+                }
+            }
+        }
+        return missing;
+    }
 
     static void assertTargetEqualsSource() throws Exception {
         long checked = 0;

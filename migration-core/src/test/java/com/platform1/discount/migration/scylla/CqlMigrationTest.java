@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class CqlMigrationTest {
@@ -49,6 +51,21 @@ class CqlMigrationTest {
         assertThatThrownBy(() -> CqlMigration.parse("V1__a.cql", ok + "\nCREATE TABLE IF NOT EXISTS ks.b (id text PRIMARY KEY)", "ks"))
                 .hasMessageContaining("does not end");
         assertThatThrownBy(() -> CqlMigration.parse("V1__a.cql", "-- only a comment\n", "ks")).hasMessageContaining("no statements");
+    }
+
+    @Test
+    void addColumnsIsAcceptedAndParsedButOnlyInItsSimpleForm() {
+        CqlMigration m = CqlMigration.parse("V3__a.cql", "ALTER TABLE ${keyspace}.t ADD (a text, b_2 bigint);", "ks");
+        CqlMigration.AddColumns add = CqlMigration.AddColumns.parse(m.statements().get(0)).orElseThrow();
+        assertThat(add.keyspace()).isEqualTo("ks");
+        assertThat(add.table()).isEqualTo("t");
+        assertThat(add.columns()).containsExactly(Map.entry("a", "text"), Map.entry("b_2", "bigint"));
+        assertThat(add.statementFor(Set.of("b_2"))).isEqualTo("ALTER TABLE ks.t ADD (b_2 bigint)");
+        for (String body : List.of("ALTER TABLE ${keyspace}.t ADD (m map<text, int>);",   // a type with a comma
+                "ALTER TABLE ${keyspace}.t ADD (a text, a bigint);", "ALTER TABLE t ADD (a text);",
+                "ALTER TABLE ${keyspace}.t DROP a;")) {
+            assertThatThrownBy(() -> CqlMigration.parse("V3__a.cql", body, "ks")).as(body).hasMessageContaining("idempotent");
+        }
     }
 
     @Test

@@ -3532,6 +3532,73 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 
 ---
 
+## Initiative 2, Phase 8: Failure drills
+
+> WORK IN PROGRESS (started 2026-12-02). Plan: kill the new store partway through the backfill and confirm the
+> checkpoint resumes; inject write failures into the dual-write path and confirm the parity dashboard shows them;
+> corrupt a handful of rows in the new store and confirm the parity checker finds exactly those; practise the rollback
+> at every cutover percentage. Open issues owned here: shadow "not connected" counted as errors; ScyllaDB reads on the
+> 1 s write timeout; drills through Docker Desktop's host port proxy; the backfill rate limit shown only against an
+> idle source.
+
+### What we built
+
+### Why it exists
+
+### How it works
+
+### Decisions and alternatives we rejected
+
+### Wrong assumptions and what actually happened
+
+> WORK IN PROGRESS (raw notes, 2026-12-02)
+> - Assumed (I2 Phase 3, `BackfillJob` javadoc): "no gaps: a page's last key is recorded only after every row up to it
+>   is written". Drill 1 (`infra/drills/backfill_store_kill.sh dev-2`, jars from c776ad9): ScyllaDB SIGKILLed 61 s
+>   into a backfill at 20,000 rows/s. After its restart: `checkpoint ... usr-0494038 | 1094000 | 1094 | RUNNING`,
+>   `rows ScyllaDB kept: 1093954; difference -46`. The resume started after usr-0494038, finished DONE, and the full
+>   scan said `verdict=FAIL ... mismatches=46 [missing_in_new=46 ...]`, users usr-0493942..usr-04939xx: the page before
+>   the checkpoint. ScyllaDB had acknowledged those 46 writes (they were in memory and in the commit log's buffer) and
+>   lost them: `commitlog_sync: periodic`, `commitlog_sync_period_in_ms: 10000` (read from the container's
+>   scylla.yaml). The checkpoint row, written later but on another shard's commit log, survived. Acknowledged is not
+>   durable. Fix: a SAFE resume point at least `backfill.durability-window` (15 s) old; DONE only once the last page is
+>   that old. Evidence: docs/data/i2-phase-8-drill1-backfill-store-kill-before-fix-2026-12-02.txt.
+> - Assumed that `ALTER TABLE ... ADD IF NOT EXISTS` exists in CQL (Cassandra 4.1 has it). ScyllaDB 2026.3.6:
+>   `SyntaxException: line 1:29 no viable alternative at input 'IF'` (tested on a scratch keyspace). The migration
+>   checker had refused V3 first: `V3__backfill_safe_point.cql: not idempotent (use CREATE ... IF NOT EXISTS or ALTER
+>   TABLE ... WITH)`. The migrator now makes `ALTER TABLE ks.t ADD (...)` idempotent itself (adds only missing columns).
+> - Assumed the 2026-11 tombstone puzzle (Open issues) came from ScyllaDB's `tombstone_gc` mode, which is `repair` on
+>   this keyspace (decoded from `system_schema.tables.extensions`: mode=repair, propagation_delay_in_seconds=3600) and
+>   ignores gc_grace_seconds. Wrong: `TombstoneExperiment` already set `tombstone_gc = {'mode': 'timeout', ...}` and the
+>   tombstone still survived. The puzzle stays open.
+
+### Errors and problems faced
+
+> WORK IN PROGRESS (raw notes, 2026-12-02)
+> - Drill 1 dev run 1, `infra/drills/backfill_store_kill.sh dev-1`: `FAILED: not at the baseline: strategy=OLD_ONLY
+>   new-store-reads=0%/shadow=false cache-writes=REDIS_ONLY`. The check compared with `shadow=f`, but `psql -tA` prints a
+>   boolean in a concatenated string as `false`. Fixed the expected string.
+> - Drill 1 dev run 2: k6 ran at `rate=500/s`, not the drill's 1,000/s. `lib.sh` set `K6_RATE="${K6_RATE:-500}"` when
+>   sourced, so the drill's own `K6_RATE="${K6_RATE:-1000}"` after the `.` saw it already set. The default now lives
+>   inside `load()`, and drills set their rate before sourcing.
+> - Same run, window "no backfill": server evaluate p99 429.72 ms, p99.9 1,656.36 ms, against 1.91 ms and 7.81 ms in the
+>   next window (backfill at 20,000 rows/s). The first window ran on a JVM started 10 s earlier (JIT, pools): the
+>   "baseline" was the slowest window. Added a 60 s unmeasured load before the first window.
+> - Same run: I edited `backfill_store_kill.sh` while bash was executing it. Bash reads a script as it runs, by byte
+>   offset; inserting lines above the current position makes it continue from the wrong place. The `for` loop in
+>   progress was already parsed, so the run was stopped at the loop's end (`pkill`, `docker stop` of the backfill and
+>   k6 containers) before it could execute shifted text. Rule from here: dev runs execute a copy of the tree; recorded
+>   runs execute the committed worktree.
+
+### Failure experiments
+
+### Measurements
+
+### Where it differs from production
+
+### Defend it
+
+---
+
 ## Glossary
 
 | Term | Meaning |

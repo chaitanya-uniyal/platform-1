@@ -9,6 +9,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param rowsPerSecond  rate limit on rows READ from PostgreSQL, to protect the live source
  * @param restart        delete the job's checkpoint and copy everything again (safe: writes are idempotent)
  * @param sampleShare    backfill-verify: share of PostgreSQL rows compared with ScyllaDB (0.001 = 0.1%)
+ * @param durabilityWindow how old a checkpointed position must be before a resume trusts it: the store's commit-log
+ *                       sync period plus a margin (I2 Phase 8; see BackfillJob)
  */
 @ConfigurationProperties("backfill")
 public record BackfillProperties(
@@ -20,9 +22,10 @@ public record BackfillProperties(
         int progressEveryPages,
         int queryTimeoutSeconds,
         boolean restart,
-        double sampleShare) {
+        double sampleShare,
+        Duration durabilityWindow) {
 
     public BackfillJob.Settings settings() {
-        return new BackfillJob.Settings(jobId, pageSize, maxAttempts, retryBackoff, progressEveryPages);
+        return new BackfillJob.Settings(jobId, pageSize, maxAttempts, retryBackoff, progressEveryPages, durabilityWindow);
     }
 }

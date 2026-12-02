@@ -1,0 +1,72 @@
+# I2 Phase 8, drill 1, BEFORE the fix: infra/drills/backfill_store_kill.sh dev-2, 2026-12-02 21:25-21:35 IST
+# Jars and app image built from c776ad9 (infra/drills/build.sh); the drill script ran from an uncommitted copy of the
+# tree (code=dev-copy), committed later with the windows shortened to 40 s (part A here used 60 s windows; the
+# unlimited backfill finished 59 s in, so its window is partly without backfill). Hardware: Apple M4 (10 cores),
+# 16 GB, Docker Desktop 29.9.3 (8 GB VM), AC power. Data: 5,599,962 SYNTHETIC entitlements.
+
+DRILL 21:25:19 drill backfill run dev-2: code dev-copy image platform1/discount-service:c776ad9 (revision c776ad9) harness_dirty=0
+DRILL 21:25:19 host Apple M4, 10 cores, 16 GB; Docker 29.9.3; AC Power
+DRILL 21:25:25 migrate exit=0 
+DRILL 21:25:28 source rows: 5599962; ScyllaDB emptied
+DRILL 21:25:40 app ready: platform1/discount-service:c776ad9, ScyllaDB at scylla:9042
+DRILL 21:26:51 A: JVM warmed (60 s at 1000/s, not measured)
+DRILL 21:28:02 A none: postgres CPU mid-window 3.43% (200% = both cores)
+DRILL 21:28:02 A none: cache_hit=37241 cache_miss=32727 http_5xx=0 evaluate=70000 evaluate_p50_ms=0.21 evaluate_p99_ms=1.69 evaluate_p999_ms=8.65
+DRILL 21:28:02 A none: k6 RESULT run=drill-a-none mode=steady rate=1000/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.27 p90=0.45 p95=0.93 p99=3.37 p99.9=17.17 max=55.46|RESULT throughput=1000.00/s (count / 60 s) requests=60000 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 21:29:24 A limited: postgres CPU mid-window 4.27% (200% = both cores)
+DRILL 21:29:24 A limited: cache_hit=37202 cache_miss=32759 http_5xx=0 evaluate=70002 evaluate_p50_ms=0.21 evaluate_p99_ms=1.63 evaluate_p999_ms=10.39
+DRILL 21:29:24 A limited: k6 RESULT run=drill-a-limited mode=steady rate=1000/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.28 p90=0.60 p95=1.11 p99=3.82 p99.9=19.92 max=60.56|RESULT throughput=1000.00/s (count / 60 s) requests=60000 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 21:29:24 bf-limited exit=143 RESULT backfill job=drill8-dev-2-limited outcome=STOPPED rowsCopiedTotal=1601000 pagesTotal=1601 rowsThisRun=1601000 pagesThisRun=1601 pageRetries=0 seconds=80 rowsPerSecond=19997 lastKey='usr-1001038'
+DRILL 21:30:46 A unlimited: postgres CPU mid-window 9.53% (200% = both cores)
+DRILL 21:30:46 A unlimited: cache_hit=37174 cache_miss=32730 http_5xx=0 evaluate=70002 evaluate_p50_ms=0.29 evaluate_p99_ms=2.93 evaluate_p999_ms=15.20
+DRILL 21:30:46 A unlimited: k6 RESULT run=drill-a-unlimited mode=steady rate=1000/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.39 p90=1.24 p95=2.03 p99=6.42 p99.9=29.28 max=65.84|RESULT throughput=1000.02/s (count / 60 s) requests=60001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 21:30:46 bf-unlimited exit=0 RESULT backfill job=drill8-dev-2-unlimited outcome=DONE rowsCopiedTotal=5599962 pagesTotal=5600 rowsThisRun=5599962 pagesThisRun=5600 pageRetries=0 seconds=59 rowsPerSecond=93872 lastKey='usr-5000000'
+DRILL 21:30:50 A done; ScyllaDB emptied again
+DRILL 21:31:10 B: ScyllaDB PAUSED (frozen) at 20.3 s
+DRILL 21:31:15 B: ScyllaDB unpaused after 5 s
+DRILL 21:31:51 C: checkpoint just before the kill:  usr-0492038 | 1092000 | 1092 | RUNNING
+DRILL 21:31:51 C: ScyllaDB SIGKILLed at 61.0 s
+DRILL 21:31:56 bf-crash exit=1 
+DRILL 21:31:56 C: the backfill exited 5.3 s after the kill, exit code 1
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 1 of 5), retrying in 200 ms: com.datastax.oss.driver.api.core.DriverTimeoutException: Query timed out after PT2S — node in flight: scylla/172.18.0.9:9042 [state: UP, dist
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 2 of 5), retrying in 400 ms: com.datastax.oss.driver.api.core.AllNodesFailedException: All 1 node(s) tried for the query failed (showing first 1 nodes, use getAllErrors()
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 3 of 5), retrying in 800 ms: com.datastax.oss.driver.api.core.AllNodesFailedException: All 1 node(s) tried for the query failed (showing first 1 nodes, use getAllErrors()
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 4 of 5), retrying in 1600 ms: com.datastax.oss.driver.api.core.AllNodesFailedException: All 1 node(s) tried for the query failed (showing first 1 nodes, use getAllErrors(
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 1 of 5), retrying in 200 ms: com.datastax.oss.driver.api.core.connection.ClosedConnectionException: Unexpected error on channel
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 2 of 5), retrying in 400 ms: com.datastax.oss.driver.api.core.NoNodeAvailableException: No node was available to execute the query
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 3 of 5), retrying in 800 ms: com.datastax.oss.driver.api.core.NoNodeAvailableException: No node was available to execute the query
+c.d.o.d.i.c.control.ControlConnection    : [s0] Error connecting to Node(endPoint=scylla/<unresolved>:9042, hostId=null, hashCode=6fe65c26), trying next node (UnknownHostException: scylla)
+c.p.d.migration.backfill.BackfillJob     : page write failed (attempt 4 of 5), retrying in 1600 ms: com.datastax.oss.driver.api.core.NoNodeAvailableException: No node was available to execute the query
+c.p.discount.migration.CommandRunner     : command backfill failed
+java.lang.IllegalStateException: page ending at 'usr-0495038' failed 5 times; the checkpoint is before it, so a re-run resumes here
+Caused by: java.util.concurrent.CompletionException: com.datastax.oss.driver.api.core.NoNodeAvailableException: No node was available to execute the query
+DRILL 21:32:03 C: ScyllaDB healthy again 6.3 s after the start
+DRILL 21:32:03 C: checkpoint after the restart:  usr-0494038 | 1094000 | 1094 | RUNNING
+DRILL 21:32:05 C: rows the checkpoint says are copied: 1094000 (PostgreSQL rows up to its last key: 1094000); rows ScyllaDB kept: 1093954; difference -46 (negative = acknowledged writes behind the checkpoint were lost)
+DRILL 21:33:40 bf-resume exit=0 RESULT backfill job=drill8-dev-2 outcome=DONE rowsCopiedTotal=5599962 pagesTotal=5600 rowsThisRun=4505962 pagesThisRun=4506 pageRetries=0 seconds=90 rowsPerSecond=49995 lastKey='usr-5000000'
+C: resume: starting after key 'usr-0494038' (1094000 rows and 1094 pages already copied)
+DRILL 21:33:40 C: checkpoint at the end:  usr-5000000 | 5599962 | 5600 | DONE
+DRILL 21:33:48 C: rows in ScyllaDB at the end: 5599916 (source 5599962)
+DRILL 21:35:43 scan-final exit=1 RESULT parity-scan verdict=FAIL keysOld=5599962 keysNew=5599916 mismatches=46 [missing_in_new=46 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=46 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=110
+DRILL 21:35:43 C: full parity-scan exit 1 (0 = PASS); reported users (at most 10 per class): 10
+  usr-0493942 missing_in_new
+  usr-0493947 missing_in_new
+  usr-0493948 missing_in_new
+  usr-0493950 missing_in_new
+  usr-0493952 missing_in_new
+  usr-0493954 missing_in_new
+  usr-0493955 missing_in_new
+  usr-0493956 missing_in_new
+  usr-0493957 missing_in_new
+  usr-0493965 missing_in_new
+DRILL 21:35:44 done: strategy=OLD_ONLY new-store-reads=0%/shadow=false cache-writes=REDIS_ONLY
+
+# ScyllaDB log lines about the commit log replay after the restart:
+INFO  2026-12-02 16:01:59,386 [shard 0:main] database - Keyspace system: Reading CF commitlog_cleanups id=8cd016f4-846b-3ba2-9ed7-50eb431cd0e4 version=673a0744-2c0c-37b5-b597-83cb4d1ca4d9 storage=/var/lib/scylla/data/system/commitlog_cleanups-8cd016f4846b3ba29ed750eb431cd0e4
+INFO  2026-12-02 16:01:59,403 [shard 0:main] features - Feature FRAGMENTED_COMMITLOG_ENTRIES is enabled
+INFO  2026-12-02 16:01:59,403 [shard 0:main] init - replaying schema commit log
+INFO  2026-12-02 16:01:59,404 [shard 0:main] commitlog_replayer - Replaying /var/lib/scylla/commitlog/schema/SchemaLog-4-114655176.log, /var/lib/scylla/commitlog/schema/Recycled-SchemaLog-4-114655175.log, /var/lib/scylla/commitlog/schema/SchemaLog-4-114655173.log for schema
+WARN  2026-12-02 16:01:59,410 [shard 0:main] commitlog_replayer - Corrupted file: /var/lib/scylla/commitlog/schema/SchemaLog-4-114655173.log. 4096 bytes skipped.
+INFO  2026-12-02 16:01:59,410 [shard 0:main] commitlog_replayer - Log replay complete for schema, 624 replayed mutations (0 invalid, 0 skipped)
+INFO  2026-12-02 16:01:59,410 [shard 0:main] init - replaying schema commit log - flushing memtables
+INFO  2026-12-02 16:01:59,528 [shard 0:main] init - replaying schema commit log - removing old commitlog segments
