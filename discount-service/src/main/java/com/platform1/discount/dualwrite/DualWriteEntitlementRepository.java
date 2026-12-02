@@ -30,8 +30,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *
  * <p>DUAL_NEW_PRIMARY and NEW_ONLY: ScyllaDB is written first, synchronously, inside the transaction: if it fails,
  * the exception rolls the transaction back (no dedupe row) and the event is retried; if PostgreSQL fails after
- * ScyllaDB succeeded, the retry rewrites ScyllaDB harmlessly (USING TIMESTAMP = version). Kafka redelivery is the retry
- * queue here; no outbox is needed.
+ * ScyllaDB succeeded, the retry finds ScyllaDB already at the event's version, so the event is stale there, and
+ * {@link #catchUpOld} copies ScyllaDB's row to PostgreSQL (only if newer). Kafka redelivery is the retry queue here; no
+ * outbox is needed. (Before I2 Phase 8 the retry stopped at "stale" and PostgreSQL kept the old version: drill 2.)
  */
 @Component
 public class DualWriteEntitlementRepository implements DisposableBean {
@@ -98,6 +99,25 @@ public class DualWriteEntitlementRepository implements DisposableBean {
             }
             default -> throw new IllegalStateException("unknown strategy " + strategy);
         }
+    }
+
+    /**
+     * Under DUAL_NEW_PRIMARY, called when an event is stale against ScyllaDB (the source of truth), whose row is
+     * {@code primary}: PostgreSQL may be behind because an earlier attempt of this event half-succeeded (ScyllaDB
+     * written, PostgreSQL failed and rolled back). Writes {@code primary} to PostgreSQL if newer; a no-op otherwise.
+     * Must run inside the event's transaction.
+     *
+     * @return true if PostgreSQL changed (the caller evicts the cache after commit)
+     */
+    public boolean catchUpOld(Entitlement primary, WriteStrategy strategy) {
+        if (strategy != WriteStrategy.DUAL_NEW_PRIMARY || primary.version() == 0) {
+            return false;   // PostgreSQL is primary, not written (NEW_ONLY), or ScyllaDB has no row for this user
+        }
+        boolean applied = old.upsertIfNewer(primary);
+        if (applied) {
+            metrics.counter("entitlement.dualwrite.catchup", "store", "postgres").increment();
+        }
+        return applied;
     }
 
     private void writeNew(ScyllaEntitlementStore store, EntitlementRow row) {

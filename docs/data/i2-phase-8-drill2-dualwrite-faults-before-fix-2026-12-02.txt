@@ -1,0 +1,72 @@
+# I2 Phase 8, drill 2, BEFORE the half-success fix: infra/drills/dualwrite_faults.sh dev-1, 2026-12-02 22:03-22:16 IST.
+# Jars and app image from bd6f940 (infra/drills/build.sh); the drill script from an uncommitted copy of the tree
+# (committed next; its step 3 then reconciles BEFORE leaving DUAL_NEW_PRIMARY, the rollback runbook), BASE_S=60 OUTAGE_S=120 AFTER_S=90 N=30000. Apple M4 (10 cores), 16 GB,
+# Docker Desktop 29.9.3 (8 GB VM), AC power. 5,599,962 SYNTHETIC entitlements; 30,000 + 100 + 5 SYNTHETIC order events.
+
+DRILL 22:03:36 drill dualwrite run dev-1: code dev-copy image platform1/discount-service:bd6f940 (revision bd6f940) harness_dirty=0
+DRILL 22:03:37 host Apple M4, 10 cores, 16 GB; Docker 29.9.3; AC Power
+DRILL 22:05:25 scan-0-gate exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=104
+DRILL 22:05:26 fault proxy ready: toxiproxy:9142 -> scylla:9042
+DRILL 22:05:37 app ready: platform1/discount-service:bd6f940, ScyllaDB at toxiproxy:9142
+DRILL 22:05:47 warm-up: 100 events processed in 1.2 s; outbox 100; ScyllaDB session 1
+DRILL 22:05:48 parity-sample running (pid 64249) for at most 870 s
+DRILL 22:05:48 1. baseline for 60s (DUAL_OLD_PRIMARY, link up)
+DRILL 22:06:48 1. LINK DOWN: the app cannot reach ScyllaDB
+DRILL 22:07:01 1. 30000 events produced; all processed after 11.2 s from the end of production; outbox 30000
+DRILL 22:08:47 1. end of outage (119.3 s): app http_5xx=0, dual writes: after-commit/failed=30000.0 after-commit/unavailable=100.0, outbox failed 28206.0, events applied=30100.0
+DRILL 22:08:47 1. dashboard at the end of the outage: ratio5m value=0.00318213; by class stale_in_new=0.00318213; outbox value=30000, oldest value=114.492 s; sampler totals: keys 18000 mismatches 57
+DRILL 22:08:48 1. expected sampled ratio while all 30000 rows are owed: 0.005357 (share of rows changed)
+DRILL 22:08:48 1. LINK UP
+DRILL 22:08:59 1. outbox drained 11.3 s after the link came back
+DRILL 22:10:29 1. after 90s more: mismatches confirmed since the drain 0 (suspects found before the drain may still confirm in the first ~10 s); clean_seconds 94; ratio5m value=0.00221023
+DRILL 22:10:31 RESULT parity-sample rounds=283 failedRounds=0 keysOld=14150 keysNew=14150 mismatches=61 [missing_in_new=0 stale_in_new=61 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=3 unchecked=0 suspects=[missing_in_new=0 stale_in_new=64 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=282
+DRILL 22:10:38 2. strategy DUAL_NEW_PRIMARY
+DRILL 22:10:40 2. 5 rows locked by the drill (session drill-lock)
+DRILL 22:10:44 2. 5 blocked PostgreSQL writes terminated (each after its ScyllaDB write)
+DRILL 22:10:48 2. locks released; retries: 4.6 s until every event was processed
+DRILL 22:10:54 2. after the retries: events 30100 applied, 5 stale, 0 dead-lettered (app totals)
+DRILL 22:10:54 2. usr-0200001 postgres version 2, scylla version 91000000, event version 91000000
+DRILL 22:10:54 2. usr-0200002 postgres version 3, scylla version 91000001, event version 91000001
+DRILL 22:10:55 2. usr-0200003 postgres version 3, scylla version 91000002, event version 91000002
+DRILL 22:10:55 2. usr-0200004 postgres version 4, scylla version 91000003, event version 91000003
+DRILL 22:10:55 2. usr-0200005 postgres version 1, scylla version 91000004, event version 91000004
+DRILL 22:12:45 scan-2-half exit=1 RESULT parity-scan verdict=FAIL keysOld=5599962 keysNew=5599962 mismatches=5 [missing_in_new=0 stale_in_new=0 newer_in_new=5 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=5 same_version_different=0 missing_in_old=0] seconds=105
+DRILL 22:12:45 2. parity-scan exit 1; reported: usr-0200001 newer_in_new usr-0200002 newer_in_new usr-0200003 newer_in_new usr-0200004 newer_in_new usr-0200005 newer_in_new
+DRILL 22:13:58 reconcile exit=0 RESULT reconcile scanned=5599962 equal=5599957 missingInNew=0 staleInNew=0 newerInNew=5 sameVersionDifferent=0 repairedNew=0 repairedOld=5 unrepairable=0 dryRun=false
+DRILL 22:15:49 scan-3-final exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0] seconds=106
+DRILL 22:15:49 3. final parity-scan exit 0 (0 = PASS)
+DRILL 22:15:53 done: strategy=OLD_ONLY new-store-reads=0%/shadow=false cache-writes=REDIS_ONLY
+
+# timeline.txt: every 10 s, the parity dashboard's queries from Prometheus ([1m] for $__rate_interval)
+---- 22:05:48 1. baseline for 60s (DUAL_OLD_PRIMARY, link up)
+22:05:48 ratio5m[none] confirmed1m[none] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=0] firing[ParitySamplerSilent]
+22:05:58 ratio5m[value=0] confirmed1m[none] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[]
+22:06:08 ratio5m[value=0] confirmed1m[none] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[]
+22:06:18 ratio5m[value=0] confirmed1m[none] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[]
+22:06:29 ratio5m[value=0] confirmed1m[none] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[]
+22:06:39 ratio5m[value=0] confirmed1m[none] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[]
+---- 22:06:48 1. LINK DOWN: the app cannot reach ScyllaDB
+22:06:49 ratio5m[value=0] confirmed1m[none] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[]
+22:06:59 ratio5m[value=0] confirmed1m[none] dualwrite_not_ok1m[after-commit,failed=281.332] outbox[value=5243] oldest_s[value=3.11485] connected[value=1] firing[]
+22:07:09 ratio5m[value=0] confirmed1m[stale_in_new=0.0337988] dualwrite_not_ok1m[after-commit,failed=662.217] outbox[value=15796] oldest_s[value=8.50574] connected[value=1] firing[]
+22:07:19 ratio5m[value=0.000581631] confirmed1m[stale_in_new=0.135636] dualwrite_not_ok1m[after-commit,failed=501.274] outbox[value=30000] oldest_s[value=20.8238] connected[value=1] firing[ParityMismatchConfirmed]
+22:07:30 ratio5m[value=0.00145881] confirmed1m[stale_in_new=0.306153] dualwrite_not_ok1m[after-commit,failed=503.178] outbox[value=30000] oldest_s[value=20.8238] connected[value=1] firing[ParityMismatchConfirmed]
+22:07:40 ratio5m[value=0.0018873] confirmed1m[stale_in_new=0.39261] dualwrite_not_ok1m[after-commit,failed=504.569] outbox[value=30000] oldest_s[value=48.8292] connected[value=1] firing[ParityMismatchConfirmed]
+22:07:50 ratio5m[value=0.0019832] confirmed1m[stale_in_new=0.410959] dualwrite_not_ok1m[after-commit,failed=385.695] outbox[value=30000] oldest_s[value=59.1002] connected[value=1] firing[ParityMismatchConfirmed]
+22:08:00 ratio5m[value=0.00214326] confirmed1m[stale_in_new=0.567201] dualwrite_not_ok1m[none] outbox[value=30000] oldest_s[value=69.3825] connected[value=1] firing[ParityMismatchConfirmed]
+22:08:10 ratio5m[value=0.00250041] confirmed1m[stale_in_new=0.618171] dualwrite_not_ok1m[none] outbox[value=30000] oldest_s[value=79.6329] connected[value=1] firing[ParityMismatchConfirmed]
+22:08:21 ratio5m[value=0.00294562] confirmed1m[stale_in_new=0.545484] dualwrite_not_ok1m[none] outbox[value=30000] oldest_s[value=89.8754] connected[value=1] firing[ParityMismatchConfirmed]
+22:08:31 ratio5m[value=0.00307731] confirmed1m[stale_in_new=0.545464] dualwrite_not_ok1m[none] outbox[value=30000] oldest_s[value=100.133] connected[value=1] firing[ParityMismatchConfirmed]
+22:08:41 ratio5m[value=0.00307263] confirmed1m[stale_in_new=0.545455] dualwrite_not_ok1m[none] outbox[value=30000] oldest_s[value=110.407] connected[value=1] firing[ParityMismatchConfirmed]
+---- 22:08:48 1. LINK UP
+22:08:51 ratio5m[value=0.00318213] confirmed1m[stale_in_new=0.545455] dualwrite_not_ok1m[none] outbox[value=30000] oldest_s[value=118.585] connected[value=1] firing[ParityMismatchConfirmed]
+---- 22:08:59 1. outbox drained 11.3 s after the link came back
+22:09:01 ratio5m[value=0.00322609] confirmed1m[stale_in_new=0.490927] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[ParityMismatchConfirmed]
+22:09:11 ratio5m[value=0.00311249] confirmed1m[stale_in_new=0.327267] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[ParityMismatchConfirmed]
+22:09:22 ratio5m[value=0.00296138] confirmed1m[stale_in_new=0.236346] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[ParityMismatchConfirmed]
+22:09:32 ratio5m[value=0.00276035] confirmed1m[stale_in_new=0.181818] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[ParityMismatchConfirmed]
+22:09:42 ratio5m[value=0.00264084] confirmed1m[stale_in_new=0.0909107] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[ParityMismatchConfirmed]
+22:09:52 ratio5m[value=0.00253125] confirmed1m[stale_in_new=0.0181805] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[ParityMismatchConfirmed]
+22:10:02 ratio5m[value=0.0024304] confirmed1m[none] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[ParityMismatchConfirmed]
+22:10:13 ratio5m[value=0.00233727] confirmed1m[none] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[ParityMismatchConfirmed]
+22:10:23 ratio5m[value=0.00225102] confirmed1m[none] dualwrite_not_ok1m[none] outbox[value=0] oldest_s[value=0] connected[value=1] firing[ParityMismatchConfirmed]

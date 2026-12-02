@@ -192,6 +192,30 @@ class DualWriteIT {
         assertThat(outboxRows()).isZero();
     }
 
+    /**
+     * I2 Phase 8, drill 2: under DUAL_NEW_PRIMARY an event wrote ScyllaDB, then its PostgreSQL write failed (the
+     * transaction rolled back, the event went to the retry topic). The retry reads ScyllaDB, the source of truth, which
+     * already has this version: the event is stale. It must still bring PostgreSQL up to ScyllaDB's row, or PostgreSQL
+     * keeps the old version for good (and a rollback to DUAL_OLD_PRIMARY would serve it).
+     */
+    @Test
+    void underDualNewPrimaryTheRetryOfAHalfSucceededEventCompletesPostgres() {
+        use(WriteStrategy.DUAL_NEW_PRIMARY);
+        connected();
+        String u = newUser();
+        assertThat(event(u, 1, 1)).isEqualTo(ProcessResult.APPLIED);
+        // Attempt 1 of the next event: ScyllaDB took v2, then PostgreSQL failed.
+        newStore.upsert(new EntitlementRow(u, false, "BRONZE", 2, Instant.parse("2026-12-02T12:00:00Z")));
+        assertThat(oldVersion(u)).contains(1L);
+
+        assertThat(event(u, 2, 2)).isEqualTo(ProcessResult.STALE);   // the retry: ScyllaDB already has v2
+
+        assertThat(oldVersion(u)).contains(2L);
+        assertThat(oldStore.find(u).orElseThrow().repeatTier().name()).isEqualTo("BRONZE");
+        assertThat(event(u, 2, 2)).isEqualTo(ProcessResult.STALE);   // a duplicate later changes nothing
+        assertThat(oldVersion(u)).contains(2L);
+    }
+
     @Test
     void newOnlyWritesOnlyScyllaAndDecidesStalenessFromScylla() {
         use(WriteStrategy.NEW_ONLY);

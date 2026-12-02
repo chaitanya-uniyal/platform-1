@@ -67,6 +67,11 @@ public class EntitlementEventProcessor {
                 .orElseGet(() -> Entitlement.initial(change.userId(), now));
         var next = current.apply(change, now);
         if (next.isEmpty()) {
+            // Stale against the source of truth. Under DUAL_NEW_PRIMARY this can be the retry of a half-succeeded
+            // attempt (ScyllaDB written, PostgreSQL rolled back): make PostgreSQL catch up (I2 Phase 8, drill 2).
+            if (entitlements.catchUpOld(current, writes)) {
+                invalidateAfterCommit(change.userId());
+            }
             return ProcessResult.STALE;
         }
         // The SQL also guards "version < new", so even a racing consumer cannot move the version backwards.
