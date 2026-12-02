@@ -1,9 +1,10 @@
 # Handoff
 
-**Status (2026-12-01):** Initiative 1 is done. Initiative 2, Phases 1-6 are done (Phase 6: read cutover controller,
-HANDBOOK section "Initiative 2, Phase 6"), plus the open-issue sweep. CI runs on GitHub (`origin` =
+**Status (2026-12-02):** Initiative 1 is done. Initiative 2, Phases 1-7 are done (Phase 7: cache replacement, Redis
+to Dragonfly; HANDBOOK section "Initiative 2, Phase 7"), plus the open-issue sweep. CI runs on GitHub (`origin` =
 github.com/chaitanya-uniyal/platform-1; `gh` logged in) and is green. **Waiting for the user's "go"** before
-Initiative 2, Phase 7 ("Cache replacement (Redis to Dragonfly)"). Do not start Phase 7 without "go".
+Initiative 2, Phase 8 ("Failure drills"), the last phase of Initiative 2 (then its retrospective). Do not start
+Phase 8 without "go".
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` step by step, at production quality, so the user can
 explain and defend every part. Order: Initiative 1 (done), then 2 (in progress), then 3a, then 4. Ask before the
@@ -14,15 +15,18 @@ the status table; Initiative 2 sections after the "Initiative 1 completion audit
 Open issues). Raw data: `docs/data/` (`i2-phase-<n>-...`, `sweep-...`). Initiative 1 study book and interview guide:
 `docs/initiative-1-notes/`, `docs/initiative-1-interview-guide/`.
 
-**State of the code** (clean `mvn -B clean verify` at ac85694, 2026-12-01 22:41 IST, in a git worktree: migration-core
-10 + 12; discount-service 201 + 126, 93.79% lines / 82.71% branches; migration-toolkit 38 + 42, 94.49% / 93.22%;
+**State of the code** (clean `mvn -B clean verify` at 7c967a3, 2026-12-02 20:47 IST, in a git worktree: migration-core
+10 + 12; discount-service 206 + 145, 93.74% lines / 82.60% branches; migration-toolkit 38 + 42, 94.49% / 93.22%;
 18 Python tests OK; promtool rule tests SUCCESS).
 - `migration-core` (library): `EntitlementRow`, `RowComparison` (5 classes incl. `MISSING_IN_OLD`), `RepeatTiers` (the
   one copy of the tier thresholds), `ScyllaEntitlementStore`, CQL migrations V1/V2, the `TestScylla` test-jar.
 - `discount-service`: Phase 6 `cutover/` (`ReadCutover` = the cache's `EntitlementSource`, routes per user above the
   cache; `StoreShadow`); Redis keys `ent:v1:<user>` (PostgreSQL) and `ent:scylla:v1:<user>` (ScyllaDB). Flyway V1-V12
   (V12: `parity_scan_runs`, flag `new-store-reads`, setting `parity-gate-max-age`, guard triggers; tests move the
-  switches with `support/MigrationSteps`, raw UPDATEs are refused). Earlier: Flyway V1-V11 (V9 hash index for the parity sampler; V10 `processed_events` age index; V11
+  switches with `support/MigrationSteps`, raw UPDATEs are refused). Phase 7: `cache/CacheTiers` (Redis and Dragonfly;
+  row `cache-writes` REDIS_ONLY|BOTH|DRAGONFLY_ONLY, flag `cache-dragonfly-reads`; entering BOTH needs
+  `SET LOCAL cache.target_fresh = 'replica'|'flushed'`), V13, `rollout/SettingSwitch`; `RedisBudgetGuard` works on
+  Dragonfly. `-Dtest.cache.server=dragonfly` runs every IT on Dragonfly. Earlier: Flyway V1-V11 (V9 hash index for the parity sampler; V10 `processed_events` age index; V11
   `config_audit` triggers + running-experiment freeze). Flyway's PostgreSQL transactional lock is OFF (it deadlocks
   `CREATE INDEX CONCURRENTLY`). Sweep additions: `RedisBudgetGuard` (only with `budget.ledger=redis`),
   `BudgetReconciler`, in-flight Redis reservations, `ProcessedEventsJanitor`, `CircuitBreaker` (order service),
@@ -46,24 +50,28 @@ broken classes there before.
 - Adding a second constructor to a `@ConfigurationProperties` record needs `@ConstructorBinding` (bitten twice).
 
 **Local stack** (Docker Compose `infra/docker-compose.yml`):
-- postgres: 5,599,962 SYNTHETIC entitlements, Flyway at V12; strategy `OLD_ONLY`; `new-store-reads` 0%, shadow off;
-  outbox empty; `parity_scan_runs` holds the drill's 5 PASS runs. Users usr-0000001..usr-0005000 carry the drill's
-  versions 70,000,000+ (drill events `cutover-drill-1-*`): later drills need versions above that.
-- ScyllaDB `discount.entitlements` equal to PostgreSQL (`parity-scan` PASS at 2026-12-01 22:34 IST, end of the
-  Phase 6 drill). Tombstones exist for `drill-stray-1..5` and `drill-drill-3-stray-1..5`: never reuse those IDs.
+- postgres: 5,599,962 SYNTHETIC entitlements, Flyway at V13; strategy `OLD_ONLY`; `new-store-reads` 0%, shadow off;
+  `cache-writes` REDIS_ONLY, `cache-dragonfly-reads` 0%; outbox empty; `parity_scan_runs` holds 5 PASS runs (Phase 6).
+  Users usr-0000001..usr-0005000 carry versions 80,000,000+ (Phase 7 drill events `dragonfly-switch-1-*`, applied in
+  OLD_ONLY; ScyllaDB repaired afterwards with `reconcile`). Later drills need versions above 80,005,000.
+- redis 7.4.12 and dragonfly v2.1.0 (`--profile dragonfly`, port 6380) both empty, Dragonfly a master.
+- ScyllaDB `discount.entitlements` equal to PostgreSQL (`parity-scan` PASS on 2026-12-02 after the Phase 7 repair of
+  5,000 stale rows). Tombstones exist for `drill-stray-1..5` and `drill-drill-3-stray-1..5`: never reuse those IDs.
 - Kafka container still runs 3.8.1 (Compose says 3.9.1; recreating it drops its topics, so it was left to the user).
   `orders.placed` held one SYNTHETIC malformed record from the DLT replay check; whether the Phase 6 drill's app
   dead-lettered it is [UNVERIFIED] (no log line found).
 - redis, prometheus, grafana running; cassandra stopped. Never `down -v` without asking. The user's uncommitted
   `.vscode/settings.json` change is theirs: do not commit it.
 
-**Inputs for Phase 7** (Cache replacement, Redis to Dragonfly): the cache now has two key namespaces
-(`ent:v1:` and `ent:scylla:v1:`), budget keys need `noeviction` (`RedisBudgetGuard` checks it), and the budget ledger
-uses Lua scripts (`budget/*.lua`): the plan asks to review Lua behaviour on Dragonfly. Open issues owned by Phase 8:
-shadow "not connected" counted as errors, ScyllaDB reads with the 1 s write timeout.
+**Inputs for Phase 8** (Failure drills; plan: kill the new store mid-backfill and resume; inject dual-write failures
+and see them on the parity dashboard; corrupt rows and have the checker find exactly those; practise the rollback at
+every cutover percentage). Open issues it owns: shadow "not connected" counted as errors; ScyllaDB reads use the 1 s
+write timeout; drills with the app on the host hit Docker Desktop's port proxy (`dial: i/o timeout`): run the app in a
+container for drills. Drill scripts to reuse: `infra/backfill/kill_drill.sh`, `infra/dualwrite/outage_drill.sh`,
+`infra/parity/parity_drill.sh`, `infra/cutover/cutover_drill.sh`, `infra/dragonfly/switch_drill.sh`.
 
-**Next action:** wait for "go". On "go": read Initiative 2, Phase 7 in `docs/PLAN.md`, add `## Initiative 2, Phase 7`
-with a `> WORK IN PROGRESS` marker to the HANDBOOK (after the Phase 6 section), and follow the loop: announce, build,
+**Next action:** wait for "go". On "go": read Initiative 2, Phase 8 in `docs/PLAN.md`, add `## Initiative 2, Phase 8`
+with a `> WORK IN PROGRESS` marker to the HANDBOOK (after the Phase 7 section), and follow the loop: announce, build,
 test, commit, push (CI must stay green). Watch the 16 GB of RAM: run only the stores a step needs.
 
 **Run and test.**

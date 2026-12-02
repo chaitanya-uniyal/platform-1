@@ -180,7 +180,7 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I2 P5 Parity checker | done: `parity-sample` (rate in Prometheus, 2 alerts) and `parity-scan` (both directions, recheck, gate); a full scan of 5.6 million keys in about 2 minutes found exactly the 12 injected rows the sampler missed | discount-service 177 / 97 (+ 18 Python), 93.68% / 81.47%; migration-core 8 / 12, 95.92% / 97.50%; migration-toolkit 37 / 39, 94.61% / 93.52%; promtool rule tests SUCCESS |
 | Open-issue sweep (after I2 P5, the user's request) | done: 31 of 58 rows resolved with code, a test or a measurement; the other 27 have an owner phase or a reason (section "Open-issue sweep") | discount-service 190 / 117 (+ 18 Python), 93.85% / 82.40%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 41, 94.72% / 93.64%; promtool SUCCESS |
 | I2 P6 Read cutover controller | done: hash-routed reads above the cache (one namespace per store), shadow reads with RowComparison + recheck, V12 guards (parity gate, written-store invariant); live ramp 0→1→10→50→100% with 0 confirmed mismatches, rollback effective 3.8 s after the UPDATE | discount-service 201 / 126 (+ 18 Python), 93.79% / 82.71%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 42, 94.49% / 93.22%; promtool SUCCESS |
-| I2 P7 Cache replacement (Redis to Dragonfly) | done: Dragonfly warmed as a replica (1,000,998 keys equal), 20% less memory per key, latency within noise at 2,000/s, staged switch by rows with dual writes and a 3.8 s warm rollback; the budget guard made server-neutral | [VERIFY] |
+| I2 P7 Cache replacement (Redis to Dragonfly) | done: Dragonfly warmed as a replica (1,000,998 keys equal), 20% less memory per key, latency within noise at 2,000/s, staged switch by rows with dual writes and a 3.8 s warm rollback; the budget guard made server-neutral | discount-service 206 / 145 (+ 18 Python), 93.74% / 82.60%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 42, 94.49% / 93.22%; promtool SUCCESS; the IT suite also on Dragonfly: 137 / 0 failed / 1 skipped |
 | I2 P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
@@ -3430,6 +3430,11 @@ the tier it starts writing may hold entries older than evictions it missed. Each
    13 + 10 + 34 requests, each batch inside one second; the app logged nothing and saw none of them (34 fewer lookups
    than requests in the last window, which is INVALID by k6's checks rate). Cause [UNVERIFIED]: Docker Desktop's
    host port proxy (Phase 8's measured runs keep the app in a container for this reason).
+7. **The switch drill left the two entitlement stores different.** Its 5,000 order events were applied under the write
+   strategy `OLD_ONLY`, so PostgreSQL got them and ScyllaDB did not. `parity-scan` after the phase:
+   `verdict=FAIL ... mismatches=5000 [... stale_in_new=5000 ...]`, exactly those users. Repaired with
+   `reconcile --reconcile.repair=true` (`staleInNew=5000 repairedNew=5000 unrepairable=0`); `parity-scan` then PASS.
+   A cache drill should not write entitlements under OLD_ONLY without repairing ScyllaDB afterwards.
 
 ### Failure experiments
 - **Dragonfly as a drop-in replacement**: the whole integration suite pointed at Dragonfly found the two guard
