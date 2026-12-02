@@ -19,6 +19,9 @@ import org.testcontainers.kafka.KafkaContainer;
 @TestConfiguration(proxyBeanMethods = false)
 public class TestcontainersConfig {
 
+    public static final String REDIS_IMAGE = "redis:7.4.12-alpine";
+    public static final String DRAGONFLY_IMAGE = "docker.dragonflydb.io/dragonflydb/dragonfly:v2.1.0";
+
     @Bean
     @ServiceConnection
     PostgreSQLContainer<?> postgres() {
@@ -28,7 +31,13 @@ public class TestcontainersConfig {
     @Bean
     @ServiceConnection(name = "redis")
     GenericContainer<?> redis() {
-        return new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+        // -Dtest.cache.server=dragonfly runs every integration test against Dragonfly instead (I2 Phase 7: the
+        // compatibility check). Same flags as infra/docker-compose.yml; no version check (it reports deployment data).
+        if ("dragonfly".equals(System.getProperty("test.cache.server"))) {
+            return new GenericContainer<>(DRAGONFLY_IMAGE).withExposedPorts(6379)
+                    .withCommand("--version_check=false", "--proactor_threads=2", "--maxmemory=512mb", "--dbfilename=");
+        }
+        return new GenericContainer<>(REDIS_IMAGE).withExposedPorts(6379);
     }
 
     /** The SIMULATED order service for the legacy read path, on a random port, fast by default (tests slow it down). */

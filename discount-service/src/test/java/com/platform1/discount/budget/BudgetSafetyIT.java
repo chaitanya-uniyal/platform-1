@@ -2,10 +2,12 @@ package com.platform1.discount.budget;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.platform1.discount.support.TestcontainersConfig;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
+import java.util.Properties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -45,8 +47,11 @@ class BudgetSafetyIT {
         });
     }
 
+    /** CONFIG SET maxmemory-policy exists only on Redis; on Dragonfly see DragonflyBudgetLedgerIT (cache mode). */
     @Test
     void anEvictingRedisRefusesSpendsUntilThePolicyIsNoeviction() {
+        assumeTrue(redis.execute((RedisCallback<Properties>) c -> c.serverCommands().info("server"))
+                .getProperty("dragonfly_version") == null, "Redis only");
         String c = campaigns.create("10.00", "10.00");
         try {
             config("allkeys-lru");

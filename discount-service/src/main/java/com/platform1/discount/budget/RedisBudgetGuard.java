@@ -22,10 +22,16 @@ import org.springframework.stereotype.Component;
  * <ol>
  *   <li><b>Eviction.</b> With any {@code maxmemory-policy} but {@code noeviction}, Redis may silently drop a budget key
  *       under memory pressure, and the next spend would reload it from PostgreSQL in the middle of a campaign. The
- *       ledger refuses spends (LEDGER_UNAVAILABLE, 503) until the policy is {@code noeviction}.</li>
- *   <li><b>A Redis restart.</b> An AOF/RDB restore can bring back budget that was already spent. Redis's
- *       {@code run_id} changes on every start; the last one seen is kept in Redis itself, so any instance (also one
- *       that was down) notices the change and invalidates every campaign, which then reloads from PostgreSQL.</li>
+ *       ledger refuses spends (LEDGER_UNAVAILABLE, 503) until the policy is {@code noeviction}. The policy is read
+ *       from {@code INFO memory} ({@code maxmemory_policy}), which Redis and Dragonfly both report; Dragonfly has no
+ *       {@code CONFIG GET maxmemory-policy} and reports {@code eviction} when started with {@code --cache_mode=true}
+ *       (I2 Phase 7: reading CONFIG made every spend fail on Dragonfly).</li>
+ *   <li><b>A restart.</b> An AOF/RDB/snapshot restore can bring back budget that was already spent. The server's
+ *       identity changes on every start: Redis's {@code run_id}, or, on a server without one (Dragonfly has none),
+ *       its start time ({@code TIME} minus {@code uptime_in_seconds}, compared within a second). The last identity
+ *       seen is kept in the server itself, so any instance (also one that was down) notices the change and
+ *       invalidates every campaign, which then reloads from PostgreSQL. A missing identity was a silent gap on
+ *       Dragonfly until I2 Phase 7. Limit of the start-time form: two starts less than 2 s apart look like one.</li>
  *   <li><b>Campaign edits and pauses.</b> Nothing used to call {@code invalidate()} (there is no admin API). Every edit
  *       is now in {@code config_audit} (V11), so the guard follows that table and invalidates each changed campaign;
  *       a pause takes effect within about a second.</li>
@@ -36,6 +42,7 @@ import org.springframework.stereotype.Component;
 public class RedisBudgetGuard implements SmartLifecycle {
 
     static final String RUN_ID_KEY = "budget:redis-run-id";
+    static final String START_PREFIX = "start:";
     static final Duration INTERVAL = Duration.ofSeconds(1);
     private static final Logger log = LoggerFactory.getLogger(RedisBudgetGuard.class);
 
@@ -57,17 +64,17 @@ public class RedisBudgetGuard implements SmartLifecycle {
 
     /** One round of the three checks. Package-private for tests. */
     synchronized void check() {
-        String policy = configGet("maxmemory-policy");
+        String policy = info("memory").getProperty("maxmemory_policy");
         safe = "noeviction".equals(policy);
         ledger.setUnsafe(safe ? null : "Redis maxmemory-policy is " + policy + ", not noeviction: budget keys could be evicted");
 
-        String runId = info("server").getProperty("run_id");
+        String identity = identity(info("server"));
         String seen = redis.opsForValue().get(RUN_ID_KEY);
-        if (runId != null && !runId.equals(seen)) {
+        if (!sameServer(identity, seen)) {
             List<String> all = jdbc.sql("SELECT campaign_id FROM campaigns").query(String.class).list();
             all.forEach(ledger::invalidate);
-            redis.opsForValue().set(RUN_ID_KEY, runId);   // only after every campaign was invalidated
-            log.warn("Redis run_id {} (last seen {}): Redis restarted or was replaced; invalidated {} campaigns", runId, seen, all.size());
+            redis.opsForValue().set(RUN_ID_KEY, identity);   // only after every campaign was invalidated
+            log.warn("Redis identity {} (last seen {}): Redis restarted or was replaced; invalidated {} campaigns", identity, seen, all.size());
         }
 
         if (lastAuditId < 0) {   // start from now: earlier edits were loaded fresh anyway
@@ -89,9 +96,34 @@ public class RedisBudgetGuard implements SmartLifecycle {
                 .query(Long.class).single());
     }
 
-    private String configGet(String parameter) {
-        Properties p = redis.execute((RedisCallback<Properties>) c -> c.serverCommands().getConfig(parameter));
-        return p == null ? null : p.getProperty(parameter);
+    /** {@code run_id} if the server has one (Redis), else {@code start:<epoch seconds>} from the server's own clock. */
+    private String identity(Properties server) {
+        String runId = server.getProperty("run_id");
+        if (runId != null) {
+            return runId;
+        }
+        long uptime = Long.parseLong(server.getProperty("uptime_in_seconds", "0").trim());
+        Long nowMillis = redis.execute((RedisCallback<Long>) c -> c.serverCommands().time());
+        return START_PREFIX + (nowMillis / 1000 - uptime);
+    }
+
+    /**
+     * Same server as last time? A start time may read one second apart (TIME and uptime_in_seconds tick separately),
+     * so start times within 1 s match; anything else (a different run_id, a missing marker) is a new server.
+     */
+    static boolean sameServer(String identity, String seen) {
+        if (identity.equals(seen)) {
+            return true;
+        }
+        if (seen == null || !identity.startsWith(START_PREFIX) || !seen.startsWith(START_PREFIX)) {
+            return false;
+        }
+        try {
+            return Math.abs(Long.parseLong(identity.substring(START_PREFIX.length()))
+                    - Long.parseLong(seen.substring(START_PREFIX.length()))) <= 1;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     private Properties info(String section) {

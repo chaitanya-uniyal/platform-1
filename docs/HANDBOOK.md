@@ -3310,6 +3310,50 @@ Easy to get wrong: (1) a rollback that the cache silently delays; (2) two "safe"
 
 ---
 
+## Initiative 2, Phase 7: Cache replacement (Redis to Dragonfly)
+
+> WORK IN PROGRESS (started 2026-12-02). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+
+**WIP notes**
+- Versions (2026-12-02): Redis in Compose is `redis:7-alpine` (a floating tag; running 7.4.12). Dragonfly: latest
+  release v2.1 (2026-11-04, licence moved from BUSL-1.1 to DSAL); image tag `v2.1` does not exist, `v2.1.0` does
+  (`docker manifest inspect docker.dragonflydb.io/dragonflydb/dragonfly:v2.1.0`). Dragonfly has a daily version check
+  that reports anonymous deployment information (`--version_check`, default on): every container here runs with
+  `--version_check=false`.
+- Wrong assumption (from Dragonfly's migration docs: Redis replication is supported "up to version 6.2"): I expected
+  `REPLICAOF` from Redis 7.4.12 to fail. Experiment 1 (throwaway containers, 20,004 keys: strings with TTL, a hash, a
+  sorted set): full sync succeeded (`Starting full sync with Redis master`, one warning
+  `Unrecognized RDB AUX field: 'aof-base'`, then `Transitioned into stable sync`), DBSIZE 20,004 on both. Writes
+  afterwards (a Lua script with HINCRBY/INCRBY/TIME/ZADD, DEL, `SET ... KEEPTTL`, PEXPIRE) arrived exactly; expiries
+  too. The replica refuses writes (`READONLY You can't write against a read only replica.`).
+- Replication is one-way. After `REPLICAOF NO ONE` on Dragonfly, a Redis 7.4.12 told to replicate from it failed:
+  `Master does not support PSYNC or is in error state (reply: -ERR unknown command `PSYNC`)`, then
+  `MASTER aborted replication with an error: ERR unknown command `SYNC``. And a write to the old Redis after the
+  promotion did not reach Dragonfly. So after promotion nothing keeps Redis current: a rollback needs another
+  mechanism.
+- Compatibility run: every discount-service integration test against Dragonfly v2.1.0
+  (`mvn -B -pl discount-service -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Djacoco.skip=true -Dtest.cache.server=dragonfly`):
+  BUILD FAILURE in exactly three classes, all the optional Redis budget ledger (`budget.ledger=redis`):
+  `BudgetSafetyIT` (6 errors of 8), `RedisBudgetLedgerIT` (5 failures, 7 errors of 15), `RedemptionServiceIT`
+  (its Redis-ledger cases). Every cache, consumer, cutover and API test passed. Causes, checked by hand on a
+  Dragonfly container:
+  - `CONFIG SET maxmemory-policy ...` → `ERR Unknown option or number of arguments for CONFIG SET - 'maxmemory-policy'`,
+    and `CONFIG GET maxmemory-policy` returns an empty list. `RedisBudgetGuard` therefore read the policy as `null`,
+    marked the ledger unsafe, and every spend got `LEDGER_UNAVAILABLE` (fails safe, but a total outage of that ledger).
+    `INFO memory` has `maxmemory_policy:noeviction` (or `eviction` with `--cache_mode=true`, a start-up-only flag:
+    `CONFIG SET cache_mode` is unknown too). Redis reports its real policy in the same INFO field.
+  - `INFO server` on Dragonfly has NO `run_id` (fields: redis_version 7.4.0, dragonfly_version, process_id = 7 in every
+    container start, uptime_in_seconds, ...). The guard's restart detection is skipped when `run_id` is null: on
+    Dragonfly a restart that restores spent budget from a snapshot would go unnoticed. Silent, unlike the first.
+  - The budget Lua scripts (`reserve.lua`, `release.lua`) run unchanged (they declare every key in KEYS[]).
+  Fix: the guard reads `INFO memory` `maxmemory_policy` (both servers), and identifies a server by `run_id` or, without
+  one, by its start time (`TIME` − `uptime_in_seconds`, equal within 1 s). After: the Redis run passes (203 unit + 137
+  integration tests, 11 new in `DragonflyBudgetLedgerIT`: the ledger contract, a stable identity over 3 s of checks, a
+  restore detected, cache mode refused, on Dragonfly containers of its own so CI runs them); the same suite with
+  `-Dtest.cache.server=dragonfly`: 137 run, 0 failed, 1 skipped (the Redis-only `CONFIG SET` test).
+
+---
+
 ## Glossary
 
 | Term | Meaning |
