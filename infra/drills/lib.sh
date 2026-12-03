@@ -125,6 +125,9 @@ print(" ".join("%s=%.6g" % (",".join(v for k, v in sorted(x["metric"].items()) i
 # SYNTHETIC order events on orders.placed: <n> events, one per user usr-<first>..usr-<first+n-1>, version <base>+i, so
 # every event is newer than anything seeded or drilled before (keep <base> above the versions in docs/HANDOFF.md).
 produce() {   # produce <batch> <first-user-number> <n> <version-base>
+  # Event IDs are drill8-<run>-<batch>-<i>: a re-run under the same name would send duplicates (deduped, nothing
+  # written: drill 2's second run-1). Refuse instead.
+  [[ "$(processed "$1")" == 0 ]] || fail "events drill8-$RUN-$1-* were already processed: use a new run name"
   python3 - "$RUN-$1" "$2" "$3" "$4" > "$OUT/events-$1.txt" <<'PY'
 import json, sys
 batch, first, n, base = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])

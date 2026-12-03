@@ -55,7 +55,9 @@ for i in 1 2 3; do
 done
 {
   echo "${U[0]} same_version_different"; echo "${U[1]} same_version_different"; echo "${U[2]} same_version_different"
-  echo "${U[3]} stale_in_new"; echo "${U[4]} newer_in_new"; echo "${U[5]} missing_in_new"; echo "${U[6]} missing_in_new"
+  # A lowered version below 1 is not a valid entitlement at all (run-1 drew a version-1 user): INVALID_IN_NEW.
+  if [[ $(( $(v "${U[3]}") - 1 )) -ge 1 ]]; then echo "${U[3]} stale_in_new"; else echo "${U[3]} invalid_in_new"; fi
+  echo "${U[4]} newer_in_new"; echo "${U[5]} missing_in_new"; echo "${U[6]} missing_in_new"
   for i in 1 2 3; do echo "$STRAY-$i missing_in_old"; done
 } | sort > "$OUT/injected.txt"
 say "1. corrupted 10 rows in ScyllaDB (plain CQL, server-clock timestamps):"
