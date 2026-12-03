@@ -85,11 +85,12 @@ load() {   # load <name> <duration> [warmup]
 }
 k6_result() { grep -o 'RESULT .*' "$OUT/k6-$1.txt" | paste -sd'|' -; }
 
-# Toolkit commands in a container: pinned to cores 7-9, 1 GB, on the Compose network.
+# Toolkit commands in a container: pinned to cores 7-9, 1 GB, on the Compose network. TOOLKIT_MOUNT=<host>:<container>
+# adds a bind mount (drill 5: the decommission snapshots, which must outlive the container).
 toolkit_start() {   # toolkit_start <container-name> <args...>   (detached)
   local name="$1"; shift
   docker rm -f "$name" > /dev/null 2>&1 || true
-  docker run -d --name "$name" --network infra_default --cpuset-cpus 7-9 --memory 1g \
+  docker run -d --name "$name" --network infra_default --cpuset-cpus 7-9 --memory 1g ${TOOLKIT_MOUNT:+-v "$TOOLKIT_MOUNT"} \
     -e DB_URL=jdbc:postgresql://postgres:5432/discount -e DB_USER=discount -e DB_PASSWORD=discount \
     -e SCYLLA_CONTACT_POINTS=scylla:9042 -v "$TOOLKIT_JAR":/app.jar:ro eclipse-temurin:21.0.8_9-jre-noble \
     java -Xmx512m -XX:ActiveProcessorCount=3 -jar /app.jar "$@" > /dev/null
