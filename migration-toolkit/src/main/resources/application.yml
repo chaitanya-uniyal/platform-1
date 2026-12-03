@@ -83,6 +83,12 @@ parity:
     new-share: 0.5              # share of keys drawn from ScyllaDB (finds missing in old); the rest from PostgreSQL
     duration: 0s                # 0 = until stopped (SIGTERM); e.g. 10m for a drill
 
+# Decommission of PostgreSQL's entitlements (Initiative 2 completion audit, plan step 8): `decommission-snapshot`,
+# `decommission-delete`, `decommission-restore`, `decommission-purge`. The rules live in the database (Flyway V14).
+decommission:
+  snapshot-dir: snapshots       # production: object storage with its own retention lock; here a directory
+  snapshot-id: 0                # delete and purge must name the snapshot: --decommission.snapshot-id=N
+
 # Proof-of-concept benchmark (Initiative 2, Phase 2): `bench-load` and `bench`. Override any value: --bench.rate=5000
 bench:
   store: scylla                        # postgres | cassandra | scylla | scylla-lwt

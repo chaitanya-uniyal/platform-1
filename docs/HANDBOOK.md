@@ -3885,6 +3885,15 @@ Line 56: reads at 0% accepted right after NEW_ONLY → DUAL_NEW_PRIMARY. Line 75
 Line 99: `DELETE FROM migration_settings WHERE setting_key = 'entitlement-write-strategy'` accepted (run inside a
 rolled-back transaction, so the shared test database was not damaged).
 
+**Errors and wrong turns during the audit** (verbatim, with the command):
+- 2026-12-03 20:39, `mvn -B -pl migration-toolkit -am verify` (scratchpad copy, first version of the decommission
+  commands): 44 + 53 tests passed, then `Rule violated for bundle migration-toolkit: branches covered ratio is 0.89,
+  but expected minimum is 0.93` (89.96%; 20 branches of `OldStoreArchive` missed). Reading the misses showed two real
+  weaknesses, not just missing tests: `decommission-delete` compared only the row count and the highest version with
+  the snapshot (a row edited in place would pass), and several branches were defensive checks of invariants V14 now
+  enforces. Fix: delete proves "the file restores to exactly this table" the way the snapshot does, the redundant
+  checks went, and tests cover the rest (not a lower floor).
+
 ---
 
 ## Glossary
