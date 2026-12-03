@@ -119,6 +119,7 @@ class ReadCutoverGuardIT {
         // missed the NEW_ONLY writes; SourceFlipGuardIT), then the reads.
         steps.setStrategy(WriteStrategy.DUAL_NEW_PRIMARY);
         assertThatThrownBy(() -> steps.setReads(0, false)).hasMessageContaining("PostgreSQL missed the writes");
+        steps.setPropagation("0 seconds");   // V15's margin, shortened for the test
         steps.recordScanAtDatabaseTime("PASS", Duration.ZERO);
         steps.setReads(0, false);
         assertThat(steps.readPct()).isZero();

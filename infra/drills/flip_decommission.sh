@@ -57,6 +57,20 @@ events() {   # events <batch> <first-user-number> <version-base>
   produce "$1" "$2" "$EVENTS" "$3"
   say "   batch $1: $EVENTS events, all processed in $(wait_processed "$1" "$EVENTS") s"
 }
+switch_to() {   # switch_to <strategy>: the UPDATE, then wait until the app APPLIES it (its own gauge), at most 30 s.
+  # A fixed sleep is not enough: the strategy is refreshed in the background, about 5 s, not a hard bound (run-1).
+  strategy "$1"; SWITCHED=$(now)
+  until [[ "$(metric entitlement_write_strategy strategy="$1")" == 1 ]]; do
+    sleep 0.5
+    python3 -c "import sys; sys.exit(0 if $(now) - $SWITCHED < 30 else 1)" || fail "the app did not apply $1 within 30 s"
+  done
+  say "   the app applies $1 $(since "$SWITCHED") s after the UPDATE"
+}
+wait_propagation() {   # V15: a snapshot waits switch-propagation after NEW_ONLY took effect
+  local left; left=$(psql "SELECT greatest(0, ceil(extract(epoch FROM o.strategy_since + s.setting_value::interval - now())))::int
+                           FROM old_store_state o, migration_settings s WHERE s.setting_key = 'switch-propagation'")
+  [[ "$left" == 0 ]] || { say "   waiting $left s for switch-propagation"; sleep "$left"; }
+}
 wait_window() {   # wait_window <epoch-of-the-flip>
   local left; left=$(python3 -c "print(max(0, int($WINDOW_S - ($(now) - $1)) + 2))")
   [[ "$left" == 0 ]] || { say "   waiting $left s for the safety window to pass"; sleep "$left"; }
@@ -86,14 +100,14 @@ docker exec infra-postgres-1 pg_dump -U discount -d discount -Fc -t entitlements
 say "0. safety copy: pg_dump of entitlements, $(du -h "$OUT/entitlements-before.dump" | cut -f1); rows $(psql "SELECT count(*) FROM entitlements")"
 app_up
 say "   Flyway at V$(psql "SELECT max(version::int) FROM flyway_schema_history WHERE success"); window $(psql "SELECT setting_value FROM migration_settings WHERE setting_key = 'flip-safety-window'"), retention $(psql "SELECT setting_value FROM migration_settings WHERE setting_key = 'old-store-snapshot-retention'")"
-strategy DUAL_OLD_PRIMARY; sleep 7
+switch_to DUAL_OLD_PRIMARY
 scan scan-0-gate || fail "the stores are not equal (see $OUT/scan-0-gate.log)"
 for p in 1 10 50 100; do reads "$p" false; done
 sleep 7
 say "   $(switches)"
 
 # 1. ---------------------------------------------------------------------------------------------------------------
-strategy DUAL_NEW_PRIMARY; FLIP=$(now); sleep 7
+switch_to DUAL_NEW_PRIMARY; FLIP=$SWITCHED
 say "1. the flip: $(switches)"
 refused "NEW_ONLY at once, shipped window" "UPDATE migration_settings SET setting_value = 'NEW_ONLY' WHERE setting_key = 'entitlement-write-strategy'"
 window "$WINDOW" "drill 5: the shipped 24 hours is one daily traffic cycle; this laptop drill holds $WINDOW"
@@ -105,7 +119,7 @@ refused "NEW_ONLY inside the window" "UPDATE migration_settings SET setting_valu
 wait "$LOADER"; say "   k6 during the window: $(k6_result flip)"
 scan scan-1-window || fail "parity-scan during the window FAILED"
 wait_window "$FLIP"
-strategy NEW_ONLY; sleep 7
+switch_to NEW_ONLY
 say "   NEW_ONLY accepted $(python3 -c "print(int($(now) - $FLIP))") s after the flip: $(switches); $(state)"
 
 # 2. ---------------------------------------------------------------------------------------------------------------
@@ -113,7 +127,7 @@ B=$(( EFIRST + EVENTS )); VB=$(( VBASE + EVENTS ))
 events b "$B" "$VB"
 batch_check "batch b under NEW_ONLY" "$B" "$VB"
 [[ "$(pg_has_batch "$B" "$VB")" == 0 ]] || fail "PostgreSQL got NEW_ONLY writes"
-strategy DUAL_NEW_PRIMARY; LEFT=$(now); sleep 7
+switch_to DUAL_NEW_PRIMARY; LEFT=$SWITCHED
 say "2. rollback rehearsal: $(switches); $(state)"
 refused "reads to 0% right after NEW_ONLY" "UPDATE feature_flags SET rollout_pct = 0 WHERE flag_key = 'new-store-reads'"
 toolkit reconcile-2 reconcile --reconcile.repair=true "${FAST[@]}" || fail "reconcile left differences"
@@ -126,12 +140,13 @@ say "   the rollback to 0% is accepted now (run in a transaction that was rolled
 
 # 3. ---------------------------------------------------------------------------------------------------------------
 wait_window "$LEFT"   # scan-2 started after this DUAL_NEW_PRIMARY: it is the gate's PASS
-strategy NEW_ONLY; sleep 7
+switch_to NEW_ONLY
 C=$(( B + EVENTS )); VC=$(( VB + EVENTS ))
 events c "$C" "$VC"
 [[ "$(pg_has_batch "$C" "$VC")" == 0 ]] || fail "PostgreSQL got NEW_ONLY writes"
 say "3. decommission: $(switches); batch c only in ScyllaDB"
 refused "TRUNCATE without a snapshot" "TRUNCATE entitlements"
+wait_propagation
 toolkit snapshot-1 decommission-snapshot "${DEC[@]}" || fail "decommission-snapshot failed"
 SID=$(psql "SELECT max(snapshot_id) FROM old_store_snapshots")
 say "   snapshot $SID: $(ls -l "$SNAPDIR" | awk 'NR > 1 {print $5, $9}')"
@@ -153,7 +168,7 @@ say "   $(grep -o 'refused, nothing changed: .*' "$OUT/purge-1.log" | head -1)"
 # 4. ---------------------------------------------------------------------------------------------------------------
 toolkit restore-1 decommission-restore "${DEC[@]}" || fail "decommission-restore failed"
 say "4. the way back: $(psql "SELECT count(*) FROM entitlements") rows restored; $(state)"
-strategy DUAL_NEW_PRIMARY; sleep 7
+switch_to DUAL_NEW_PRIMARY
 refused "reads to 0% after the restore" "UPDATE feature_flags SET rollout_pct = 0 WHERE flag_key = 'new-store-reads'"
 toolkit reconcile-4 reconcile --reconcile.repair=true "${FAST[@]}" || fail "reconcile left differences"
 say "   PostgreSQL rows of batch c at the event's version after reconcile: $(pg_has_batch "$C" "$VC") of $EVENTS"

@@ -75,6 +75,9 @@ public final class MigrationSteps {
         } else if (now == WriteStrategy.NEW_ONLY) {
             setStrategy(WriteStrategy.DUAL_NEW_PRIMARY);
         }
+        if (oldStoreBehind()) {
+            setPropagation("0 seconds");   // V15: a test cannot wait the shipped 30 s; reset() puts it back
+        }
         if (pct > readPct() || oldStoreBehind()) {
             recordScanAtDatabaseTime("PASS", Duration.ZERO);
         }
@@ -112,6 +115,15 @@ public final class MigrationSteps {
             throw new IllegalStateException(e);
         }
         recordScanAtDatabaseTime("PASS", Duration.ZERO);
+    }
+
+    public String propagation() {
+        return jdbc.sql("SELECT setting_value FROM migration_settings WHERE setting_key = 'switch-propagation'")
+                .query(String.class).single();
+    }
+
+    public void setPropagation(String interval) {
+        jdbc.sql("UPDATE migration_settings SET setting_value = :v WHERE setting_key = 'switch-propagation'").param("v", interval).update();
     }
 
     public void setWindow(String interval) {
@@ -164,7 +176,11 @@ public final class MigrationSteps {
     public void reset() {
         moveTo(WriteStrategy.OLD_ONLY, 0, false);
         setWindow(SHIPPED_WINDOW);
+        setPropagation(SHIPPED_PROPAGATION);
     }
+
+    /** {@code switch-propagation} as V15 ships it. */
+    public static final String SHIPPED_PROPAGATION = "30 seconds";
 
     /** {@code flip-safety-window} as V14 ships it. */
     public static final String SHIPPED_WINDOW = "24 hours";

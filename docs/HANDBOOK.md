@@ -44,7 +44,7 @@ analysis/ab_analysis.py: exposures + orders (CSV) ──► SRM check ──► 
 Load (Phase 8, Compose profile `load`): k6 (open model, Zipf users, 40 items; cores 5-9) ──► app (image per commit,
   1 core) ──► Prometheus (5 s) ──► Grafana; run.sh: VALID/INVALID per run; ab.sh: interleaved A/B; StallProbe per core
 CI: .github/workflows/ci.yml (build, all tests, JaCoCo floor 93% lines / 78% branches, Python tests, promtool, image), green on GitHub
-Initiative 2 (in progress): migration-toolkit (command line) ── seed ──COPY, one transaction──► entitlements + known_users
+Initiative 2 (done): migration-toolkit (command line) ── seed ──COPY, one transaction──► entitlements + known_users
   (5,000,000 SYNTHETIC usr-* users, Zipf s = 1.0 activity)
   scylla-migrate ──► ScyllaDB discount.entitlements (key user_id; every write USING TIMESTAMP = version; LOCAL_QUORUM)
   bench / bench-load: proof-of-concept PostgreSQL vs Cassandra vs ScyllaDB (infra/bench/poc.sh)
@@ -64,6 +64,10 @@ Initiative 2 (in progress): migration-toolkit (command line) ── seed ──C
     a safe point >= 15 s old), dual-write link cut and half-success (outbox / catch-up on retry), corrupt rows
     (INVALID_IN_NEW, repairs follow the write strategy, rebuild = TRUNCATE + backfill), rollback at every step;
     ScyllaDB reads on the request path time out after 50 ms and fall back to PostgreSQL
+  flip and decommission (completion audit, V14): NEW_ONLY only after DUAL_NEW_PRIMARY held for flip-safety-window
+    (24 h) with a PASS during it; reads back to PostgreSQL after NEW_ONLY only after reconcile + PASS;
+    decommission-snapshot (verified file) -> decommission-delete (TRUNCATE, strategy locked at NEW_ONLY) ->
+    decommission-restore (the way back) | decommission-purge (after the 30-day retention: no way back)
   next: Initiative 3a (data pipelines)
 ```
 
@@ -73,7 +77,7 @@ Initiative 2 (in progress): migration-toolkit (command line) ── seed ──C
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 mvn -B verify                                   # unit tests (Surefire: everything not named *IT) + integration tests (Failsafe: *IT, need Docker)
 
-docker compose -f infra/docker-compose.yml up -d   # postgres 16, redis 7, kafka 3.8.1 for running locally
+docker compose -f infra/docker-compose.yml up -d   # postgres 16, redis 7.4.12, kafka 3.9.1 for running locally
 mvn -B -q package -DskipTests
 $JAVA_HOME/bin/java -jar discount-service/target/discount-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 
@@ -2957,7 +2961,7 @@ plan's later phases (Phase 6 onward) were not pulled forward. Final table (rows 
 | Resolved with code, a test or a measurement (table below) | 1-9, 16, 17, 19, 21, 24, 35, 41, 42, 44, 46, 48, 50, 52, 53, 56, 57, 58 |
 | Closed: resolved in an earlier phase | 10, 20, 22, 25, 31 |
 | Narrowed, still [UNVERIFIED] | 26 (the commit-log hypothesis does not hold) |
-| Owned by a later phase | 37, 40 (I2 P6); 18 (I2 P7); 32, 45 (I2 P8); 14, 27, 34, 39 (Initiative 4); 38 (decommission) |
+| Owned by a later phase | 37, 40 (I2 P6); 18 (I2 P7); 32, 45 (I2 P8); 14, 27, 34, 39 (Initiative 4); 38 (decommission: built in the Initiative 2 completion audit) |
 | Stays open, with the reason in the table | 11 (kept by decision), 13, 15, 23, 28, 29, 30 (hardware, no real traffic), 33, 36 (scale), 47, 49, 51, 55 (beyond the plan), 54 (design trade-off), 43 (the user's editor) |
 | Waiting for the user | 12 (a GitHub repository URL; resolved 2026-12-01, see the follow-up below) |
 
@@ -3189,6 +3193,9 @@ strategy change and a percentage change sent at the same time cannot both pass (
 3. For 1, 10, 50, 100: `parity-scan` PASS, raise, watch errors, latency per store and confirmed mismatches.
 4. Rollback at any step: `rollout_pct = 0`.
 5. Later phases: `DUAL_NEW_PRIMARY` (the flip of the source of truth), then `NEW_ONLY` (allowed only at 100).
+   Since the completion audit (V14): `NEW_ONLY` only from `DUAL_NEW_PRIMARY` held for `flip-safety-window` with a
+   PASS during it; after `NEW_ONLY` the rollback below 100% also needs reconcile and a PASS (PostgreSQL missed writes);
+   then the decommission commands. See "Initiative 2 completion audit".
 
 ### Decisions and alternatives we rejected
 | Decision | Alternatives | Reason |
@@ -3703,6 +3710,12 @@ The full scan must report exactly those ten, each in its class. Two lessons:
 | 3 | 10 rows corrupted with plain CQL | scan and reconcile crash on a version-0 row; reconcile copies a raised version into PostgreSQL | scan reports exactly the 10 users (version 0 as `invalid_in_new`); reconcile changes no PostgreSQL row (2 unrepairable, 2 reported); rebuild 67.6 s, scan PASS |
 | 4 | Rollback at 1/10/50/100%, DUAL_NEW_PRIMARY rollback, ScyllaDB +500 ms | rollbacks clean; 1 `same_version_different` (nanoseconds); +500 ms at 50%: k6 p99 18,922 ms, 223/s, 8,314 dropped | rollbacks clean, scan PASS; +500 ms: k6 p99 148.71 ms, 500/s, 0 dropped |
 
+Raw output, before and after each fix:
+- Drill 1: [before](data/i2-phase-8-drill1-backfill-store-kill-before-fix-2026-12-02.txt), [after](data/i2-phase-8-drill1-backfill-store-kill-2026-12-02.txt).
+- Drill 2: [before](data/i2-phase-8-drill2-dualwrite-faults-before-fix-2026-12-02.txt), [after](data/i2-phase-8-drill2-dualwrite-faults-2026-12-03.txt).
+- Drill 3: [before](data/i2-phase-8-drill3-corrupt-rows-before-fix-2026-12-02.txt), [after](data/i2-phase-8-drill3-corrupt-rows-2026-12-03.txt).
+- Drill 4: [before](data/i2-phase-8-drill4-rollback-before-fix-2026-12-02.txt), [before the read timeout](data/i2-phase-8-drill4-rollback-before-read-timeout-2026-12-02.txt), [after](data/i2-phase-8-drill4-rollback-2026-12-03.txt).
+
 ### Measurements
 All on an Apple M4 (10 cores), 16 GB, Docker Desktop 29.9.3 (8 GB VM), with 5,599,962 SYNTHETIC entitlements. Raw
 output is in `docs/data/i2-phase-8-*`; each file names its commit and date. These are drills, not capacity
@@ -3766,6 +3779,10 @@ laptop slept during the run, so its wall times mean nothing). All green:
 18 Python tests OK; promtool rule tests SUCCESS.
 
 ### Where it differs from production
+**The honest frame (the plan's words):** millions of rows, not billions; no real hot-partition traffic, no
+multi-datacenter replication, no data-governance review. What made it adversarial is this phase itself: a store
+killed mid-backfill, a dual-write link cut under load, a half-succeeded write, ten rows corrupted by hand (including
+an invalid one), rollbacks under load at every percentage, and a store slowed by 500 ms.
 - One ScyllaDB node, RF 1, periodic commit log. In production (RF 3 + LOCAL_QUORUM) one node's crash loses no
   acknowledged write; a whole-cluster power loss still can, and the safe point covers that. The 15 s window is tied
   to this node's 10 s sync period: a different `commitlog_sync_period_in_ms` needs a different window.
@@ -3857,7 +3874,7 @@ without Alertmanager; the cache-aside put race. See Open issues.
 > WORK IN PROGRESS (2026-12-03). The user asked to "check everything done so far in initiative 2 and close the points
 > if they are missed". Method: the same as the Initiative 1 audit, against `docs/PLAN.md` lines 210-316.
 
-**Gaps found so far** (each to be closed with code, a test or a written decision):
+**Gaps found** (each closed with code, a test or a written decision; how, below):
 1. Plan step 7 ("reverse dual-writing continues for a safety window"): no window is defined or enforced; NEW_ONLY can
    be entered straight from DUAL_OLD_PRIMARY, with no scan during the reverse dual writes.
 2. Plan step 8 ("stop writes to the old store, keep a snapshot for a defined period, then delete"): not built, never
@@ -3893,6 +3910,132 @@ rolled-back transaction, so the shared test database was not damaged).
   the snapshot (a row edited in place would pass), and several branches were defensive checks of invariants V14 now
   enforces. Fix: delete proves "the file restores to exactly this table" the way the snapshot does, the redundant
   checks went, and tests cover the rest (not a lower floor).
+- 2026-12-03 21:01:34, drill 5 run-1 (`infra/drills/flip_decommission.sh run-1` at 13dbe40, on battery): steps 0-2
+  passed, then after `strategy NEW_ONLY; sleep 7` and batch c: `FAILED: PostgreSQL got NEW_ONLY writes`. The walk-back
+  reconcile found `newerInNew=1999` of 2,000: one event had still been applied under DUAL_NEW_PRIMARY. Cause: the
+  strategy is cached per instance and refreshed in the background ("about 5 s, not a hard bound", I2 Phase 4/7);
+  7 s was not enough, and batch b had passed by luck. Wrong assumption behind it, in V14 itself: "a PASS that
+  started after `written_again_at` proves PostgreSQL caught up". An instance may still skip PostgreSQL for some
+  seconds after that time, and a scan that already passed that user would not see the write PostgreSQL missed. Fix:
+  V15, a `switch-propagation` row (30 s) that every such time must exceed; the drill waits for the app's own
+  strategy gauge plus that margin instead of sleeping.
+- Wrong assumption, found while reading the guards: "after NEW_ONLY, going back to DUAL_NEW_PRIMARY makes PostgreSQL
+  correct again". It makes PostgreSQL *written* again; the rows it missed stay old until reconcile copies them. The
+  Phase 6 test encoded the wrong belief as "the way back".
+
+### How the gaps were closed
+**Step 7, the flip with a safety window** (Flyway V14, `SourceFlipGuardIT`). `NEW_ONLY` is accepted only:
+- from `DUAL_NEW_PRIMARY` (the flip comes first);
+- after `flip-safety-window` has passed since the flip (a row, 24 hours shipped: one daily traffic cycle in which
+  ScyllaDB is the source of truth while PostgreSQL still receives every write, so a rollback loses nothing);
+- with a parity-scan PASS that started after the flip and is younger than `parity-gate-max-age`: the reverse dual
+  writes were checked, not just done.
+
+The database remembers when PostgreSQL stopped being written (`old_store_state.behind_since`). Until a PASS that
+started after PostgreSQL was written again, no read may go back to it. The rollback from NEW_ONLY is therefore:
+`DUAL_NEW_PRIMARY` → `reconcile --reconcile.repair=true` (under DUAL_NEW_PRIMARY it may copy ScyllaDB → PostgreSQL) →
+`parity-scan` PASS → reads below 100%. The PASS is remembered, so a later FAIL cannot take the rollback away again.
+
+**Step 8, decommission** (V14 + `migration-toolkit` `decommission-*`, `DecommissionIT`):
+```
+NEW_ONLY ─► decommission-snapshot ─► decommission-delete --decommission.snapshot-id=N ─► (retention: 30 days) ─► decommission-purge --decommission.snapshot-id=N
+                 │ verified file          │ TRUNCATE; the strategy is locked at NEW_ONLY        │ no way back afterwards
+                 │                        └─► decommission-restore (the way back, until the purge) ─► DUAL_NEW_PRIMARY ─► reconcile ─► PASS
+```
+- **snapshot**: one REPEATABLE READ transaction (one consistent view) streams the table as gzip CSV to a file, fsyncs
+  it, then loads the *file* back into a temporary table and proves it equal to the table (equal counts and nothing in
+  `entitlements EXCEPT ALL snapshot`). Only then is it recorded, with its SHA-256. A row in `old_store_snapshots`
+  always means "this file restores to the table". The database fixes its times and its retention, refuses it unless
+  the strategy is NEW_ONLY (anything else still writes PostgreSQL), and never lets it be edited or deleted; purging
+  it is allowed once, after `retain_until`.
+- **delete**: the snapshot must be named, be the newest since PostgreSQL stopped being written, and its file must
+  still hash the same. Under an exclusive lock the file is proven equal to the table again, then TRUNCATE. The
+  database guard (any client, psql too) also wants a snapshot with the same row count, and records the deletion. From
+  then on no strategy but NEW_ONLY is accepted until a restore.
+- **restore**: the file re-hashed, the table empty and locked, COPY back; the database accepts the end of the
+  deletion only when the snapshot's row count is back. PostgreSQL now holds the snapshot's state, older than
+  ScyllaDB, so the step-7 rule applies: reconcile and a PASS before any read goes back.
+- **purge**: after the retention the file is deleted. If it backed a deletion, that is the end of the way back.
+
+**The switch rows** (`migration_settings_rows_guard`, V14): no row of `migration_settings` can be deleted or renamed,
+and the table cannot be truncated. A missing row would make a newly started instance fall back to OLD_ONLY or
+REDIS_ONLY, and a missing `parity-gate-max-age` would make the gate compare with NULL and never refuse.
+
+### Decisions and alternatives we rejected
+| Decision | Alternatives | Reason |
+|---|---|---|
+| The rules in the database (V14), like V12 and V13 | Checks in the toolkit only | A check in one client can be skipped by another (psql); the toolkit repeats them only to refuse before minutes of copying |
+| "Behind" is cleared by a PASS that started after PostgreSQL was written again | Clear it at the strategy change; require a fresh PASS for every lowering | At the strategy change PostgreSQL still lacks the missed rows. A fresh PASS for every lowering would let a later FAIL take the rollback away while PostgreSQL is written and current |
+| Snapshot = gzip CSV via COPY, verified by loading the file back | `pg_dump`; a copy table in the same database; a PostgreSQL backup (PITR) | COPY is what restore uses, so the check tests the real way back. A table in the same database shares its failure domain and its storage bill. PITR restores the whole cluster, not one table. `pg_dump` would work too (the drill uses it as an independent safety copy) |
+| Delete proves file = table again under the lock | Compare count and highest version (my first version) | An edit in place keeps both; the first version passed it (Errors above) |
+| Equal counts + `EXCEPT ALL` one way | Both directions | With equal multiset sizes, nothing only in the table means nothing only in the file: half the work |
+| TRUNCATE, not DROP TABLE | Drop the table in a Flyway migration | A restore needs the table and its indexes; dropping is the contract deploy after the purge (Open issues) |
+| Delete and purge must name the snapshot | Act on the latest automatically | The two commands that destroy data take the ID a person read |
+| 24 hours, 30 days | Shorter (the drill uses 2 minutes, audited with a reason) | One daily and one monthly cycle; both are rows, changeable without a deploy |
+| No new dependency | - | pgjdbc's COPY API, `java.util.zip`, `MessageDigest` |
+
+### Traceability matrix
+Evidence: T = the final clean verify (test passed); R = drill 5 run today; D = recorded data in `docs/data`;
+G = code or document read today; C = CI on GitHub.
+
+| Plan line | Requirement | Implemented in | Proved by | Ev. | Status |
+|---|---|---|---|---|---|
+| 214 | Move entitlements to ScyllaDB with zero downtime and no data loss | the whole initiative | drill 5: every step under load, parity-scan PASS at each gate | R,D | **VERIFIED** |
+| 214 | Replace Redis with Dragonfly without a cold-cache outage | cache tiers (V13), Dragonfly warmed as a replica | CacheTiersIT (8); [switch drill](data/i2-phase-7-switch-drill-2026-12-02.txt) | T,D | **VERIFIED** |
+| 227 | Characterize the workload: read-to-write ratio, key distribution, value size, query shapes | `migration-toolkit/sql/workload-profile.sql`; Phase 1 | [workload profile](data/i2-phase-1-workload-profile-2026-11-30.txt) | D | **PARTIAL**: the read-to-write ratio cannot be measured without real traffic ([TBD]); the benchmark assumed 95/5 |
+| 227 | Every query is "get by user ID" or "upsert by user ID" | `ScyllaEntitlementStore` (find, upsert); Phase 1/2 | ScyllaEntitlementStoreIT (7) | T,G | **VERIFIED** |
+| 229 | Proof-of-concept benchmark, two or three candidates, latency, throughput, cost, operational burden | `bench/`, `infra/bench/poc.sh` | [benchmark](data/i2-phase-2-poc-benchmark-2026-11-30.txt): PostgreSQL, Cassandra, ScyllaDB | D | **PARTIAL**: one node per store; cost judged by bytes and CPU per request, not priced |
+| 229 | A decision document naming the winner and why the others lost | HANDBOOK I2 Phase 2, decisions table | - | G | **VERIFIED** |
+| 233 | Expand and contract; every stage reversible; no stage entered until the previous one is verified | V12, V13, V14 guards | ReadCutoverGuardIT (5), SourceFlipGuardIT (3), CacheTiersIT; drills 4 and 5 | T,R,D | **VERIFIED** (the contract deploy itself: Open issues) |
+| 237 | Model for the new store: query-first, partition key from the access pattern, no unbounded partitions | `migration-core` `cql/V1__entitlements.cql` (one row per partition) | CqlMigratorIT#theShippedSchemaAppliesOnceAndTheTableAcceptsAVersionedWrite | T,G | **VERIFIED** |
+| 238 | Backfill with checkpointing, a rate limit and resume | `backfill/` | BackfillJobIT (12); drill 1 | T,D | **VERIFIED** |
+| 239 | Dual writes; the old store stays the source of truth | `DualWriteEntitlementRepository` (DUAL_OLD_PRIMARY + outbox) | DualWriteIT#dualOldPrimaryWritesBothAndTheOutboxRowIsGoneOnceScyllaAcknowledged | T | **VERIFIED** |
+| 240 | Asynchronous parity verifier, continuous, mismatch metrics; investigated until zero for a sustained period | `parity-sample`, `infra/prometheus/rules.yml` | ParitySamplerIT (10); promtool rule tests | T | **VERIFIED** ("sustained zero" is a dashboard number and an alert; the gate is the full scan) |
+| 241 | Shadow reads: serve the old store, compare in the background | `cutover/StoreShadow` | StoreShadowTest (5), ReadCutoverIT#eachUserIsServedByTheStoreItsHashPicksAndTheShadowCountsTheOtherSide | T | **VERIFIED** |
+| 242 | Staged read cutover 1, 10, 50, 100% with rollback at every step | `cutover/ReadCutover`, V12 | ReadCutoverIT (4); drill 4 | T,D | **VERIFIED** |
+| 243 | Flip the source of truth; reverse dual-writing for a safety window | DUAL_NEW_PRIMARY; V14 `flip-safety-window` (added in the audit) | SourceFlipGuardIT (3); drill 5 | T,R | **VERIFIED** |
+| 244 | Decommission: stop writes to the old store, keep a snapshot for a defined period, then delete | NEW_ONLY; V14; `decommission-*` (added in the audit) | DecommissionIT (3); drill 5 | T,R | **VERIFIED** |
+| 246 | Cache: the new node a replica of the live cache, warming with real keys | `infra/dragonfly/replica_drill.sh` (`REPLICAOF`) | [replica and memory](data/i2-phase-7-replica-memory-2026-12-02.txt): 1,000,998 keys equal | D | **VERIFIED** |
+| 246 | Verify key counts and memory | `infra/dragonfly/kv.py` | same file | D | **VERIFIED** |
+| 246 | Move clients in stages; old tier as fallback for a full traffic cycle | `cache-writes` BOTH, `cache-dragonfly-reads` | CacheTiersIT#theRollbackServesRedisWhichStayedCurrentWhileEveryoneReadDragonfly; switch drill | T,D | **PARTIAL**: stages by configuration, not by instance (one instance); the "full traffic cycle" was 70 s |
+| 252 | Phase 1: several million rows, a skewed user distribution | `seed/` | EntitlementSeederIT#theSkewIsVisibleInTheDatabase; 5,000,000 users, top 1% hold 53.67% of writes | T,D | **VERIFIED** |
+| 256 | One table keyed by `user_id` with the entitlement fields and a version | `cql/V1__entitlements.cql` | ScyllaEntitlementStoreIT#theHighestVersionWinsInEitherArrivalOrder | T | **VERIFIED** |
+| 257 | Consistency level for reads and writes, documented with the reason | Phase 2 decisions; `local_quorum` in both applications | [consistency experiment](data/i2-phase-2-consistency-2026-11-30.txt) | D,G | **VERIFIED** |
+| 258 | TTLs, deletes and tombstones documented; what the migration does about them | Phase 2 tombstone policy | [tombstone experiment](data/i2-phase-2-tombstones-2026-11-30.txt); ReconcileIT#aPlainDeleteInScyllaHidesTheRowFromEveryRepair | D,T | **VERIFIED** (the purge cause is still [UNVERIFIED], Open issues) |
+| 262 | Key-ordered pages, never an unbounded `SELECT *` | `backfill/SourcePager` (keyset) | BackfillJobIT#pagesAreInTheDatabasesKeyOrderAndUseThePrimaryKeyIndex | T | **VERIFIED** |
+| 263 | A checkpoint after each page: last key and count | `backfill/CheckpointStore` (LWT, fenced) | BackfillJobIT#copiesEveryRowAndRecordsAnExactCount | T | **VERIFIED** |
+| 264 | A rate limiter that protects the source | `backfill/RateLimiter` | RateLimiterTest (3); drill 1's source-latency table | T,D | **VERIFIED** |
+| 265 | Idempotent writes (upsert by key and version) | `USING TIMESTAMP = version` | ScyllaEntitlementStoreIT#replayingAVersionChangesNothing, BackfillJobIT#aBackfilledOldCopyNeverOverwritesANewerRowAlreadyInTheTarget | T | **VERIFIED** |
+| 266 | Kill the job mid-run; it resumes from its checkpoint, no duplicates, no gaps | `BackfillJob` safe point | BackfillJobIT#aCrashAfterThePageWriteBeforeItsCheckpointReplaysOnlyThatPage, #aResumeStartsFromTheSafePointSoAcknowledgedWritesTheStoreLostAreCopiedAgain; [Phase 3 drill](data/i2-phase-3-backfill-drill-2026-11-30.txt) | T,D | **VERIFIED** |
+| 270 | Repository abstraction, four pluggable write strategies | `dualwrite/WriteStrategy`, `DualWriteEntitlementRepository` | WriteStrategyTest#theFourStrategiesSayWhereWritesGoAndWhoIsTheSourceOfTruth | T | **VERIFIED** |
+| 271 | Partial failure: retry queue or transactional outbox, plus a reconciliation sweep | `EntitlementOutbox`, `OutboxRelay`, `catchUpOld`; `reconcile` | DualWriteIT#aCrashAfterThePostgresCommitBeforeTheScyllaWriteIsRepairedByTheRelay, #underDualNewPrimaryTheRetryOfAHalfSucceededEventCompletesPostgres, ReconcileIT#findsEachKindOfDivergenceExactlyAndRepairsAllButConflicts | T | **VERIFIED** |
+| 272 | The strategy switched by configuration, no redeploy | `migration_settings` row | DualWriteIT#theStrategyIsSwitchedByARowWithoutARestart | T | **VERIFIED** |
+| 276 | Sampling mode: a random sample continuously, the mismatch rate in Prometheus | `ParitySampler`, `MetricsEndpoint` | ParitySamplerIT#findsEachKindFromTheSideThatCanSeeItAndNothingElse; promtool | T | **VERIFIED** |
+| 277 | Full-scan mode, run before each cutover step | `ParityScan`; V12 gate | ReadCutoverGuardIT#raisingTheReadPercentageNeedsARecentPassingScan, ParityScanIT (6) | T | **VERIFIED** |
+| 278 | Classify mismatches: missing in new, stale in new, different value | `RowComparison` (six classes) | RowComparisonTest#classifiesEveryKindOfDifference, ParityScanIT#countsEachClassExactlyAndIgnoresAWriteThatLandsBeforeTheRecheck | T | **VERIFIED** |
+| 284 | Route a percentage of reads by hashing the user ID (sticky) | `ReadCutover.route` | ReadCutoverTest#theShareFollowsThePercentageAndOnlyGrows | T | **VERIFIED** |
+| 285 | Shadow mode compares and logs differences without affecting the response | `StoreShadow` | StoreShadowTest#aFailingReadOrAFullQueueNeverReachesTheRequest | T | **VERIFIED** |
+| 286 | Rollback = the percentage back to zero | V12 (no scan needed while PostgreSQL is written) | ReadCutoverGuardIT#theRollbackNeedsNoScanAndShadowChangesNoPercentage, ReadCutoverIT#theRollbackTakesEffectForUsersWhoseScyllaAnswerIsCached; drill 4 | T,D | **VERIFIED** (after NEW_ONLY: reconcile and a PASS first, V14) |
+| 290 | Dragonfly as a replica of the live Redis; key counts match | `replica_drill.sh` | [replica and memory](data/i2-phase-7-replica-memory-2026-12-02.txt) | D | **VERIFIED** |
+| 291 | The same k6 test against both: memory per million keys, latency percentiles | `infra/k6/evaluate.js` via `ab.sh` | [cache A/B](data/i2-phase-7-cache-ab-2026-12-02.txt): 20% less memory per key, latency within noise | D | **VERIFIED** (multi-threaded capacity not measured, Open issues) |
+| 292 | Switch client configuration in stages and test the rollback | V13 rows, `CacheTiers` | CacheTiersIT#whileBothAreWrittenEveryFillReachesBothAndEachUserReadsTheTierItsHashPicks; switch drill (3.8 s warm rollback) | T,D | **VERIFIED** |
+| 293 | Behavioural differences: commands, Lua, eviction, persistence, replication | HANDBOOK I2 Phase 7 | the whole IT suite on Dragonfly (137 / 0 failed / 1 skipped) | D,G | **VERIFIED** |
+| 297 | Kill the new store mid-backfill; the checkpoint resumes correctly | `infra/drills/backfill_store_kill.sh` | [drill 1](data/i2-phase-8-drill1-backfill-store-kill-2026-12-02.txt) | D | **VERIFIED** |
+| 298 | Inject dual-write failures; the parity dashboard shows them | `infra/drills/dualwrite_faults.sh`, dashboard panels | [drill 2](data/i2-phase-8-drill2-dualwrite-faults-2026-12-03.txt) | D | **VERIFIED** |
+| 299 | Corrupt a handful of rows; the checker finds exactly those | `infra/drills/corrupt_rows.sh` | [drill 3](data/i2-phase-8-drill3-corrupt-rows-2026-12-03.txt): exactly the 10 | D | **VERIFIED** |
+| 300 | Practise the rollback at every cutover percentage | `infra/drills/cutover_rollback.sh` | [drill 4](data/i2-phase-8-drill4-rollback-2026-12-03.txt) | D | **VERIFIED** |
+| 304-309 | The six "What you can defend" questions | HANDBOOK I2 Phase 8 "Defend it" (plus this section for the flip) | - | G | **VERIFIED** |
+| 315 | Where it differs, with what made the test adversarial | every I2 phase; Phase 8's frame added in the audit | - | G | **VERIFIED** |
+| - | CLAUDE.md: schema changes only by versioned migrations | Flyway V8-V14; CQL V1-V3 (`CqlMigrator`) | every IT builds its schema from the migrations | T | **VERIFIED** |
+| - | CLAUDE.md: metrics on every important path | dual writes, outbox, parity, cutover, cache tiers, backfill | LoadMetricsIT, ParitySamplerIT, MetricsEndpointTest | T | **VERIFIED** |
+| - | CLAUDE.md: CI with a coverage floor, including the I2 modules | `.github/workflows/ci.yml`; JaCoCo floors per module | GitHub Actions runs (see Final verification) | C | **VERIFIED** |
+
+**PARTIAL, with the decision:**
+| Item | In scope? | Reason |
+|---|---|---|
+| Read-to-write ratio | No | Needs production traffic; the model gives reads, writes come from the plan's narrative |
+| Benchmark cost and scale-out | Partly | One laptop; cost is judged by bytes and CPU per request, not priced (Phase 2 "Where it differs") |
+| Cache stages by instance, a full traffic cycle | Partly | One app instance; a traffic cycle on a laptop is minutes. Stages by configuration are what the plan allows as the alternative |
 
 ---
 
@@ -3925,6 +4068,7 @@ rolled-back transaction, so the shared test database was not damaged).
 | Confidence interval (95%) | A range built so that 95% of such ranges contain the true difference |
 | Connect timeout | How long to wait for a TCP connection to open (200 ms for the order service) |
 | Consistency level (CQL) | How many replicas must answer before a read or write succeeds: ONE, QUORUM (a majority), ALL; LOCAL_ variants count the local datacenter only |
+| Contract step | The last part of expand and contract: once nothing uses the old thing and its snapshot is purged, a release removes its code and a migration drops it. Not run here (Open issues) |
 | Coordinated omission | A load generator that waits for slow replies stops measuring exactly the slow moments; an open model avoids it |
 | COPY (PostgreSQL) | Bulk load: rows are streamed as one CSV or binary stream instead of one INSERT each |
 | Correlation ID | An ID attached to one request and printed in every log line it produces |
@@ -3934,6 +4078,7 @@ rolled-back transaction, so the shared test database was not damaged).
 | Dead tuple / table bloat | Under MVCC an UPDATE or DELETE leaves the old row version behind until VACUUM. VACUUM makes the space reusable but does not shrink the file; `VACUUM FULL` rewrites the table under an exclusive lock |
 | Dead-letter topic (DLT) | Where messages go after they fail permanently, with the error in the headers |
 | Deadlock | Two transactions each waiting for a lock the other holds; avoided by a consistent lock order |
+| Decommission (old store) | Stop writing it, keep a verified snapshot for a defined period, delete it; restore is the way back until the snapshot is purged (I2 completion audit, `decommission-*`) |
 | Differential test | Runs the new code and the old code it replaces on the same inputs and requires identical answers |
 | Dropped iteration (k6) | A request an open-model test should have started on schedule but could not (no free virtual user); the run is then INVALID here |
 | Dual write | Writing every change to both the old and the new store during a migration, with one of them the source of truth |
@@ -4005,9 +4150,11 @@ rolled-back transaction, so the shared test database was not damaged).
 | Reconciliation sweep | A job that compares two stores row by row and repairs what differs |
 | Recording rule (Prometheus) | A PromQL expression Prometheus evaluates on a schedule and stores as a new series (here `parity:sample_mismatch_ratio:rate5m`), so dashboards and alerts read one cheap series |
 | Repair direction | Reconcile copies a row only the way the write path can legitimately lag: PostgreSQL to ScyllaDB while PostgreSQL is the source of truth, both ways under DUAL_NEW_PRIMARY |
+| Replica warm-up (`REPLICAOF`) | Making a new cache node a replica of the live one, so it holds the real keys before any client reads it; replication is one-way and is stopped before clients write to both (I2 Phase 7) |
 | Replication factor (RF) | How many copies of each row the cluster keeps (1 on the laptop, 3 in production) |
 | Row lock | A lock PostgreSQL holds on a row being updated, until the transaction ends |
 | Safepoint (JVM) | A moment when all Java threads are stopped, e.g. for a GC pause; its length is time no request makes progress |
+| Safety window (source-of-truth flip) | How long DUAL_NEW_PRIMARY must hold, with PostgreSQL still written, before NEW_ONLY may stop writing it: `flip-safety-window`, 24 hours shipped (V14) |
 | Sample-ratio mismatch (SRM) | The observed split between arms differs from the configured one more than chance allows; the result is then not trustworthy |
 | SCAN vs KEYS (Redis) | SCAN iterates in small batches; KEYS walks everything at once and blocks Redis |
 | Sentinel | A special value meaning "known absent" (here `__absent__`) |
@@ -4036,6 +4183,7 @@ rolled-back transaction, so the shared test database was not damaged).
 | Upsert / `ON CONFLICT` | Insert, or update if the key exists, in one statement |
 | Variant / arm | One version of the experience in an experiment (control is the unchanged one) |
 | Version guard | Apply a change only if its version is newer than the stored one |
+| Write skew | Two transactions each check a rule against the other's old value and both commit, together breaking it (NEW_ONLY plus reads below 100%). Prevented here by reading the other row `FOR SHARE` (I2 Phase 6) |
 | Workload characterisation | Measuring access patterns (query shapes, read/write ratio, key distribution, value size) before choosing a store |
 | Zipf distribution | A skewed distribution where the k-th most popular item gets a share proportional to 1/k^s; a few users are very hot |
 
@@ -4049,7 +4197,7 @@ rolled-back transaction, so the shared test database was not damaged).
 | Seconds-long tail stalls on one core at 3,000/s (metastable overload); trigger [UNVERIFIED] (JIT/GC bursts are candidates; the audit showed the extra CPU is in request threads, not JIT or GC threads, and that Redis timeouts and deoptimisation deepen but do not start a freeze) | Capacity within the p99 SLO is noisy (2× between two runs of one build); production needs headroom, load shedding and more cores | Phase 8 |
 | No load shedding or concurrency limit: under overload requests queue in Tomcat (up to 200 threads) instead of being rejected fast | Owner: Initiative 4 (overload scenarios). Changing overload behaviour now would invalidate the Phase 8 measurements | Phase 8 / Initiative 4 |
 | The load generator's own limit is about 5,300-5,500/s (k6 at 60% of 5 cores); the fixed build's ceiling is above what was reached ([TBD]) | Capacity above 6,000/s cannot be measured on this laptop | Phase 8 |
-| 16 GB RAM may be tight for the Initiative 2 stack (PostgreSQL, Redis, Kafka, ScyllaDB, Dragonfly, Prometheus, Grafana) | Operational: start only what each step needs (Dragonfly in I2 Phase 7 will be the tightest) | Initiative 2 |
+| Memory for the Initiative 2 stack (PostgreSQL, Redis, Kafka, ScyllaDB, Dragonfly, Prometheus, Grafana) | It fitted. `docker stats` on 2026-12-03 20:20 IST with the app stopped: about 2.3 GiB of the 8 GB Docker VM (ScyllaDB 1.36 GiB of its 2 GiB limit, Kafka 427 MiB, PostgreSQL 177 MiB, Grafana 147 MiB, Prometheus 114 MiB, Redis and Dragonfly about 19 MiB each). The rule that stays: no Testcontainers suite while a drill runs | Initiative 2 |
 | Read-to-write ratio of the workload unknown | The read skew is the model's, not measured traffic ([TBD]); the Phase 2 benchmark assumed 95/5 | I2 Phase 1 |
 | Tombstone purge on ScyllaDB 2026.3.6 not understood: a tombstone survived compaction with `gc_grace_seconds = 0` and no propagation delay | Narrowed in the sweep (d9dc520): the commit-log hypothesis was tested and does not hold (64 MB elsewhere + full flush: still not purged). Cause still [UNVERIFIED] | I2 Phase 2 |
 | No repair schedule | Needed at least once per `gc_grace_seconds` with RF > 1 | I2 Phase 2 → Initiative 4 |
@@ -4059,7 +4207,11 @@ rolled-back transaction, so the shared test database was not damaged).
 | One backfill job copies the whole key space sequentially | Stays open (scale): about 280 s for 5.6 million rows here; billions need parallel key ranges | I2 Phase 3 |
 | ScyllaDB runs as one replica with `commitlog_sync: periodic` | An unclean stop lost 225 acknowledged writes (repaired by the sweep); production needs RF 3 + quorum, or batch sync | I2 Phase 4 |
 | The full scan is one process with no checkpoint, and not a snapshot | Stays open (scale): about 2 minutes for 5.6 million rows here; billions need parallel ranges and a checkpoint | I2 Phase 5 |
-| Index `entitlements_user_hash_idx` (V9) exists only for the sampler | One more index write per entitlement write, 120 MB; drop it when the migration is finished | I2 Phase 5 → decommission |
+| Index `entitlements_user_hash_idx` (V9) exists only for the sampler | One more index write per entitlement write, 120 MB. It is needed until the snapshot is purged (a restore needs the sampler again); dropping it goes with the contract deploy below | I2 Phase 5 → contract deploy |
+| The contract step is not done: the PostgreSQL code paths (OLD_ONLY, DUAL_*), the `entitlements` table and its index stay | The plan's step 8 (stop writes, keep a snapshot for a period, delete) is built and was rehearsed end to end (drill 5), then rolled back so the next initiatives start from the documented baseline. Production would stay decommissioned and, after the purge, ship a release without the old code and a migration that drops the table | I2 completion audit |
+| `DELETE FROM entitlements` (no WHERE) is not guarded, only TRUNCATE | A person could still empty the old store during the migration with a DELETE; a statement-level trigger refusing every DELETE outside OLD_ONLY would close it, after checking that no test or script deletes rows then | I2 completion audit |
+| Snapshot files sit in a local directory | The database fixes the record's retention (V14), not the file's: a person can delete the file, and a restore then refuses. Production writes to object storage with a retention lock | I2 completion audit |
+| The safety window is a time only (24 hours, 30 days for the snapshot) | Chosen as one daily and one monthly cycle, not derived from a business rule. The guard checks time and a parity PASS; that the window's error and latency metrics were clean is still read by a person | I2 completion audit |
 | The parity alerts go nowhere (no Alertmanager locally) | Visible at http://127.0.0.1:9090/alerts only | I2 Phase 5 / Initiative 4 |
 | VS Code's Java extension compiles into the same `target/classes` and lacked the new dependency | It wrote broken classes that Maven then tested or packaged; drills and the final verification build in a separate git worktree. Refresh the editor's Java project | I2 Phase 4 |
 | Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed consumer (the killed backfill was done in I2 Phase 8) | Scheduled in Initiative 4 | — |

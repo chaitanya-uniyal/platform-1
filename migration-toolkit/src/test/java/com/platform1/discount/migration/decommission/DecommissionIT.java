@@ -56,6 +56,9 @@ class DecommissionIT {
         assertThat(run("decommission-snapshot")).isEqualTo(ToolkitCommand.REFUSED);
         assertThat(run("decommission-delete")).isEqualTo(ToolkitCommand.USAGE);
         toNewOnly();
+        // V15: instances may still write PostgreSQL for switch-propagation (30 s) after NEW_ONLY: no snapshot yet.
+        assertThat(run("decommission-snapshot")).isEqualTo(ToolkitCommand.REFUSED);
+        propagation("0 seconds");
         assertThatThrownBy(() -> sql("TRUNCATE entitlements")).hasMessageContaining("no snapshot was taken");
         assertThat(run("decommission-restore")).isEqualTo(ToolkitCommand.REFUSED);           // nothing deleted
 
@@ -119,6 +122,7 @@ class DecommissionIT {
     @Test
     void afterItsRetentionTheSnapshotIsPurgedAndThereIsNoWayBack() throws Exception {
         sql("UPDATE migration_settings SET setting_value = '1 millisecond' WHERE setting_key = 'old-store-snapshot-retention'");
+        propagation("0 seconds");
         toNewOnly();
         assertThat(run("decommission-snapshot")).isEqualTo(ToolkitCommand.OK);
         long older = jdbc.sql("SELECT max(snapshot_id) FROM old_store_snapshots").query(Long.class).single();
@@ -226,6 +230,10 @@ class DecommissionIT {
     void scan(String verdict) {
         sql("INSERT INTO parity_scan_runs (started_at, finished_at, verdict, keys_old, keys_new, mismatches, unchecked, keyspace, report) "
                 + "VALUES (now(), now(), '" + verdict + "', 0, 0, " + (verdict.equals("PASS") ? 0 : 1) + ", 0, 'test', 'test')");
+    }
+
+    void propagation(String interval) {
+        sql("UPDATE migration_settings SET setting_value = '" + interval + "' WHERE setting_key = 'switch-propagation'");
     }
 
     void sql(String statement) {

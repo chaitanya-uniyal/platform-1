@@ -61,6 +61,12 @@ class SourceFlipGuardIT {
         // A FAIL proves nothing either; a PASS that started after the strategy change does (reconcile ran meanwhile).
         steps.recordScanAtDatabaseTime("FAIL", Duration.ZERO);
         assertThatThrownBy(() -> steps.setReads(50, false)).hasMessageContaining("PostgreSQL missed");
+        // V15: a PASS that started within switch-propagation (30 s) of the change proves nothing either: an instance
+        // still on NEW_ONLY may skip PostgreSQL after the scan passed that user (drill 5 run-1).
+        assertThat(steps.propagation()).isEqualTo(MigrationSteps.SHIPPED_PROPAGATION);
+        steps.recordScanAtDatabaseTime("PASS", Duration.ZERO);
+        assertThatThrownBy(() -> steps.setReads(50, false)).hasMessageContaining("PostgreSQL missed");
+        steps.setPropagation("0 seconds");
         steps.recordScanAtDatabaseTime("PASS", Duration.ZERO);
         steps.setReads(50, false);
         // The evidence is remembered: a later FAIL must not take the rollback away while PostgreSQL is written.
