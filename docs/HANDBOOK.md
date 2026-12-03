@@ -60,7 +60,11 @@ Initiative 2 (in progress): migration-toolkit (command line) ── seed ──C
   cache: Redis or Dragonfly or both, by rows: cache-writes REDIS_ONLY | BOTH (fills and evictions to both) |
     DRAGONFLY_ONLY, flag cache-dragonfly-reads (hash bucket < rollout_pct -> Dragonfly); V13 guards; Dragonfly warmed
     as a REPLICA of Redis first (replication is one-way)
-  next: failure drills (Initiative 2, Phase 8)
+  failure drills (Phase 8, infra/drills/, toxiproxy on the app's ScyllaDB link): store killed mid-backfill (resume from
+    a safe point >= 15 s old), dual-write link cut and half-success (outbox / catch-up on retry), corrupt rows
+    (INVALID_IN_NEW, repairs follow the write strategy, rebuild = TRUNCATE + backfill), rollback at every step;
+    ScyllaDB reads on the request path time out after 50 ms and fall back to PostgreSQL
+  next: Initiative 3a (data pipelines)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -161,7 +165,7 @@ first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 M
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-11-30 23:42 IST, `mvn -B clean verify` at 70ee12d in a clean git worktree, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-12-03 20:11 IST, `mvn -B clean verify` at fc4a2cd in a clean git worktree, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -181,7 +185,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | Open-issue sweep (after I2 P5, the user's request) | done: 31 of 58 rows resolved with code, a test or a measurement; the other 27 have an owner phase or a reason (section "Open-issue sweep") | discount-service 190 / 117 (+ 18 Python), 93.85% / 82.40%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 41, 94.72% / 93.64%; promtool SUCCESS |
 | I2 P6 Read cutover controller | done: hash-routed reads above the cache (one namespace per store), shadow reads with RowComparison + recheck, V12 guards (parity gate, written-store invariant); live ramp 0→1→10→50→100% with 0 confirmed mismatches, rollback effective 3.8 s after the UPDATE | discount-service 201 / 126 (+ 18 Python), 93.79% / 82.71%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 42, 94.49% / 93.22%; promtool SUCCESS |
 | I2 P7 Cache replacement (Redis to Dragonfly) | done: Dragonfly warmed as a replica (1,000,998 keys equal), 20% less memory per key, latency within noise at 2,000/s, staged switch by rows with dual writes and a 3.8 s warm rollback; the budget guard made server-neutral | discount-service 206 / 145 (+ 18 Python), 93.74% / 82.60%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 42, 94.49% / 93.22%; promtool SUCCESS; the IT suite also on Dragonfly: 137 / 0 failed / 1 skipped |
-| I2 P8, Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
+| I2 P8 Failure drills | done: 4 drills (store killed mid-backfill, dual-write link cut + half-success, 10 corrupted rows found exactly, rollback at 1/10/50/100% + slow ScyllaDB); 6 defects found and fixed (lost acknowledged writes behind the checkpoint, half-success never healed, checker crash on an invalid row, reconcile copying corruption into PostgreSQL, nanosecond rounding, 1 s read timeout); Initiative 2 retrospective | migration-core 11 / 13; discount-service 208 / 146 (+ 18 Python), 93.82% lines / 82.75% branches; migration-toolkit 42 / 50, 94.65% / 93.07% |
+| Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -3534,110 +3539,316 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 
 ## Initiative 2, Phase 8: Failure drills
 
-> WORK IN PROGRESS (started 2026-12-02). Plan: kill the new store partway through the backfill and confirm the
-> checkpoint resumes; inject write failures into the dual-write path and confirm the parity dashboard shows them;
-> corrupt a handful of rows in the new store and confirm the parity checker finds exactly those; practise the rollback
-> at every cutover percentage. Open issues owned here: shadow "not connected" counted as errors; ScyllaDB reads on the
-> 1 s write timeout; drills through Docker Desktop's host port proxy; the backfill rate limit shown only against an
-> idle source.
-
 ### What we built
+Four repeatable drills that break the migration on purpose, and the fixes for the six defects they found.
+- `infra/drills/` (one script per drill, run against the committed code):
+  - `build.sh`: builds a commit in a git worktree and tags the app image with it.
+  - `lib.sh`: shared helpers. The app runs in its Compose container and k6 reaches it on the Compose network (closing
+    the I2 Phase 7 port-proxy issue). Toolkit commands run in a pinned container.
+  - `backfill_store_kill.sh` (drill 1): the live source under load during a backfill; ScyllaDB frozen, then SIGKILLed
+    mid-backfill; resume; full parity-scan.
+  - `dualwrite_faults.sh` (drill 2): the app's link to ScyllaDB cut while events flow, with the parity dashboard read
+    every 10 s; a half-succeeded dual write under DUAL_NEW_PRIMARY.
+  - `corrupt_rows.sh` (drill 3): ten ScyllaDB rows corrupted by hand; the scan must report exactly those; repair; rebuild.
+  - `cutover_rollback.sh` (drill 4): rollback under load at 1, 10, 50 and 100%; a write-strategy rollback from
+    DUAL_NEW_PRIMARY; a slow ScyllaDB.
+- Compose: a `toxiproxy` service (profile `faults`), a TCP proxy with an HTTP control API. The app can be pointed at it
+  (`APP_SCYLLA=toxiproxy:9142`).
+- Dashboard `migration-parity`: two new panels, "Dual writes to ScyllaDB by path and result" and "Outbox: ScyllaDB writes
+  still owed".
+- Fixes (one commit each, every one found by a drill):
+  - backfill safe resume point (`backfill.durability-window`, CQL V3) and the SIGTERM hook waiting for the RESULT line;
+  - CQL migrations: an idempotent `ALTER TABLE ... ADD`;
+  - dual writes: `catchUpOld` (a retried half-succeeded event completes PostgreSQL);
+  - parity: class `INVALID_IN_NEW`; reconcile: `Directions` and `--reconcile.to-old`;
+  - `Entitlement.updatedAt` at microseconds;
+  - read path: `dual-write.read-timeout` (50 ms); shadow "not connected" counted as a skip, not an error.
+- Open issues closed here:
+  - shadow "not connected" counted as errors;
+  - ScyllaDB reads on the 1 s write timeout;
+  - drills through Docker Desktop's host port proxy;
+  - the backfill rate limit shown only against an idle source;
+  - the killed-backfill failure experiment.
 
 ### Why it exists
+Plan, Phase 8: kill the new store mid-backfill, inject dual-write failures, corrupt rows, practise every rollback. A
+migration is trusted only once its failure paths have been exercised, not just its happy path. The plan also asks to
+make the parity test adversarial: "say what you did to make the test adversarial (injected corruption, killed jobs)".
+This phase is that answer.
 
 ### How it works
+**Drill 1, the store dies under the backfill.** The backfill writes a page, waits for every write to be acknowledged,
+then records a checkpoint. ScyllaDB is SIGKILLed 61 s in. The job retries the page 5 times (0.2 to 1.6 s apart), then
+stops with "the checkpoint is before it, so a re-run resumes here". It never skips a page.
+
+The surprise came after the restart. ScyllaDB had LOST acknowledged writes: with `commitlog_sync: periodic` an
+acknowledged write reaches the disk only at the next sync, up to 10 s later. The checkpoint, written later on another
+shard, survived. Resuming from it would leave a hole.
+
+So every checkpoint now carries two positions:
+- `last_key`: progress, as before.
+- `safe_key`: the newest checkpointed position at least `durability-window` (15 s) old.
+
+A resume starts from `safe_key` and copies the last ~15 s of pages again. That is harmless, because every write
+carries `USING TIMESTAMP = version`. DONE is written only once the last page is 15 s old.
+
+**Drill 2, the dual write fails.**
+- *Link cut.* Toxiproxy cuts only the app's link to ScyllaDB. The parity checker connects directly, so it still sees
+  both stores; stopping ScyllaDB (as Phase 4 did) would have blinded it.
+  - Under DUAL_OLD_PRIMARY every event still commits to PostgreSQL together with an outbox row.
+  - The ScyllaDB writes fail and stay owed, so the dashboard shows failed dual writes, a growing outbox and confirmed
+    STALE_IN_NEW mismatches. The `ParityMismatchConfirmed` alert fires.
+  - When the link returns, the relay drains the outbox and the mismatches stop.
+- *Half-success.* Under DUAL_NEW_PRIMARY:
+  - The drill holds row locks in PostgreSQL. Each event writes ScyllaDB, blocks on the lock, and the drill kills the
+    blocked session: ScyllaDB has the write, PostgreSQL does not.
+  - Kafka retries the event. The retry reads ScyllaDB (the source of truth), sees the version already there, and calls
+    the event stale.
+  - Before the fix it stopped there and PostgreSQL stayed old forever. Now a stale event under DUAL_NEW_PRIMARY copies
+    ScyllaDB's row to PostgreSQL if it is newer.
+
+**Drill 3, corrupt rows.** Plain CQL, as a buggy tool or a hand-typed fix would write it, so cell timestamps come from
+the server clock (~1.8e15 µs):
+- 3 same version, different content;
+- 1 version lowered, 1 raised;
+- 2 deleted;
+- 3 rows that exist only in ScyllaDB.
+
+The full scan must report exactly those ten, each in its class. Two lessons:
+1. A corrupt row can be *invalid* (version 0), and the checker must report it rather than crash: class
+   `INVALID_IN_NEW`.
+2. Repairs must flow only in the direction the write path can legitimately lag:
+   - While PostgreSQL is the source of truth, nothing writes ScyllaDB first, so a ScyllaDB row that is ahead is
+     corruption and must never be copied back.
+   - Rows stamped with the server clock beat every repair written at `USING TIMESTAMP = version`. The way back is to
+     rebuild ScyllaDB from PostgreSQL: TRUNCATE drops the data and the tombstones, then a backfill (65 s here).
+
+**Drill 4, rollback at every step.**
+- At 1, 10, 50 and 100% reads, the flag goes back to 0% under load. The drill measures the time to the last read
+  ScyllaDB served: the flag cache refreshes every 5 s.
+- At 100% it also runs DUAL_NEW_PRIMARY with events flowing, rolls the write strategy back, and checks parity.
+- Then ScyllaDB is made slow (+500 ms per response). The read path must fall back to PostgreSQL after 50 ms instead of
+  holding the request.
 
 ### Decisions and alternatives we rejected
+| Decision | Why | Rejected |
+|---|---|---|
+| Toxiproxy (ghcr.io/shopify/toxiproxy:2.12.0, new dependency, drills only) on the app's ScyllaDB link | Breaks or slows ONE link while the checker keeps its own; one container, HTTP API, latency and cut toxics | `docker stop/pause scylla` (blinds the parity checker too); fault-injection code inside the service (production code that exists only for tests) |
+| Half-success injected with PostgreSQL row locks + `pg_terminate_backend` | Fails PostgreSQL exactly after the ScyllaDB write, no schema change, no code change | A temporary trigger (DDL outside Flyway); random connection kills (the timing would be luck) |
+| Safe resume point by TIME (`durability-window` 15 s = ScyllaDB's 10 s sync period + margin) | Correct at any copy rate; costs one re-copy of ~15 s of pages per resume | Rewind N pages (wrong when unlimited); `commitlog_sync: batch` (fsync before every acknowledgement: slower for every write, and production uses RF 3 instead); verify the whole copied range on resume (minutes) |
+| The migrator makes `ALTER TABLE ... ADD` idempotent itself (adds only missing columns) | ScyllaDB 2026.3.6 has no `ADD IF NOT EXISTS` (syntax error, tested) | A new table for the safe point (loses the single LWT row that fences owners) |
+| `catchUpOld` on a stale event under DUAL_NEW_PRIMARY | The retry is the natural repair: same transaction, version-guarded, a no-op when PostgreSQL is current | Compute staleness against PostgreSQL (the primary must decide); leave it to reconcile (PostgreSQL stays wrong until the next sweep) |
+| New class `INVALID_IN_NEW`, reported, never repaired | A row that is not an entitlement has no PostgreSQL counterpart to copy; rebuild removes it | Folding it into SAME_VERSION_DIFFERENT (wrong cause on the dashboard); relaxing `EntitlementRow`'s checks (invalid data would flow on) |
+| Reconcile repairs follow the write strategy; `--reconcile.to-old` is a person's override | "Higher version wins" copied a hand-raised version into the source of truth | Keep "higher wins" (drill 3 shows the damage); never copy to PostgreSQL (rows legitimately written under DUAL_NEW_PRIMARY would need hand edits) |
+| Corrupt-timestamp repair = rebuild ScyllaDB (TRUNCATE + backfill + parity-scan) | ScyllaDB is derived data while PostgreSQL is primary; TRUNCATE also drops tombstones; 65 s here | Overwrite at a higher timestamp (freezes the row: later real writes lose forever); delete + tombstone purge (the purge did not happen on this version: Open issues) |
+| `updatedAt` truncated to microseconds in `Entitlement` | One place, before either store converts | Truncating in each writer (the Phase 2 rule; it missed that PostgreSQL converts too) |
+| 50 ms ScyllaDB read timeout on the request path, consumer keeps 1 s | A miss with a fallback should cost little; ScyllaDB's read p99 was 3.14 ms | A circuit breaker on ScyllaDB reads (more machinery; the timeout alone held 500/s in drill 4; a breaker stays an option) |
 
 ### Wrong assumptions and what actually happened
-
-> WORK IN PROGRESS (raw notes, 2026-12-02)
-> - Assumed (I2 Phase 3, `BackfillJob` javadoc): "no gaps: a page's last key is recorded only after every row up to it
->   is written". Drill 1 (`infra/drills/backfill_store_kill.sh dev-2`, jars from c776ad9): ScyllaDB SIGKILLed 61 s
->   into a backfill at 20,000 rows/s. After its restart: `checkpoint ... usr-0494038 | 1094000 | 1094 | RUNNING`,
->   `rows ScyllaDB kept: 1093954; difference -46`. The resume started after usr-0494038, finished DONE, and the full
->   scan said `verdict=FAIL ... mismatches=46 [missing_in_new=46 ...]`, users usr-0493942..usr-04939xx: the page before
->   the checkpoint. ScyllaDB had acknowledged those 46 writes (they were in memory and in the commit log's buffer) and
->   lost them: `commitlog_sync: periodic`, `commitlog_sync_period_in_ms: 10000` (read from the container's
->   scylla.yaml). The checkpoint row, written later but on another shard's commit log, survived. Acknowledged is not
->   durable. Fix: a SAFE resume point at least `backfill.durability-window` (15 s) old; DONE only once the last page is
->   that old. Evidence: docs/data/i2-phase-8-drill1-backfill-store-kill-before-fix-2026-12-02.txt.
-> - Assumed that `ALTER TABLE ... ADD IF NOT EXISTS` exists in CQL (Cassandra 4.1 has it). ScyllaDB 2026.3.6:
->   `SyntaxException: line 1:29 no viable alternative at input 'IF'` (tested on a scratch keyspace). The migration
->   checker had refused V3 first: `V3__backfill_safe_point.cql: not idempotent (use CREATE ... IF NOT EXISTS or ALTER
->   TABLE ... WITH)`. The migrator now makes `ALTER TABLE ks.t ADD (...)` idempotent itself (adds only missing columns).
-> - Assumed the 2026-11 tombstone puzzle (Open issues) came from ScyllaDB's `tombstone_gc` mode, which is `repair` on
->   this keyspace (decoded from `system_schema.tables.extensions`: mode=repair, propagation_delay_in_seconds=3600) and
->   ignores gc_grace_seconds. Wrong: `TombstoneExperiment` already set `tombstone_gc = {'mode': 'timeout', ...}` and the
->   tombstone still survived. The puzzle stays open.
-> - Assumed (I2 Phase 4, `DualWriteEntitlementRepository` javadoc): under DUAL_NEW_PRIMARY "if PostgreSQL fails after
->   ScyllaDB succeeded, the retry rewrites ScyllaDB harmlessly". Drill 2 (`dualwrite_faults.sh dev-1`, bd6f940): five
->   PostgreSQL writes blocked on the drill's row locks were terminated after their ScyllaDB writes; the retries ran
->   4.6 s later and ended `5 stale`; afterwards `usr-0200001 postgres version 2, scylla version 91000000` (and four
->   more alike); parity-scan `newer_in_new=5`, exactly those users. The retry reads ScyllaDB (the source of truth),
->   finds the event's version already there, calls the event stale and never writes PostgreSQL. A later rollback to
->   DUAL_OLD_PRIMARY would serve the old rows. Fix: on a stale event under DUAL_NEW_PRIMARY, copy ScyllaDB's row to
->   PostgreSQL if newer (`catchUpOld`).
-> - Assumed reconcile's "higher version wins" is safe whichever store is primary. In drill 2 it repaired those five
->   rows correctly (`repairedOld=5`), but the same rule copies ANY newer ScyllaDB row into PostgreSQL, including one
->   raised by hand (drill 3). Fix: repairs follow the write strategy (`Directions`); an explicit `--reconcile.to-old`
->   for rows written while ScyllaDB was primary; the runbook reconciles before leaving DUAL_NEW_PRIMARY.
-> - Drill 3 (`corrupt_rows.sh dev-1`, bd6f940): ten ScyllaDB rows corrupted with plain CQL. The user drawn for
->   "version lowered" had version 1, so its row got version 0. Both parity-scans and the reconcile then died:
->   `CompletionException: java.lang.IllegalArgumentException: version must be >= 1, was 0` (`EntitlementRow`'s check,
->   hit while mapping the ScyllaDB row); `scan-1-corrupt exit=1` with no RESULT line and no verdict recorded. The checker
->   failed exactly when the data was corrupt. Fix: a sixth class `INVALID_IN_NEW`; every reader turns an unmappable row
->   into a finding. (`EntitlementRow` also threw NullPointerException, not IllegalArgumentException, for a null tier or
->   updated_at: fixed so every invalid row fails the same way.)
-> - Same run: the old reconcile, before it died, had copied the corrupt `lt-511100` (version raised by 1000 in
->   ScyllaDB) into PostgreSQL: `PostgreSQL CHANGED by reconcile: lt-511100 version 9 -> 1009`. A repair tool corrupted
->   the source of truth. The drill restored the row from its copy; the reconcile now follows `Directions`.
-> - Same run, prediction confirmed: rows corrupted by plain CQL carry the server clock as cell timestamp
->   (`writetime(version)= 1796230140513801` against a real write's timestamp = version, 1), so no repair written with
->   `USING TIMESTAMP = version` can win against them. The drill's way out: TRUNCATE ScyllaDB's table (data and
->   tombstones) and backfill again, 65.0 s, then parity-scan PASS.
-> - Drill 4 (`cutover_rollback.sh before-1`, 3bb8c53, on battery): every rollback was clean (last ScyllaDB-served read
->   0.0 / 5.3 / 3.8 / 5.0 s after the UPDATE at 1 / 10 / 50 / 100%, 0 HTTP 5xx), but the parity-scan after the
->   DUAL_NEW_PRIMARY -> DUAL_OLD_PRIMARY rollback FAILED: `same_version_different=1`, usr-0300893, `postgres=...
->   updatedAt=2026-12-02T17:26:46.590Z scylla=... updatedAt=2026-12-02T17:26:46.589Z`. No fault was injected. Cause:
->   in its Linux container the app's clock has NANOSECONDS (on the macOS host, earlier drills, microseconds);
->   PostgreSQL stored `.590000` (ROUNDED from about .5899997) while the CQL path TRUNCATES to `.589`. Expected about
->   1 in 2,000 events (sub-microsecond part rounding across a millisecond); 1 of 5,000 here. The Phase 2 rule "every
->   writer truncates the same way" missed that PostgreSQL itself converts too. Fix: `Entitlement` truncates updatedAt
->   to microseconds. The row was repaired by hand: PostgreSQL's row written to ScyllaDB at the same timestamp (a tie
->   keeps the larger value, .590). The drill had stopped at step 3 by design (no recent PASS for the raise).
-> - Same run, rb-1: server-side evaluate p99 1,215 ms (k6's measured window: 10.43 ms): the app's first seconds of
->   traffic (fresh JVM) fell into the server-side window; and `shadow_errors=1358`: the shadow's "not connected" in the
->   first second of DUAL_OLD_PRIMARY (the I2 Phase 6 open issue, now `skipped{reason=not_connected}`). Drill 4 now warms
->   the JVM for 30 s before step 1.
-> - Drill 2 also showed: the `entitlement_store_new_connected` gauge stayed 1 for the whole outage (it means "has a
->   session", not "can reach ScyllaDB"); the dashboard's failed-writes panel and the outbox panel are what show it.
+1. **"No gaps: the checkpoint is written after the page's writes are acknowledged"** (I2 Phase 3).
+   - What happened: ScyllaDB SIGKILLed at 61 s came back with the checkpoint at 1,094,000 rows and 1,093,954 rows
+     stored (drill 1, jars from c776ad9). The resume started after the lost rows, and the full scan said
+     `missing_in_new=46`.
+   - Why: acknowledged is not durable (`commitlog_sync: periodic`, `commitlog_sync_period_in_ms: 10000`, read from the
+     container).
+   - After the fix (d26b193): the kill lost 62 acknowledged writes again; the resume started at the safe point (794,000
+     rows; 301,000 copied again); the scan PASSED.
+2. **"A retried half-succeeded event rewrites ScyllaDB harmlessly"** (I2 Phase 4). True, but it never wrote
+   PostgreSQL: 5 of 5 users stayed old (`usr-0200001 postgres version 2, scylla version 91000000`). Found by drill 2.
+3. **"Reconcile: higher version wins, whichever store is primary"** (I2 Phase 4/5). It copied the corrupt
+   `lt-511100` into PostgreSQL (`version 9 -> 1009`). Found by drill 3.
+4. **"The checker reports whatever it finds."** One row with version 0 killed parity-scan and reconcile:
+   `IllegalArgumentException: version must be >= 1, was 0`, and no verdict was recorded. Found by drill 3.
+5. **"Every writer truncates updated_at the same way, so one version has one content"** (I2 Phase 2).
+   - What happened: in a container the clock has nanoseconds. PostgreSQL rounded `.5899997` to `.590000`; the CQL
+     path truncated it to `.589`. Result: 1 `same_version_different` in 5,000 events (drill 4).
+   - Why earlier drills missed it: they ran the app on macOS, whose clock gives microseconds.
+6. **"ScyllaDB has `ALTER TABLE ... ADD IF NOT EXISTS`"**: `SyntaxException ... no viable alternative at input 'IF'`.
+7. **"The tombstone puzzle is `tombstone_gc` mode `repair`"**: the keyspace does use repair mode (decoded from
+   `system_schema.tables`: mode=repair, propagation_delay_in_seconds=3600), but `TombstoneExperiment` had already set
+   mode `timeout` and the tombstone still survived. Still open.
+8. **"`entitlement_store_new_connected` = 1 means ScyllaDB is reachable."** It stayed 1 for the whole outage: it means
+   "this instance has a session". The failed-writes and outbox panels are what show an outage.
 
 ### Errors and problems faced
-
-> WORK IN PROGRESS (raw notes, 2026-12-02)
-> - Drill 1 dev run 1, `infra/drills/backfill_store_kill.sh dev-1`: `FAILED: not at the baseline: strategy=OLD_ONLY
->   new-store-reads=0%/shadow=false cache-writes=REDIS_ONLY`. The check compared with `shadow=f`, but `psql -tA` prints a
->   boolean in a concatenated string as `false`. Fixed the expected string.
-> - Drill 1 dev run 2: k6 ran at `rate=500/s`, not the drill's 1,000/s. `lib.sh` set `K6_RATE="${K6_RATE:-500}"` when
->   sourced, so the drill's own `K6_RATE="${K6_RATE:-1000}"` after the `.` saw it already set. The default now lives
->   inside `load()`, and drills set their rate before sourcing.
-> - Same run, window "no backfill": server evaluate p99 429.72 ms, p99.9 1,656.36 ms, against 1.91 ms and 7.81 ms in the
->   next window (backfill at 20,000 rows/s). The first window ran on a JVM started 10 s earlier (JIT, pools): the
->   "baseline" was the slowest window. Added a 60 s unmeasured load before the first window.
-> - Same run: I edited `backfill_store_kill.sh` while bash was executing it. Bash reads a script as it runs, by byte
->   offset; inserting lines above the current position makes it continue from the wrong place. The `for` loop in
->   progress was already parsed, so the run was stopped at the loop's end (`pkill`, `docker stop` of the backfill and
->   k6 containers) before it could execute shifted text. Rule from here: dev runs execute a copy of the tree; recorded
->   runs execute the committed worktree.
+- `FAILED: not at the baseline: ... shadow=false ...`: my check expected `shadow=f`, but psql prints a concatenated
+  boolean as `false`.
+- k6 ran at 500/s instead of the drill's 1,000/s: `lib.sh` set `K6_RATE` when sourced, before the drill's own default.
+- The first window of drill 1 had a server p99 of 429.72 ms against 1.91 ms in the next: a fresh JVM. Drills 1 and 4
+  now warm it with unmeasured load first; drill 4 before-1 showed the same effect (1,215 ms).
+- I edited a drill script while bash was running it. Bash reads a script as it executes, by byte offset, so the run
+  was stopped before it could execute shifted text. Since then, dev runs use a copy of the tree and recorded runs the
+  committed worktree.
+- `exit code 128`, no output: in the dev copy without `.git`, `git status` failed under `pipefail`.
+- `bf-unlimited exit=143` with no RESULT line: the SIGTERM hook let the JVM exit before the main thread logged it.
+  Fixed in bd6f940.
+- CI failed on d26b193: `branches covered ratio is 0.92, but expected minimum is 0.93` (migration-toolkit). Tests for
+  the new branches brought it back; the later fixes needed the same again.
+- Exact-string tests broke when the new class appeared (`... missing_in_old=2 invalid_in_new=0`); updated.
+- My wait loops `until ! pgrep -f "cutover_rollback.sh run-1"` never ended: the pattern matched the loop's own command
+  line. The drill had finished; I stopped the loops.
+- The laptop was on battery from drill 4 on, and slept overnight between drill 4's before-run and after-run; both
+  facts are in the data files' headers.
+- Drill 2 run-1 (first try) `FAILED: the app has no ScyllaDB session through the proxy`: its warm-up events reused
+  dev-1's versions (90,000,000 + i), so they were stale and never reached ScyllaDB. Drill 3 run-1 then refused to
+  start (`not at the baseline: strategy=DUAL_OLD_PRIMARY`), because the failed drill left its switches behind. Drills
+  2 and 4 now take their version base from `max(version) + 1` and restore the baseline on failure (c975757).
 
 ### Failure experiments
+| Drill | Injected | Before the fix | After the fix |
+|---|---|---|---|
+| 1 | ScyllaDB frozen 5 s, then SIGKILLed mid-backfill | pause carried by page retries; kill: job stops 5.3 s later (exit 1); 46 acknowledged writes lost behind the checkpoint, scan FAIL `missing_in_new=46` | 62 lost again, resume from the safe point, scan PASS |
+| 2a | App's ScyllaDB link cut 120 s while 30,000 events flow (DUAL_OLD_PRIMARY) | worked as designed: 0 HTTP 5xx, every event applied, 30,000 writes owed, `ParityMismatchConfirmed` after ~31 s, outbox drained 11.3 s after the link returned | same with a 180 s outage (fc4a2cd): 0 HTTP 5xx, alert after 33 s, outbox drained 68.3 s after the link returned (rows had backed off to the 60 s `relay-max-backoff`), 0 confirmed mismatches in the 180 s after |
+| 2b | PostgreSQL write killed after the ScyllaDB write (DUAL_NEW_PRIMARY, 5 events) | retries end "stale", PostgreSQL never updated, scan `newer_in_new=5` (exactly those users) | the retries copy ScyllaDB's row to PostgreSQL: all 5 users at the event's version in both stores, scan PASS, reconcile finds nothing |
+| 3 | 10 rows corrupted with plain CQL | scan and reconcile crash on a version-0 row; reconcile copies a raised version into PostgreSQL | scan reports exactly the 10 users (version 0 as `invalid_in_new`); reconcile changes no PostgreSQL row (2 unrepairable, 2 reported); rebuild 67.6 s, scan PASS |
+| 4 | Rollback at 1/10/50/100%, DUAL_NEW_PRIMARY rollback, ScyllaDB +500 ms | rollbacks clean; 1 `same_version_different` (nanoseconds); +500 ms at 50%: k6 p99 18,922 ms, 223/s, 8,314 dropped | rollbacks clean, scan PASS; +500 ms: k6 p99 148.71 ms, 500/s, 0 dropped |
 
 ### Measurements
+All on an Apple M4 (10 cores), 16 GB, Docker Desktop 29.9.3 (8 GB VM), with 5,599,962 SYNTHETIC entitlements. Raw
+output is in `docs/data/i2-phase-8-*`; each file names its commit and date. These are drills, not capacity
+measurements: the toolkit, ScyllaDB and k6 share cores 5-9.
+
+**Backfill against a live source** (drill 1 run-1, d26b193, 2026-12-02, AC power). k6 1,000/s, 40 s windows, Redis
+flushed before each window:
+
+| Backfill | App evaluate p99 / p99.9 (server) | k6 p99 | PostgreSQL CPU mid-window |
+|---|---|---|---|
+| none | 1.34 / 8.26 ms | 3.37 ms | 2.49% |
+| 20,000 rows/s (default, measured 19,980) | 1.45 / 6.41 ms | 3.10 ms | 5.19% |
+| unlimited (~99,000 rows/s) | 2.59 / 14.82 ms | 8.18 ms | 14.77% |
+
+The default limit leaves the source's latency unchanged; unlimited roughly doubles p99 at 1,000/s. This closes the
+I2 Phase 3 open issue.
+
+**Store crash.** ScyllaDB was healthy 6.3 s after `docker start`. The backfill exited 5.3 s after the kill. A resume
+re-copies about 15 s of pages (301,000 rows at the default rate).
+
+**Dual-write outage** (drill 2 dev-1, bd6f940): the outbox drained 30,000 rows in 11.3 s after a 120 s outage; in
+run-2 (fc4a2cd, 180 s outage) it took 68.3 s, because each owed row waits its own backoff (doubling up to
+`relay-max-backoff`, 60 s) before the next try. A shorter cap drains faster after a long outage, at the price of more
+retries against a store that is still down. The sampled confirmed
+mismatch ratio reached 0.318% over 5 min; while all 30,000 rows were owed, the share of affected rows was 0.536%. The
+5-minute window still contained the baseline.
+
+**Rollback** (drill 4 run-1, 09ba540, 2026-12-03, on battery). Time from the UPDATE to the last ScyllaDB-served read:
+
+| Rollback from | Delay |
+|---|---|
+| 1% | 5.1 s |
+| 10% | 5.2 s |
+| 50% | 2.0 s |
+| 100% | 3.9 s |
+| write strategy | 4.5 s |
+
+In every case it was within the 5 s flag refresh plus polling, with 0 HTTP 5xx; before-2 gave 0.7 to 5.1 s.
+
+**Slow ScyllaDB** (+500 ms, 50% reads, k6 500/s):
+
+| Read path | k6 p50 | k6 p99 | Throughput |
+|---|---|---|---|
+| ca031ff, 1 s timeout | 1,495.62 ms | 18,922.12 ms | 222.87/s, 8,314 dropped |
+| 09ba540, 50 ms timeout | 0.25 ms | 148.71 ms | 500.03/s, 0 dropped |
+
+Why the old path collapsed beyond "500 ms per routed miss" (about 62 requests in flight against 200 Tomcat threads)
+is [UNVERIFIED]. So is why the new p99 is about 3× the 50 ms timeout.
+
+**Rebuild** (TRUNCATE + unlimited backfill): 65.0 s for 5,599,962 rows (drill 3 dev-1).
+
+**Final verify** (`mvn -B clean verify` at fc4a2cd in a clean git worktree, 2026-12-03 16:05-20:11 IST, on battery; the
+laptop slept during the run, so its wall times mean nothing). All green:
+
+| Module | Unit / integration tests | Line / branch coverage |
+|---|---|---|
+| migration-core | 11 / 13 | 95.29% / 95.37% |
+| discount-service | 208 / 146 | 93.82% / 82.75% |
+| migration-toolkit | 42 / 50 | 94.65% / 93.07% |
+
+18 Python tests OK; promtool rule tests SUCCESS.
 
 ### Where it differs from production
+- One ScyllaDB node, RF 1, periodic commit log. In production (RF 3 + LOCAL_QUORUM) one node's crash loses no
+  acknowledged write; a whole-cluster power loss still can, and the safe point covers that. The 15 s window is tied
+  to this node's 10 s sync period: a different `commitlog_sync_period_in_ms` needs a different window.
+- Faults were injected with toxiproxy on one link, `docker kill`, row locks and hand-written CQL. Production failures
+  are messier: partial partitions, slow disks, GC pauses, several instances failing differently.
+- One app instance. The rollback delay is per instance (about 5 s each), and all instances must follow.
+- Nobody stops corrupt writes at the source here. In production, CQL roles would let only the migration's writers
+  write the table, and the tools would refuse plain CQL against it.
+- A rebuild is fine for 5.6 million rows (about a minute). For billions it means hours of reads on PostgreSQL's
+  replicas, with reads held at 0% throughout.
+- Battery power and an overnight sleep during drill 4: its numbers are about orders of magnitude (seconds against
+  milliseconds), not small percentages.
+- The dataset is SYNTHETIC; nothing has hot-partition traffic or multiple datacenters.
 
 ### Defend it
+- **"Why not a big-bang migration?"** Every drill here found something only a live, reversible migration lets you find
+  and fix:
+  - acknowledged writes lost on a crash;
+  - a half-succeeded write that never healed;
+  - a repair tool that corrupted the source of truth;
+  - a precision mismatch that only one environment showed.
+
+  With dual writes, parity and a 0% kill switch, each was caught before any user depended on ScyllaDB.
+- **"What happens if a dual write half-succeeds?"**
+  - DUAL_OLD_PRIMARY: PostgreSQL commits together with an outbox row, so a failed ScyllaDB write is owed and the relay
+    retries it (drill 2: 30,000 owed, drained in 11 s).
+  - DUAL_NEW_PRIMARY: a failed PostgreSQL write rolls back the event's transaction, Kafka retries the event, and the
+    retry brings PostgreSQL up to ScyllaDB (drill 2 found that it did not before the fix).
+  - Anything left over, for example a dead-lettered event: reconcile, in the direction the strategy allows, run
+    *before* leaving DUAL_NEW_PRIMARY.
+- **"How do you know the data matches, and what could your checker have missed?"**
+  - The full scan reads every key both ways with a recheck. It found exactly the 10 corrupted rows and exactly the
+    46 lost rows.
+  - The sampler sees about 50 keys/s from each side, so it shows rates (0.318% during the outage) but misses rare
+    rows.
+  - What it could miss: a row changed and changed back between two scans; a difference in a column it does not
+    compare; and, before this phase, any row it could not parse.
+- **"Partition key and hot partitions"** (Phase 2): the key is `user_id`, which gives one partition per user, a point
+  read and no fan-out. A hot partition is one user's key taking a disproportionate share of traffic. Zipf traffic
+  makes some keys hot, and the Redis cache absorbs those reads.
+- **"Deletes and TTLs"**:
+  - Nothing deletes entitlements.
+  - A delete in ScyllaDB is a tombstone carrying its own timestamp. A plain DELETE uses the server clock and hides
+    every later versioned write: the drill 3 lesson, and why its strays use new IDs.
+  - TTLs expire into tombstones too.
+  - Tombstone purge on this version is still unexplained (Open issues).
+- **"Redis vs Dragonfly"**: see Phase 7.
+
+Easy to get wrong:
+1. treating "acknowledged" as "durable";
+2. a repair that trusts the higher version;
+3. a checker that throws on the data it exists to find;
+4. two stores converting the same timestamp differently;
+5. a fallback without its own short timeout.
+
+### Initiative 2 retrospective
+**What we built.** We moved entitlements from PostgreSQL to ScyllaDB, and the cache from Redis to Dragonfly, without
+a big bang:
+- a workload profile and a 5-million-user SYNTHETIC seed (Phase 1);
+- a schema and a store chosen by benchmark (Phase 2);
+- a resumable, rate-limited backfill with a fenced checkpoint (Phase 3);
+- dual writes through an outbox (Phase 4);
+- a parity sampler and full scan with a gate (Phase 5);
+- a read cutover by hash bucket, with shadow reads and guarded switches (Phase 6);
+- a staged cache move (Phase 7);
+- failure drills that found and fixed six defects (Phase 8).
+
+**The plan's six questions:** answered in this phase's "Defend it" above. Phase 2 has the schema and hot-partition
+detail; Phase 7 has the Redis/Dragonfly differences.
+
+**What went well.**
+- `USING TIMESTAMP = version` made every copy, replay and resume idempotent. Every repair in this initiative relies on
+  it.
+- The database refuses unsafe switch combinations (V12/V13 guards), so a mistyped UPDATE cannot leave readers on an
+  unwritten store.
+- Every drill could be rerun from a commit; each "before" and "after" names its code.
+
+**What went wrong.** The defects Phase 8 found were all in code with tests. Each test checked the design's own
+assumption: acknowledged = durable; a retry repairs; higher version = right; parseable data; one clock precision.
+Only breaking the real system on purpose exposed them, a lesson that applies beyond this project.
+
+**Left open.** The tombstone-purge puzzle; one-process scans and backfills (scale); no repair schedule; parity alerts
+without Alertmanager; the cache-aside put race. See Open issues.
 
 ---
 
@@ -3647,6 +3858,7 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 |---|---|
 | `refreshAfterWrite` | Caffeine: after the interval, serve the old value and reload in the background |
 | A/A test | An experiment whose arms are identical; about α of them should look "significant" by chance, which checks the analysis |
+| Acknowledged vs durable | A store acknowledges a write once it is in memory and in its commit-log buffer; it is durable only once that buffer is on disk (ScyllaDB `commitlog_sync: periodic`: every 10 s). A crash in between loses acknowledged writes (I2 Phase 8, drill 1) |
 | Advertised listener (Kafka) | The address a broker tells clients to connect to; it must be reachable, never `0.0.0.0` |
 | Advisory lock (PostgreSQL) | A lock on a number the application chooses, not on a row; `pg_try_advisory_xact_lock` takes it until the transaction ends or answers false at once. Here it stops two seeds running together |
 | At-least-once delivery | Every message arrives one or more times; duplicates are normal |
@@ -3681,6 +3893,7 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 | Differential test | Runs the new code and the old code it replaces on the same inputs and requires identical answers |
 | Dropped iteration (k6) | A request an open-model test should have started on schedule but could not (no free virtual user); the run is then INVALID here |
 | Dual write | Writing every change to both the old and the new store during a migration, with one of them the source of truth |
+| Durability window, safe point | The backfill resumes from the newest checkpointed position at least `backfill.durability-window` (15 s) old, the "safe point", so pages a crashed store lost are copied again |
 | Epoch / fencing token | A number that identifies a version of some state; an action carrying an old one is refused |
 | Exactly-once effects | The result is as if each message was applied once, even if it was delivered several times |
 | Expand and contract | Migrating in reversible steps: add the new thing alongside the old (expand), move traffic over, then remove the old (contract) |
@@ -3693,6 +3906,7 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 | Flyway | Runs versioned SQL migration files (`V1__...sql`) in order, once each |
 | gc_grace_seconds | How long a tombstone is kept before compaction may drop it (default 10 days): the window in which every replica must learn about the delete, through repair |
 | Graceful shutdown | On stop, finish in-flight requests before exiting |
+| Half-succeeded dual write | One store took the write and the other failed. DUAL_OLD_PRIMARY: the outbox owes the ScyllaDB write; DUAL_NEW_PRIMARY: the event is retried and the retry brings PostgreSQL up to ScyllaDB (`catchUpOld`) |
 | HALF_UP | Rounding where .5 goes up (0.025 → 0.03); what customers expect |
 | Hash tag (Redis) | `{...}` in a key name; keys with the same tag go to the same cluster slot |
 | Hikari | The JDBC connection pool (max 10 connections here) |
@@ -3701,6 +3915,7 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 | Idempotency key | A client-chosen ID for a request, so retries can be recognised |
 | Idempotent | Doing it twice has the same effect as doing it once |
 | Intent to treat | Count everyone who was assigned, whatever happened afterwards, so failures cannot change who is in an arm |
+| `INVALID_IN_NEW` | Parity class: a ScyllaDB row that is not a valid entitlement (version below 1, unknown tier, no updated_at); reported, never repaired |
 | JdbcClient | Spring's fluent API for plain SQL |
 | JFR (Java Flight Recorder) | The JVM's built-in low-overhead profiler; it samples stacks to show where CPU time goes |
 | Jitter | Random spread added to a value (here ±20% on TTLs) |
@@ -3745,6 +3960,7 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 | Recheck (parity) | Reading both stores again some seconds after a difference was found: a difference that is gone was a write in flight (transient), one that stays is a confirmed mismatch |
 | Reconciliation sweep | A job that compares two stores row by row and repairs what differs |
 | Recording rule (Prometheus) | A PromQL expression Prometheus evaluates on a schedule and stores as a new series (here `parity:sample_mismatch_ratio:rate5m`), so dashboards and alerts read one cheap series |
+| Repair direction | Reconcile copies a row only the way the write path can legitimately lag: PostgreSQL to ScyllaDB while PostgreSQL is the source of truth, both ways under DUAL_NEW_PRIMARY |
 | Replication factor (RF) | How many copies of each row the cluster keeps (1 on the laptop, 3 in production) |
 | Row lock | A lock PostgreSQL holds on a row being updated, until the transaction ends |
 | Safepoint (JVM) | A moment when all Java threads are stopped, e.g. for a GC pause; its length is time no request makes progress |
@@ -3768,6 +3984,7 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 | Token (Cassandra-style) | The hash of a row's partition key (Murmur3 in ScyllaDB); it decides which node owns the row, and neighbouring tokens belong to unrelated keys |
 | Token bucket | A rate limiter that adds permits at a fixed rate up to a cap; a caller waits when none are left |
 | Tombstone | The marker a delete (or an expired TTL) writes in a Cassandra-style store; it shadows older data until compaction removes it after gc_grace_seconds |
+| Toxiproxy | A TCP proxy with an HTTP API that cuts or slows one network link on demand; the drills put it between the app and ScyllaDB |
 | Transactional outbox | Recording a message or write you owe another system in the same database transaction as the change itself, and delivering it afterwards; both commit or neither does |
 | TTL | Time to live: how long a cache entry is kept |
 | Two-proportion z-test | Compares two conversion rates using the normal approximation |
@@ -3795,25 +4012,25 @@ Easy to get wrong: (1) trusting a replica's "link up"; (2) a rollback to a cache
 | Benchmark gaps: one node per store, data in memory, 2 runs, assumed 95/5 mix, untuned PostgreSQL, no scale-out, no money cost; neither CQL store used both cores at 40,000/s ([UNVERIFIED] why) | The store decision rests partly on the plan's premise, not on our numbers | I2 Phase 2 |
 | ScyllaDB's ONE vs LOCAL_QUORUM latency not measured | [TBD]; needs separate machines | I2 Phase 2 |
 | PostgreSQL p99 stalls at >= 20,000/s on 2 cores overlapped a checkpoint | Cause [UNVERIFIED] (checkpoint and full-page writes likely) | I2 Phase 2 |
-| The backfill's rate limit was shown only against an idle source; page size and rate not tuned | Owner: I2 Phase 8 (its backfill drills run the load harness and the stores together); [TBD] until then | I2 Phase 3 |
 | One backfill job copies the whole key space sequentially | Stays open (scale): about 280 s for 5.6 million rows here; billions need parallel key ranges | I2 Phase 3 |
 | ScyllaDB runs as one replica with `commitlog_sync: periodic` | An unclean stop lost 225 acknowledged writes (repaired by the sweep); production needs RF 3 + quorum, or batch sync | I2 Phase 4 |
 | The full scan is one process with no checkpoint, and not a snapshot | Stays open (scale): about 2 minutes for 5.6 million rows here; billions need parallel ranges and a checkpoint | I2 Phase 5 |
 | Index `entitlements_user_hash_idx` (V9) exists only for the sampler | One more index write per entitlement write, 120 MB; drop it when the migration is finished | I2 Phase 5 → decommission |
 | The parity alerts go nowhere (no Alertmanager locally) | Visible at http://127.0.0.1:9090/alerts only | I2 Phase 5 / Initiative 4 |
 | VS Code's Java extension compiles into the same `target/classes` and lacked the new dependency | It wrote broken classes that Maven then tested or packaged; drills and the final verification build in a separate git worktree. Refresh the editor's Java project | I2 Phase 4 |
-| Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed backfill, killed consumer | Scheduled in Initiatives 2 and 4 | — |
+| Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed consumer (the killed backfill was done in I2 Phase 8) | Scheduled in Initiative 4 | — |
 | Only one RUNNING experiment (V5 index); no layers | Experiments run one after another | Phase 6 |
 | Exposures are not "triggered" (a user is exposed even when the variant cannot change their page) | Stays open (beyond the plan): the plan specifies the exposure at assignment; triggering changes the experiment design | Phase 6 |
 | Analysis is fixed-horizon: no sequential testing, no multiple-comparison correction, no revenue metric | Peeking or many arms inflate false positives | Phase 6 |
 | The kill switch needs PostgreSQL and takes up to about 5 s per instance; it is not a hard bound | During a database outage, instances keep the last flags they loaded and cannot be switched | Phase 7 |
 | No automatic canary analysis or rollback: a human reads the mismatch, error and latency metrics | A bad step stays live until someone acts | Phase 7 |
 | Losing Redis itself loses the in-flight reservation entries (open-issue sweep, #1) | A reservation that then commits can still overspend by its amount; only a Redis loss, not a reload | Sweep → Initiative 4 |
-| Shadow reads before ScyllaDB has connected are counted as `errors` (270 in the first second after switching to DUAL_OLD_PRIMARY in the drill) | A dashboard shows shadow errors for about a second after each switch; count "not connected" as `skipped` instead | I2 Phase 6 → Phase 8 |
-| ScyllaDB reads use the write path's 1 s request timeout (`dual-write.request-timeout`) | With the PostgreSQL fallback a slow ScyllaDB adds up to 1 s to a cache miss; a separate, shorter read timeout is needed. Phase 8's failure drills should measure it | I2 Phase 6 → Phase 8 |
 | The parity gate trusts any PASS: it does not check which keyspace was scanned | A PASS against another keyspace would open the gate (the keyspace is recorded, not compared) | I2 Phase 6 |
 | Cache-aside race: a reader that loaded before a write can put the older value after the write's eviction (plain `SET`) | Stale for up to the cache TTL, rare; a version-checked put (compare-and-set in Lua) would close it for both stores | Found in I2 Phase 6; exists since I1 Phase 4 (evict after commit) |
 | Dragonfly's multi-threaded capacity was not measured (one thread on one core; at 2,000 requests/s the cache used about 5% of a core) | The A/B shows "not slower" and 20% less memory per key, not the throughput gain that is the usual reason to choose Dragonfly; a capacity test needs many cores and a cache-level load generator | I2 Phase 7 |
 | The optional Redis budget ledger was not moved between tiers live | Moving it is a config change per instance; with several instances two servers could hold budget keys at once, so all instances must move together (the guard then reloads every campaign from PostgreSQL). The SQL ledger, the default, is unaffected | I2 Phase 7 |
 | `kv.py compare` reports TTL differences for copies made by dual writes | Each tier's fill draws its own TTL jitter, so under `BOTH` TTLs differ by design (27,221 of 36,443 keys in the drill); only values and key sets are meaningful there. A `--no-ttl` option would make that explicit | I2 Phase 7 |
-| Drills with the app on the host send k6 through Docker Desktop's host port proxy | 57 `dial: i/o timeout` failures in the switch drill (one window INVALID), none reaching the app; cause [UNVERIFIED]. Drills should run the app in a container, as Phase 8's measured runs do | I2 Phase 7 → Phase 8 |
+| Rows written with server-clock timestamps (plain CQL, a buggy tool) can only be fixed by rebuilding ScyllaDB (TRUNCATE + backfill) | Their cells beat every versioned repair; a targeted fix needs a tombstone purge, which did not happen on this version (row above). Prevention (CQL roles: only the migration's writers may write) is not set up locally | I2 Phase 8 |
+| Under +500 ms ScyllaDB latency the old read path collapsed far beyond the expected concurrency (k6 p99 18.9 s, 223/s); with the 50 ms timeout p99 is about 3x the timeout (149 ms) | Both causes [UNVERIFIED] (thread dumps under the fault would show where requests wait); a circuit breaker on ScyllaDB reads stays an option | I2 Phase 8 |
+| `entitlement_store_new_connected` means "has a session", not "can reach ScyllaDB" (it stayed 1 for a 120 s outage) | A dashboard reader can be misled; the failed-writes and outbox panels show an outage. A reachability probe would be clearer | I2 Phase 8 |
+| `backfill.durability-window` (15 s) is tied to ScyllaDB's `commitlog_sync_period_in_ms` (10 s) | A changed sync period needs a changed window; nothing checks the two together | I2 Phase 8 |

@@ -1,65 +1,51 @@
 # Handoff
 
-**Status (2026-12-02, 22:45 IST):** Initiative 1 done; Initiative 2 Phases 1-7 done; **Initiative 2, Phase 8 ("Failure
-drills") IN PROGRESS** (the user said "go"). After Phase 8: finish its HANDBOOK section, write the Initiative 2
-retrospective, run the full suite, update "Start here", STOP for the user (do not start Initiative 3a without "go").
+**Status (2026-12-03):** Initiative 1 and Initiative 2 (Phases 1-8) are done; the Initiative 2 retrospective is at the
+end of the Phase 8 section of `docs/HANDBOOK.md`. **Waiting for the user's "go"** before Initiative 3a (data
+pipelines). Ask before the stretch modules 3b and 3c. Initiative 4 comes after 3a.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
-Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (section "Initiative 2, Phase 8: Failure drills" after Phase 7,
-with `> WORK IN PROGRESS` raw notes under "Wrong assumptions" and "Errors"; they must be turned into the final fixed
-subheadings). Data: `docs/data/i2-phase-8-*`.
+Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
+the "Initiative 1 completion audit"; Glossary; Open issues last). Data: `docs/data/` (`i2-phase-8-*` for this phase).
 
-**Phase 8 so far** (all pushed to origin/main; CI green at bd6f940, later pushes to check with `gh run list`):
-- cf4af1e `infra/drills/` harness: `build.sh` (worktree build of HEAD + app image tagged with the commit; prints
-  exports), `lib.sh` (app in its Compose container, k6 on the Compose network, toolkit in a pinned container,
-  toxiproxy helpers, parity-sample on the host), Compose: app gets `SCYLLA_CONTACT_POINTS` (`APP_SCYLLA`), service
-  `toxiproxy` (profile `faults`, ghcr.io/shopify/toxiproxy:2.12.0, API 127.0.0.1:8474); `metrics.py window` reports
-  evaluate p50/p99/p99.9.
-- Drill 1 `backfill_store_kill.sh`: found acknowledged-write loss behind the checkpoint (46 rows) -> d26b193 safe resume
-  point (`backfill.durability-window` 15 s, CQL V3 + migrator's idempotent `ALTER TABLE ... ADD`), bd6f940 SIGTERM hook
-  waits for the RESULT line + coverage tests. After-run (d26b193) PASS. Part A (source under 1,000/s load): evaluate
-  p99 1.34 ms none / 1.45 ms at 20,000 rows/s / 2.59 ms unlimited (~99k rows/s); PostgreSQL CPU 2.5% / 5.2% / 14.8%.
-- Drill 2 `dualwrite_faults.sh` (+ dashboard panels, 3990f63): link cut -> dashboard/alert showed it, outbox drained
-  11.3 s after; half-success bug (PostgreSQL never caught up under DUAL_NEW_PRIMARY) -> da42483 `catchUpOld`.
-- Drill 3 `corrupt_rows.sh`: invalid row (version 0) crashed scan + reconcile; reconcile copied a corrupt row into
-  PostgreSQL -> 3bb8c53 `INVALID_IN_NEW` class, `ReconcileJob.Directions` (+ `--reconcile.to-old`), rebuild = TRUNCATE +
-  backfill.
-- Evidence before the fixes: `docs/data/i2-phase-8-drill{1,2,3}-*-before-fix-2026-12-02.txt`; drill 1 after:
-  `i2-phase-8-drill1-backfill-store-kill-2026-12-02.txt`.
+**State of the code** (full `mvn -B clean verify` at fc4a2cd in a clean worktree: see the HANDBOOK status line for
+counts and coverage):
+- `migration-core`: `EntitlementRow` (IllegalArgumentException for every invalid row), `RowComparison` (6 classes incl.
+  `INVALID_IN_NEW`), `ScyllaEntitlementStore` (`find(userId, timeout)`), CQL V1-V3 (V3: backfill safe point), the
+  migrator (idempotent `ALTER TABLE ks.t ADD (...)`).
+- `discount-service` (Flyway V1-V13): `Entitlement.updatedAt` at microseconds; `catchUpOld` (DUAL_NEW_PRIMARY retry
+  completes PostgreSQL); `dual-write.read-timeout` 50 ms for request-path ScyllaDB reads; shadow "not connected" =
+  `skipped{reason=not_connected}`.
+- `migration-toolkit`: backfill resumes from a safe point >= `backfill.durability-window` (15 s) old; the SIGTERM hook
+  waits for the RESULT line; reconcile repairs follow the write strategy (`Directions`, `--reconcile.to-old=true`
+  override); parity readers report unmappable rows as `INVALID_IN_NEW`.
+- `infra/drills/`: `build.sh <dir> [commit]`, `lib.sh`, drills `backfill_store_kill.sh`, `dualwrite_faults.sh`,
+  `corrupt_rows.sh`, `cutover_rollback.sh`. Compose: `toxiproxy` (profile `faults`), app `SCYLLA_CONTACT_POINTS`
+  (`APP_SCYLLA`). Dashboard `migration-parity` has dual-write and outbox panels.
+- CI (`.github/workflows/ci.yml`) green through 09ba540; check later pushes with `gh run list`.
 
-**Uncommitted in the working tree (the next step, tested: discount-service 207 unit + DualWriteIT/ReadCutoverIT green):**
-read path fixes: `dual-write.read-timeout` 50 ms (`DualWriteProperties`, `application.yml`), `ScyllaEntitlementStore.find(
-userId, Duration)`, `ReadCutover` uses it for served and shadow reads; `StoreShadow` counts "not connected" as
-`skipped{reason=not_connected}` (queue full = `reason=queue_full`); tests updated. Plus `infra/drills/cutover_rollback.sh`
-(drill 4: rollback at 1/10/50/100% under load, write-strategy rollback from DUAL_NEW_PRIMARY, slow ScyllaDB +500 ms).
+**How to run drills:** `eval "$(infra/drills/build.sh <scratch>/wt)"`, then run `<scratch>/wt/infra/drills/<drill>.sh
+<new-run-name>` (never edit a script while bash runs it; a run name must be new: event IDs are deduplicated). Drills
+start from and return to the baseline switches and restore them on failure (drills 2 and 4).
 
-**Next actions:**
-1. Drill 4 "before" dev run was started at 22:45 on 3bb8c53 (`infra/drills/results/rollback/before-1` in the scratchpad
-   dev copy). Save its drill.txt to `docs/data/i2-phase-8-drill4-rollback-before-fix-2026-12-02.txt`.
-2. Commit the read-path fix + drill 4 script; push; check CI.
-3. Recorded runs on the final commit from the worktree (`eval "$(infra/drills/build.sh <scratch>/wt)"`, then run
-   `<scratch>/wt/infra/drills/<drill>.sh <run>`): drill 4 (after the read-timeout fix), drill 2 and drill 3 (after their
-   fixes). Save each drill.txt to `docs/data/i2-phase-8-drill<n>-...-2026-12-02.txt`.
-4. Full `mvn -B clean verify` in a worktree + Python tests + promtool; record counts and coverage.
-5. HANDBOOK: final Phase 8 section (all fixed subheadings; Measurements with commands/hardware/date), the Initiative 2
-   retrospective after Phase 8, Open issues (close: shadow not-connected, read timeout, host port proxy, backfill rate
-   limit vs live source; add new ones), Glossary terms (safe point, durability window, half-success, INVALID_IN_NEW),
-   "Start here" status table + architecture lines. Then overwrite this HANDOFF and STOP for the user (3-5 lines).
+**Local stack** (2026-12-03): postgres (5,599,962 SYNTHETIC rows, Flyway V13; drill event versions up to about
+94,005,004: later events use `max(version) + 1`), ScyllaDB equal to PostgreSQL (CQL V3; final parity-scan PASS of
+drill 2 run-2), redis, dragonfly, kafka, prometheus, grafana running; app and toxiproxy stopped. Baseline switches:
+OLD_ONLY, new-store-reads 0% shadow off, cache-writes REDIS_ONLY. Tombstones exist for stray IDs `drill-*`,
+`drill8-*-stray-*` (never reuse). Never `down -v`. Do not commit the user's `.vscode/settings.json`. The laptop ran
+on battery for drills 3-4 and the final runs (recorded in the data files).
 
-**Rules learned this phase:** never edit a drill script while bash runs it (bash reads scripts by offset): dev runs
-use `<scratch>/devrun.sh <drill>.sh <run>` (rsync copy without .git, code=dev-copy), recorded runs use the worktree.
-Do not run Testcontainers while a drill runs (8 GB Docker VM). A partial Maven build needs `-Djacoco.skip=true`.
+**Build outside VS Code's reach:** tests on a scratchpad copy (`rsync ... --exclude target --exclude .git` then `mvn`),
+drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
+while a drill runs (8 GB Docker VM).
 
-**Local stack now:** postgres (5,599,962 SYNTHETIC rows, Flyway V13; users usr-0100001..0130100 carry versions 90M+,
-usr-0200001..05 91M+; drill 4 uses usr-0300001..0305000 at 92M+), ScyllaDB (CQL V3 applied; equal to PostgreSQL after
-each drill's final scan), redis, dragonfly, kafka, prometheus, grafana; toxiproxy started/stopped by drills. Baseline
-switches: OLD_ONLY, new-store-reads 0% shadow off, cache-writes REDIS_ONLY. Never `down -v`. Do not commit
-`.vscode/settings.json` (the user's).
+**Next action:** wait for "go". On "go": read Initiative 3 (3a) in `docs/PLAN.md`, add its first phase section to the
+HANDBOOK with a `> WORK IN PROGRESS` marker, and follow the loop (announce, build, test, commit, push, CI green).
 
 **Run and test.**
 ```
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)
-mvn -B clean verify          # in a worktree; log to a file and grep it
+mvn -B clean verify          # log to a file and grep it; never pipe mvn into head
 python3 -m unittest discover -s discount-service/analysis -v
 docker run --rm --entrypoint promtool -v "$PWD/infra/prometheus:/etc/prometheus:ro" prom/prometheus:v3.5.0 test rules /etc/prometheus/rules_test.yml
 ```

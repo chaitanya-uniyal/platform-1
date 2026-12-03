@@ -1,0 +1,55 @@
+# I2 Phase 8, drill 3, AFTER the fixes: infra/drills/corrupt_rows.sh run-1, 2026-12-03 10:16-10:30 IST, committed code c975757
+# run from its git worktree. Apple M4 (10 cores), 16 GB, Docker Desktop 29.9.3 (8 GB VM), on battery. 5,599,962 SYNTHETIC
+# entitlements. The scan found exactly the 10 corrupted users; usr-3878321 (version 1 lowered to 0) came out as
+# invalid_in_new where this script expected stale_in_new: the expectation was wrong (fixed in fc4a2cd), not the checker.
+
+DRILL 10:19:53 drill corrupt run run-1: code c975757 image platform1/discount-service:c975757 (revision c975757) harness_dirty=0
+DRILL 10:19:53 host Apple M4, 10 cores, 16 GB; Docker 29.9.3; Battery Power
+DRILL 10:21:48 scan-0-gate exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] seconds=111
+DRILL 10:21:54 1. corrupted 10 rows in ScyllaDB (plain CQL, server-clock timestamps):
+  drill8-run-1-stray-1 missing_in_old
+  drill8-run-1-stray-2 missing_in_old
+  drill8-run-1-stray-3 missing_in_old
+  usr-0135405 missing_in_new
+  usr-0196800 same_version_different
+  usr-0422278 same_version_different
+  usr-2429131 missing_in_new
+  usr-3663919 same_version_different
+  usr-3878321 stale_in_new
+  usr-4677683 newer_in_new
+DRILL 10:21:59 1. cell timestamps now, e.g. usr-3878321: writetime(version)= 1796273512656260  (a real write uses its version, 1)
+DRILL 10:23:58 scan-1-corrupt exit=1 RESULT parity-scan verdict=FAIL keysOld=5599962 keysNew=5599963 mismatches=10 [missing_in_new=2 stale_in_new=0 newer_in_new=1 same_version_different=3 missing_in_old=3 invalid_in_new=1] transient=0 unchecked=0 suspects=[missing_in_new=2 stale_in_new=0 newer_in_new=1 same_version_different=3 missing_in_old=3 invalid_in_new=1] seconds=115
+DRILL 10:23:58 2. parity-scan exit 1 (1 = FAIL expected)
+DRILL 10:23:58 2. NOT exactly the corrupted rows (diff in scan-diff.txt):
+  9c9
+  < usr-3878321 stale_in_new
+  ---
+  > usr-3878321 invalid_in_new
+DRILL 10:25:07 reconcile exit=1 RESULT reconcile scanned=5599962 equal=5599955 missingInNew=2 staleInNew=0 newerInNew=1 sameVersionDifferent=3 invalidInNew=1 repairedNew=0 repairedOld=0 unrepairable=2 notRepaired=2 strategy=OLD_ONLY dryRun=false
+repair did not take (still MISSING_IN_NEW): usr-0135405
+same version, different content (not repaired): postgres=EntitlementRow[userId=usr-0196800, firstOrderEligible=false, repeatTier=BRONZE, version=6, updatedAt=2026-11-30T17:48:15.782703Z] scylla=EntitlementRow[userId=usr-0196800, firstOrderEligible=false, repea
+same version, different content (not repaired): postgres=EntitlementRow[userId=usr-0422278, firstOrderEligible=false, repeatTier=BRONZE, version=2, updatedAt=2026-09-06T10:47:51.494Z] scylla=EntitlementRow[userId=usr-0422278, firstOrderEligible=false, repeatTi
+repair did not take (still MISSING_IN_NEW): usr-2429131
+same version, different content (not repaired): postgres=EntitlementRow[userId=usr-3663919, firstOrderEligible=false, repeatTier=BRONZE, version=1, updatedAt=2025-12-09T07:04:10.123Z] scylla=EntitlementRow[userId=usr-3663919, firstOrderEligible=true, repeatTie
+ScyllaDB row is not a valid entitlement (not repaired): usr-3878321 postgres=EntitlementRow[userId=usr-3878321, firstOrderEligible=false, repeatTier=BRONZE, version=1, updatedAt=2025-04-10T04:41:51.609Z]
+ScyllaDB is AHEAD of the source of truth under OLD_ONLY (not repaired: a write PostgreSQL never saw, or one from a DUAL_NEW_PRIMARY period: check, then --reconcile.to-old=true): postgres=EntitlementRow[userId=usr-4677683, firstOrderEligible=false, repeatTier=B
+DRILL 10:25:11 3. after reconcile, per user (pg | scylla):
+  reconciled drill8-run-1-stray-1 | pg:  | scylla:  drill8-run-1-stray-1 | True | NONE | 1 | 2026-12-02 12:00:00.000000+0000 | 1796273514110509 | 1796273514110509
+  reconciled drill8-run-1-stray-2 | pg:  | scylla:  drill8-run-1-stray-2 | True | NONE | 1 | 2026-12-02 12:00:00.000000+0000 | 1796273514452446 | 1796273514452446
+  reconciled drill8-run-1-stray-3 | pg:  | scylla:  drill8-run-1-stray-3 | True | NONE | 1 | 2026-12-02 12:00:00.000000+0000 | 1796273514799463 | 1796273514799463
+  reconciled usr-0135405 | pg: usr-0135405 false SILVER 3 2026-08-23 18:28:13.904+00 | scylla: 
+  reconciled usr-0196800 | pg: usr-0196800 false BRONZE 6 2026-11-30 17:48:15.782703+00 | scylla:  usr-0196800 | False | BRONZE | 6 | 2020-01-01 00:00:00.000000+0000 | 6 | 6
+  reconciled usr-0422278 | pg: usr-0422278 false BRONZE 2 2026-09-06 10:47:51.494+00 | scylla:  usr-0422278 | False | GOLD | 2 | 2026-09-06 10:47:51.494000+0000 | 2 | 1796273511569874
+  reconciled usr-2429131 | pg: usr-2429131 false BRONZE 2 2026-05-10 23:10:47.873+00 | scylla: 
+  reconciled usr-3663919 | pg: usr-3663919 false BRONZE 1 2025-12-09 07:04:10.123+00 | scylla:  usr-3663919 | True | BRONZE | 1 | 2025-12-09 07:04:10.123000+0000 | 1 | 1
+  reconciled usr-3878321 | pg: usr-3878321 false BRONZE 1 2025-04-10 04:41:51.609+00 | scylla:  usr-3878321 | False | BRONZE | 0 | 2025-04-10 04:41:51.609000+0000 | 1796273512656260 | 1
+  reconciled usr-4677683 | pg: usr-4677683 false BRONZE 2 2026-02-25 08:39:39.074+00 | scylla:  usr-4677683 | False | BRONZE | 1002 | 2026-02-25 08:39:39.074000+0000 | 1796273513035967 | 2
+DRILL 10:25:11 3. PostgreSQL rows changed by reconcile: 0
+DRILL 10:27:15 scan-2-reconciled exit=1 RESULT parity-scan verdict=FAIL keysOld=5599962 keysNew=5599963 mismatches=10 [missing_in_new=2 stale_in_new=0 newer_in_new=1 same_version_different=3 missing_in_old=3 invalid_in_new=1] transient=0 unchecked=0 suspects=[missing_in_new=2 stale_in_new=0 newer_in_new=1 same_version_different=3 missing_in_old=3 invalid_in_new=1] seconds=119
+DRILL 10:27:15 3. parity-scan after reconcile: exit 1; still reported: drill8-run-1-stray-1 missing_in_old drill8-run-1-stray-2 missing_in_old drill8-run-1-stray-3 missing_in_old usr-0135405 missing_in_new usr-0196800 same_version_different usr-0422278 same_version_different usr-2429131 missing_in_new usr-3663919 same_version_different usr-3878321 invalid_in_new usr-4677683 newer_in_new
+DRILL 10:27:17 4. ScyllaDB entitlements TRUNCATED (data and tombstones); rebuilding from PostgreSQL
+DRILL 10:28:24 rebuild exit=0 RESULT backfill job=drill8-run-1-rebuild outcome=DONE rowsCopiedTotal=5599962 pagesTotal=5600 rowsThisRun=5599962 pagesThisRun=5600 pageRetries=0 seconds=63 rowsPerSecond=88174 lastKey='usr-5000000'
+DRILL 10:28:24 4. rebuilt in 67.6 s
+DRILL 10:30:23 scan-3-final exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] seconds=114
+DRILL 10:30:23 4. final parity-scan exit 0 (0 = PASS)
+DRILL 10:30:23 done: strategy=OLD_ONLY new-store-reads=0%/shadow=false cache-writes=REDIS_ONLY

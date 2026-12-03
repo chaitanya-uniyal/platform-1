@@ -1,0 +1,45 @@
+# I2 Phase 8, drill 4, AFTER the fixes: infra/drills/cutover_rollback.sh run-1, 2026-12-03 09:25-09:38 IST, committed code
+# 09ba540 (50 ms ScyllaDB read timeout, shadow not-connected = skip, microsecond updatedAt) run from its git worktree.
+# Apple M4 (10 cores), 16 GB, Docker Desktop 29.9.3 (8 GB VM), ON BATTERY (63%), Low Power Mode off; the laptop had
+# slept overnight before the run. k6 500/s open model, Zipf s=1.0 over 5,000,000 SYNTHETIC users; 5,000 SYNTHETIC events.
+
+DRILL 09:25:24 drill rollback run run-1: code 09ba540 image platform1/discount-service:09ba540 (revision 09ba540) harness_dirty=0
+DRILL 09:25:24 host Apple M4, 10 cores, 16 GB; Docker 29.9.3; Battery Power
+DRILL 09:25:25 fault proxy ready: toxiproxy:9142 -> scylla:9042
+DRILL 09:25:36 app ready: platform1/discount-service:09ba540, ScyllaDB at toxiproxy:9142
+DRILL 09:27:40 scan-0-gate exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] seconds=112
+DRILL 09:27:40 0. gate PASS recorded; DUAL_OLD_PRIMARY
+DRILL 09:28:16 0. JVM warmed (30 s at 500/s, reads 0%, not measured)
+DRILL 09:28:23 1. new-store-reads 1% (shadow on)
+DRILL 09:29:09 rb-1: last ScyllaDB-served read 5.1 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 09:29:09 rb-1: reads_postgres=10292 reads_scylla=79 scylla_share=0.76% fallback_not_connected=5 fallback_error=0 shadow_comparisons=10066 shadow_mismatches=[] shadow_errors=0 shadow_skipped=305 http_5xx=0 evaluate=22502 evaluate_p50_ms=0.27 evaluate_p99_ms=3.31 evaluate_p999_ms=14.68
+DRILL 09:29:09 rb-1: k6 RESULT run=drill-rb-1 mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.35 p90=0.91 p95=1.76 p99=4.45 p99.9=19.60 max=27.93|RESULT throughput=500.02/s (count / 40 s) requests=20001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 09:29:16 1. new-store-reads 10% (shadow on)
+DRILL 09:30:02 rb-10: last ScyllaDB-served read 5.2 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 09:30:03 rb-10: reads_postgres=8862 reads_scylla=787 scylla_share=8.16% fallback_not_connected=0 fallback_error=0 shadow_comparisons=9649 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=22502 evaluate_p50_ms=0.24 evaluate_p99_ms=2.18 evaluate_p999_ms=7.69
+DRILL 09:30:03 rb-10: k6 RESULT run=drill-rb-10 mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.34 p90=0.70 p95=1.22 p99=4.17 p99.9=18.16 max=31.32|RESULT throughput=500.02/s (count / 40 s) requests=20001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 09:30:10 1. new-store-reads 50% (shadow on)
+DRILL 09:30:56 rb-50: last ScyllaDB-served read 2.0 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 09:30:56 rb-50: reads_postgres=6310 reads_scylla=3668 scylla_share=36.76% fallback_not_connected=0 fallback_error=0 shadow_comparisons=9978 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=22502 evaluate_p50_ms=0.24 evaluate_p99_ms=2.23 evaluate_p999_ms=6.33
+DRILL 09:30:56 rb-50: k6 RESULT run=drill-rb-50 mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.33 p90=0.68 p95=1.19 p99=3.89 p99.9=11.36 max=40.68|RESULT throughput=500.02/s (count / 40 s) requests=20001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 09:31:03 1. new-store-reads 100% (shadow on)
+DRILL 09:31:49 rb-100: last ScyllaDB-served read 3.9 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 09:31:49 rb-100: reads_postgres=3356 reads_scylla=7212 scylla_share=68.24% fallback_not_connected=0 fallback_error=0 shadow_comparisons=10568 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=22501 evaluate_p50_ms=0.28 evaluate_p99_ms=2.48 evaluate_p999_ms=9.60
+DRILL 09:31:49 rb-100: k6 RESULT run=drill-rb-100 mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.37 p90=0.71 p95=1.14 p99=4.28 p99.9=13.35 max=52.70|RESULT throughput=500.00/s (count / 40 s) requests=20000 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 09:32:03 2. reads 100%, strategy DUAL_NEW_PRIMARY (ScyllaDB is the source of truth)
+DRILL 09:32:50 2. 5000 events processed in 0.1 s after the load window
+DRILL 09:32:50 2. under DUAL_NEW_PRIMARY: reads_postgres=0 reads_scylla=10215 scylla_share=100.00% fallback_not_connected=0 fallback_error=0 shadow_comparisons=10215 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=22502 evaluate_p50_ms=0.29 evaluate_p99_ms=2.96 evaluate_p999_ms=11.28 | k6 RESULT run=drill-2-new-primary mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.36 p90=0.68 p95=1.19 p99=3.80 p99.9=13.68 max=32.21|RESULT throughput=500.02/s (count / 40 s) requests=20001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 09:32:57 2. strategy back to DUAL_OLD_PRIMARY (PostgreSQL is the source of truth again)
+DRILL 09:33:43 rb-strategy: last ScyllaDB-served read 4.5 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 09:33:43 rb-strategy: reads_postgres=3202 reads_scylla=6114 scylla_share=65.63% fallback_not_connected=0 fallback_error=0 shadow_comparisons=9316 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=22502 evaluate_p50_ms=0.20 evaluate_p99_ms=2.15 evaluate_p999_ms=8.09
+DRILL 09:33:43 rb-strategy: k6 RESULT run=drill-rb-strategy mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.29 p90=0.68 p95=1.13 p99=4.50 p99.9=31.71 max=69.43|RESULT throughput=500.02/s (count / 40 s) requests=20001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 09:35:36 scan-2-after-new-primary exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] seconds=109
+DRILL 09:35:37 2. parity-scan after the write-strategy rollback: exit 0 (0 = PASS); reported: 
+DRILL 09:36:20 3. 50%, ScyllaDB at normal speed: reads_postgres=3355 reads_scylla=3444 scylla_share=50.65% fallback_not_connected=0 fallback_error=0 shadow_comparisons=6799 shadow_mismatches=[] shadow_errors=0 shadow_skipped=0 http_5xx=0 evaluate=17502 evaluate_p50_ms=0.17 evaluate_p99_ms=1.64 evaluate_p999_ms=6.00 | k6 RESULT run=drill-3-fast mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.23 p90=0.55 p95=0.74 p99=2.82 p99.9=8.00 max=13.93|RESULT throughput=500.03/s (count / 30 s) requests=15001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 09:36:20 3. ScyllaDB SLOW: +500 ms on every response to the app (toxiproxy)
+DRILL 09:36:57 3. 50%, ScyllaDB slow: reads_postgres=6790 reads_scylla=3424 scylla_share=33.52% fallback_not_connected=0 fallback_error=3424 shadow_comparisons=0 shadow_mismatches=[] shadow_errors=710 shadow_skipped=5088 http_5xx=0 evaluate=17502 evaluate_p50_ms=0.17 evaluate_p99_ms=151.96 evaluate_p999_ms=200.46 | k6 RESULT run=drill-3-slow mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.25 p90=103.45 p95=128.78 p99=148.71 p99.9=203.78 max=258.44|RESULT throughput=500.03/s (count / 30 s) requests=15001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 09:37:43 rb-slow: last ScyllaDB-served read 2.6 s after the rollback UPDATE (polled every 0.5 s)
+DRILL 09:37:43 rb-slow: reads_postgres=8882 reads_scylla=2503 scylla_share=21.99% fallback_not_connected=0 fallback_error=2503 shadow_comparisons=0 shadow_mismatches=[] shadow_errors=919 shadow_skipped=7960 http_5xx=0 evaluate=22502 evaluate_p50_ms=0.17 evaluate_p99_ms=146.29 evaluate_p999_ms=157.98
+DRILL 09:37:43 rb-slow: k6 RESULT run=drill-rb-slow mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.25 p90=58.72 p95=105.10 p99=143.76 p99.9=155.91 max=302.44|RESULT throughput=500.02/s (count / 40 s) requests=20001 failed_rate=0 dropped=0 checks_rate=1 vus_max=400|RESULT k6 validity=VALID
+DRILL 09:37:43 3. ScyllaDB back to normal speed
+DRILL 09:37:54 done: strategy=OLD_ONLY new-store-reads=0%/shadow=false cache-writes=REDIS_ONLY
