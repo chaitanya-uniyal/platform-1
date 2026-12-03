@@ -1,0 +1,35 @@
+# Initiative 2 completion audit, drill 5 (infra/drills/flip_decommission.sh run-1). SYNTHETIC data (5,599,962 entitlements).
+# Command: eval "$(infra/drills/build.sh <dir>)"; caffeinate -i infra/drills/flip_decommission.sh run-1   (defaults: WINDOW='2 minutes', EVENTS=2000, K6_RATE=500)
+# Hardware: Apple M4 (10 cores), 16 GB, Docker Desktop 29.9.3 (8 GB VM), on battery. Date 2026-12-03 (IST).
+# run-1 FAILED at step 3 (a 7 s sleep was shorter than the strategy's propagation; fixed in V15 + the drill, see HANDBOOK); its cleanup walked back to the baseline.
+
+DRILL 20:51:54 drill decommission run run-1: code 13dbe40 image platform1/discount-service:13dbe40 (revision 13dbe40) harness_dirty=0
+DRILL 20:51:54 host Apple M4, 10 cores, 16 GB; Docker 29.9.3; Battery Power
+DRILL 20:52:00 0. safety copy: pg_dump of entitlements,  60M; rows 5599962
+DRILL 20:52:11 app ready: platform1/discount-service:13dbe40, ScyllaDB at scylla:9042
+DRILL 20:52:11    Flyway at V14; window 24 hours, retention 30 days
+DRILL 20:54:18 scan-0-gate exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 seconds=116
+DRILL 20:54:26    strategy=DUAL_OLD_PRIMARY new-store-reads=100%/shadow=false cache-writes=REDIS_ONLY
+DRILL 20:54:33 1. the flip: strategy=DUAL_NEW_PRIMARY new-store-reads=100%/shadow=false cache-writes=REDIS_ONLY
+DRILL 20:54:33    refused as expected (NEW_ONLY at once, shipped window): ERROR:  NEW_ONLY: DUAL_NEW_PRIMARY since 2026-12-03 15:24:26.353916+00, and the safety window is 24:00:00; allowed from 2026-12-04 15:24:26.353916+00
+DRILL 20:54:53    batch a: 2000 events, all processed in 17.1 s
+DRILL 20:54:54    batch a (both stores written, ScyllaDB first): usr-0400001 postgres=93005005 scylla=93005005; usr-0402000 postgres=93007004 scylla=93007004 (event versions 93005005..93007004)
+DRILL 20:54:54    refused as expected (NEW_ONLY inside the window): ERROR:  NEW_ONLY: DUAL_NEW_PRIMARY since 2026-12-03 15:24:26.353916+00, and the safety window is 00:02:00; allowed from 2026-12-03 15:26:26.353916+00
+DRILL 20:55:39    k6 during the window: RESULT run=drill-flip mode=steady rate=500/s users=5000000 zipf_s=1|RESULT client latency ms (measure, exact): p50=0.59 p90=353.77 p95=577.17 p99=755.86 p99.9=6341.15 max=7350.80|RESULT throughput=495.35/s (count / 60 s) requests=29721 failed_rate=0 dropped=280 checks_rate=1 vus_max=942|RESULT k6 validity=INVALID reason=dropped_iterations=280
+DRILL 20:57:48 scan-1-window exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 seconds=124
+DRILL 20:57:56    NEW_ONLY accepted 209 s after the flip: strategy=NEW_ONLY new-store-reads=100%/shadow=false cache-writes=REDIS_ONLY; behind_since=2026-12-03 15:27:49.090686+00 written_again_at=- deleted_at=- deleted_snapshot=-
+DRILL 20:57:59    batch b: 2000 events, all processed in 1.2 s
+DRILL 20:58:00    batch b under NEW_ONLY: usr-0402001 postgres=3 scylla=93007005; usr-0404000 postgres=2 scylla=93009004 (event versions 93007005..93009004)
+DRILL 20:58:07 2. rollback rehearsal: strategy=DUAL_NEW_PRIMARY new-store-reads=100%/shadow=false cache-writes=REDIS_ONLY; behind_since=2026-12-03 15:27:49.090686+00 written_again_at=2026-12-03 15:28:00.150226+00 deleted_at=- deleted_snapshot=-
+DRILL 20:58:07    refused as expected (reads to 0% right after NEW_ONLY): ERROR:  new-store-reads rollout_pct 0: PostgreSQL missed the writes made under NEW_ONLY (from 2026-12-03 15:27:49.090686+00); it is written again since 2026-12-03 15:28:00.150226+00: run reconcile, then a parity-scan that PASSes
+DRILL 20:59:20 reconcile-2 exit=0 RESULT reconcile scanned=5599962 equal=5597962 missingInNew=0 staleInNew=0 newerInNew=2000 sameVersionDifferent=0 invalidInNew=0 repairedNew=0 repairedOld=2000 unrepairable=0 notRepaired=0 strategy=DUAL_NEW_PRIMARY dryRun=false
+DRILL 20:59:20    PostgreSQL rows of batch b at the event's version after reconcile: 2000 of 2000
+DRILL 21:01:24 scan-2 exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 seconds=119
+DRILL 21:01:24    behind_since=- written_again_at=- deleted_at=- deleted_snapshot=-
+DRILL 21:01:24    the rollback to 0% is accepted now (run in a transaction that was rolled back)
+DRILL 21:01:34    batch c: 2000 events, all processed in 1.2 s
+DRILL 21:01:34 FAILED: PostgreSQL got NEW_ONLY writes
+DRILL 21:01:34 walking back after the failure: behind_since=2026-12-03 15:31:24.781089+00 written_again_at=- deleted_at=- deleted_snapshot=-
+DRILL 21:02:57 cleanup-reconcile exit=0 RESULT reconcile scanned=5599962 equal=5597963 missingInNew=0 staleInNew=0 newerInNew=1999 sameVersionDifferent=0 invalidInNew=0 repairedNew=0 repairedOld=1999 unrepairable=0 notRepaired=0 strategy=DUAL_NEW_PRIMARY dryRun=false
+DRILL 21:04:58 cleanup-scan exit=0 RESULT parity-scan verdict=PASS keysOld=5599962 keysNew=5599962 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 seconds=116
+DRILL 21:05:01 restored the baseline after a failure: strategy=OLD_ONLY new-store-reads=0%/shadow=false cache-writes=REDIS_ONLY

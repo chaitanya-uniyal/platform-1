@@ -1,36 +1,40 @@
 # Handoff
 
-**Status (2026-12-03):** Initiative 1 and Initiative 2 (Phases 1-8) are done; the Initiative 2 retrospective is at the
-end of the Phase 8 section of `docs/HANDBOOK.md`. **Waiting for the user's "go"** before Initiative 3a (data
+**Status (2026-12-03):** Initiative 1 and Initiative 2 (Phases 1-8) are done, and so is the Initiative 2 completion
+audit (section "Initiative 2 completion audit" after the I2 retrospective: 46 of 49 VERIFIED, 3 PARTIAL; plan steps 7
+and 8 built and run live as drill 5). **Waiting for the user's "go"** before Initiative 3a (data
 pipelines). Ask before the stretch modules 3b and 3c. Initiative 4 comes after 3a.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
 the "Initiative 1 completion audit"; Glossary; Open issues last). Data: `docs/data/` (`i2-phase-8-*` for this phase).
 
-**State of the code** (full `mvn -B clean verify` at fc4a2cd in a clean worktree: see the HANDBOOK status line for
+**State of the code** (full `mvn -B clean verify` at aef2098 in a clean worktree: see the HANDBOOK status line for
 counts and coverage):
 - `migration-core`: `EntitlementRow` (IllegalArgumentException for every invalid row), `RowComparison` (6 classes incl.
   `INVALID_IN_NEW`), `ScyllaEntitlementStore` (`find(userId, timeout)`), CQL V1-V3 (V3: backfill safe point), the
   migrator (idempotent `ALTER TABLE ks.t ADD (...)`).
-- `discount-service` (Flyway V1-V13): `Entitlement.updatedAt` at microseconds; `catchUpOld` (DUAL_NEW_PRIMARY retry
+- `discount-service` (Flyway V1-V15; V14 = the flip's safety window, "old store behind" state, snapshot registry,
+  TRUNCATE guard, undeletable switch rows; V15 = `switch-propagation` 30 s): `Entitlement.updatedAt` at microseconds; `catchUpOld` (DUAL_NEW_PRIMARY retry
   completes PostgreSQL); `dual-write.read-timeout` 50 ms for request-path ScyllaDB reads; shadow "not connected" =
   `skipped{reason=not_connected}`.
 - `migration-toolkit`: backfill resumes from a safe point >= `backfill.durability-window` (15 s) old; the SIGTERM hook
   waits for the RESULT line; reconcile repairs follow the write strategy (`Directions`, `--reconcile.to-old=true`
   override); parity readers report unmappable rows as `INVALID_IN_NEW`.
-- `infra/drills/`: `build.sh <dir> [commit]`, `lib.sh`, drills `backfill_store_kill.sh`, `dualwrite_faults.sh`,
-  `corrupt_rows.sh`, `cutover_rollback.sh`. Compose: `toxiproxy` (profile `faults`), app `SCYLLA_CONTACT_POINTS`
+- `migration-toolkit` `decommission/`: `decommission-snapshot`, `-delete --decommission.snapshot-id=N`, `-restore`,
+  `-purge --decommission.snapshot-id=N` (`--decommission.snapshot-dir`).
+- `infra/drills/`: `build.sh <dir> [commit]`, `lib.sh` (`TOOLKIT_MOUNT`), drills `backfill_store_kill.sh`,
+  `dualwrite_faults.sh`, `corrupt_rows.sh`, `cutover_rollback.sh`, `flip_decommission.sh` (drill 5, about 17 min). Compose: `toxiproxy` (profile `faults`), app `SCYLLA_CONTACT_POINTS`
   (`APP_SCYLLA`). Dashboard `migration-parity` has dual-write and outbox panels.
-- CI (`.github/workflows/ci.yml`) green through 09ba540; check later pushes with `gh run list`.
+- CI (`.github/workflows/ci.yml`): check the latest pushes with `gh run list`.
 
 **How to run drills:** `eval "$(infra/drills/build.sh <scratch>/wt)"`, then run `<scratch>/wt/infra/drills/<drill>.sh
 <new-run-name>` (never edit a script while bash runs it; a run name must be new: event IDs are deduplicated). Drills
-start from and return to the baseline switches and restore them on failure (drills 2 and 4).
+start from and return to the baseline switches and restore them on failure (drills 2, 4 and 5).
 
-**Local stack** (2026-12-03): postgres (5,599,962 SYNTHETIC rows, Flyway V13; drill event versions up to about
-94,005,004: later events use `max(version) + 1`), ScyllaDB equal to PostgreSQL (CQL V3; final parity-scan PASS of
-drill 2 run-2), redis, dragonfly, kafka, prometheus, grafana running; app and toxiproxy stopped. Baseline switches:
+**Local stack** (2026-12-03): postgres (5,599,962 SYNTHETIC rows, Flyway V15; event versions up to 93,017,004: later
+events use `max(version) + 1`; snapshot 1 recorded by drill 5, kept until 2027-01-02, backs no deletion), ScyllaDB
+equal to PostgreSQL (CQL V3; final parity-scan PASS of drill 5 run-2), redis, dragonfly, kafka, prometheus, grafana running; app and toxiproxy stopped. Baseline switches:
 OLD_ONLY, new-store-reads 0% shadow off, cache-writes REDIS_ONLY. Tombstones exist for stray IDs `drill-*`,
 `drill8-*-stray-*` (never reuse). Never `down -v`. Do not commit the user's `.vscode/settings.json`. The laptop ran
 on battery for drills 3-4 and the final runs (recorded in the data files).

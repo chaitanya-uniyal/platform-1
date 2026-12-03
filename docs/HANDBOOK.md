@@ -64,8 +64,9 @@ Initiative 2 (done): migration-toolkit (command line) ── seed ──COPY, on
     a safe point >= 15 s old), dual-write link cut and half-success (outbox / catch-up on retry), corrupt rows
     (INVALID_IN_NEW, repairs follow the write strategy, rebuild = TRUNCATE + backfill), rollback at every step;
     ScyllaDB reads on the request path time out after 50 ms and fall back to PostgreSQL
-  flip and decommission (completion audit, V14): NEW_ONLY only after DUAL_NEW_PRIMARY held for flip-safety-window
-    (24 h) with a PASS during it; reads back to PostgreSQL after NEW_ONLY only after reconcile + PASS;
+  flip and decommission (completion audit, V14, V15): NEW_ONLY only after DUAL_NEW_PRIMARY held for flip-safety-window
+    (24 h) with a PASS during it; reads back to PostgreSQL after NEW_ONLY only after reconcile + a PASS that started
+    switch-propagation (30 s) after the change;
     decommission-snapshot (verified file) -> decommission-delete (TRUNCATE, strategy locked at NEW_ONLY) ->
     decommission-restore (the way back) | decommission-purge (after the 30-day retention: no way back)
   next: Initiative 3a (data pipelines)
@@ -169,7 +170,7 @@ first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 M
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-12-03 20:11 IST, `mvn -B clean verify` at fc4a2cd in a clean git worktree, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-12-03 21:32 IST, `mvn -B clean verify` at aef2098 in a clean git worktree, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -190,6 +191,7 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I2 P6 Read cutover controller | done: hash-routed reads above the cache (one namespace per store), shadow reads with RowComparison + recheck, V12 guards (parity gate, written-store invariant); live ramp 0→1→10→50→100% with 0 confirmed mismatches, rollback effective 3.8 s after the UPDATE | discount-service 201 / 126 (+ 18 Python), 93.79% / 82.71%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 42, 94.49% / 93.22%; promtool SUCCESS |
 | I2 P7 Cache replacement (Redis to Dragonfly) | done: Dragonfly warmed as a replica (1,000,998 keys equal), 20% less memory per key, latency within noise at 2,000/s, staged switch by rows with dual writes and a 3.8 s warm rollback; the budget guard made server-neutral | discount-service 206 / 145 (+ 18 Python), 93.74% / 82.60%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 42, 94.49% / 93.22%; promtool SUCCESS; the IT suite also on Dragonfly: 137 / 0 failed / 1 skipped |
 | I2 P8 Failure drills | done: 4 drills (store killed mid-backfill, dual-write link cut + half-success, 10 corrupted rows found exactly, rollback at 1/10/50/100% + slow ScyllaDB); 6 defects found and fixed (lost acknowledged writes behind the checkpoint, half-success never healed, checker crash on an invalid row, reconcile copying corruption into PostgreSQL, nanosecond rounding, 1 s read timeout); Initiative 2 retrospective | migration-core 11 / 13; discount-service 208 / 146 (+ 18 Python), 93.82% lines / 82.75% branches; migration-toolkit 42 / 50, 94.65% / 93.07% |
+| I2 completion audit (2026-12-03, the user's request) | done: 46 of 49 plan requirements VERIFIED, 3 PARTIAL; plan steps 7 (flip with a safety window) and 8 (decommission) built (V14, V15, `decommission-*`) and run live (drill 5); 3 defects fixed (stale rollback from NEW_ONLY, deletable switch rows, a switch treated as instant) | migration-core 11 / 13, 95.29% / 95.37%; discount-service 208 / 149 (+ 18 Python), 93.78% / 82.64%; migration-toolkit 45 / 53, 94.88% / 93.43%; promtool SUCCESS |
 | Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
@@ -3867,12 +3869,34 @@ Only breaking the real system on purpose exposed them, a lesson that applies bey
 **Left open.** The tombstone-purge puzzle; one-process scans and backfills (scale); no repair schedule; parity alerts
 without Alertmanager; the cache-aside put race. See Open issues.
 
+**Added by the completion audit (2026-12-03).** The phases followed the plan's "What you build" list, which ends at
+the drills; the plan's production steps 7 and 8 (the flip's safety window, the decommission) were never built, and
+the audit found them missing. Building them found two more defects in rules we already trusted: a rollback from
+NEW_ONLY served stale rows, and a switch was treated as instant. Lesson: audit against every line of the plan, the
+narrative included, not only the numbered build list.
+
 ---
 
 ## Initiative 2 completion audit
 
-> WORK IN PROGRESS (2026-12-03). The user asked to "check everything done so far in initiative 2 and close the points
-> if they are missed". Method: the same as the Initiative 1 audit, against `docs/PLAN.md` lines 210-316.
+Done on 2026-12-03, at the user's request ("check everything done so far in initiative 2 and close the points if they
+are missed"), against `docs/PLAN.md` lines 210-316, line by line, the narrative's production steps included. Method:
+the same as the Initiative 1 audit.
+
+**Verdict.** 46 of 49 plan requirements VERIFIED, 3 PARTIAL, 0 MISSING. Two of the plan's steps had never been built
+(the flip's safety window, the decommission); they are built and were run live (drill 5). Three defects were found
+and fixed on the way (below). The 3 PARTIAL items need production traffic or more than one machine.
+
+**Final verification** (`mvn -B clean verify` at aef2098 in a clean git worktree, 2026-12-03 21:25:21-21:32:55 IST,
+7 min 34 s, Apple M4, on battery): BUILD SUCCESS, every coverage floor met.
+
+| Module | Unit / integration tests | Lines | Branches |
+|---|---|---|---|
+| migration-core | 11 / 13 | 182 / 191 = 95.29% | 103 / 108 = 95.37% |
+| discount-service | 208 / 149 | 2,140 / 2,282 = 93.78% | 776 / 939 = 82.64% |
+| migration-toolkit | 45 / 53 | 1,463 / 1,542 = 94.88% | 469 / 502 = 93.43% |
+
+`python3 -m unittest discover -s discount-service/analysis`: `Ran 18 tests ... OK`; promtool rule tests `SUCCESS`.
 
 **Gaps found** (each closed with code, a test or a written decision; how, below):
 1. Plan step 7 ("reverse dual-writing continues for a safety window"): no window is defined or enforced; NEW_ONLY can
@@ -3936,6 +3960,15 @@ started after PostgreSQL was written again, no read may go back to it. The rollb
 `DUAL_NEW_PRIMARY` → `reconcile --reconcile.repair=true` (under DUAL_NEW_PRIMARY it may copy ScyllaDB → PostgreSQL) →
 `parity-scan` PASS → reads below 100%. The PASS is remembered, so a later FAIL cannot take the rollback away again.
 
+**A switch is not instant** (V15, found by drill 5 run-1). Each instance refreshes the strategy in the background
+(about 5 s, not a hard bound), so for a few seconds after an UPDATE some instances still apply the old strategy. Two
+times are therefore pushed back by `switch-propagation` (a row, 30 s: six refresh periods; the slowest switch
+measured was 5.2 s):
+- the PASS that ends "behind" must start at least that long after the strategy left NEW_ONLY (otherwise a lagging
+  instance could skip PostgreSQL for a user the scan had already passed);
+- a snapshot waits that long after NEW_ONLY (otherwise a late DUAL_NEW_PRIMARY write lands after it, and
+  `decommission-delete` refuses: safe, but the snapshot is wasted).
+
 **Step 8, decommission** (V14 + `migration-toolkit` `decommission-*`, `DecommissionIT`):
 ```
 NEW_ONLY ─► decommission-snapshot ─► decommission-delete --decommission.snapshot-id=N ─► (retention: 30 days) ─► decommission-purge --decommission.snapshot-id=N
@@ -3961,6 +3994,32 @@ NEW_ONLY ─► decommission-snapshot ─► decommission-delete --decommission.
 and the table cannot be truncated. A missing row would make a newly started instance fall back to OLD_ONLY or
 REDIS_ONLY, and a missing `parity-gate-max-age` would make the gate compare with NULL and never refuse.
 
+### Drill 5: the flip and the decommission, live
+`infra/drills/flip_decommission.sh` on the local stack (5,599,962 SYNTHETIC entitlements, k6 at 500/s, 2,000 order
+events per batch), then back to the baseline. Apple M4, 16 GB, Docker Desktop 8 GB VM, on battery, 2026-12-03.
+Raw output: [run-1](data/i2-audit-drill5-flip-decommission-run-1-2026-12-03.txt) (failed, see Errors),
+[run-2](data/i2-audit-drill5-flip-decommission-run-2-2026-12-03.txt) (aef2098, passed). A `pg_dump` of the table
+(60 MB) was taken first as a copy independent of the code under test; it was not needed.
+
+| Step (run-2) | Result |
+|---|---|
+| Flip to DUAL_NEW_PRIMARY | NEW_ONLY refused at once (window 24 h), then inside the drill's 2-minute window; batch a in both stores at the event's version; k6 VALID, 0 failed, p99 102.69 ms (a parity scan ran alongside) |
+| NEW_ONLY | accepted 186 s after the flip; the app applied it 4.7 s after the UPDATE (5.4 s the second time) |
+| Under NEW_ONLY | batch b only in ScyllaDB (e.g. usr-0402001: PostgreSQL 93007005, ScyllaDB 93013005) |
+| Rollback from NEW_ONLY | reads to 0% refused ("PostgreSQL missed the writes made under NEW_ONLY"); reconcile `newerInNew=2000 repairedOld=2000`; scan PASS; then the rollback accepted |
+| Snapshot | 5,599,962 rows, 61,800,668 bytes, written in 6.3 s, verified (file loaded back and compared) in 11.6 s; waited 22 s for `switch-propagation` first |
+| Delete under load | 10.7 s (re-hash, compare under the lock, TRUNCATE); k6 VALID, 30,001 requests, 0 failed, p99 4.82 ms; app: 13,967 store reads, 100% ScyllaDB, 0 fallbacks, 0 HTTP 5xx |
+| While deleted | DUAL_NEW_PRIMARY refused ("restore them first"); purge refused ("kept until 2027-01-02") |
+| Restore | 5,599,962 rows in 19.3 s; reads to 0% refused again until reconcile (`repairedOld=2000`, batch c) and a PASS |
+| Back to the baseline | OLD_ONLY, 0%, `old_store_state` clear; final parity-scan PASS (5,599,962 = 5,599,962, 0 mismatches) |
+
+Each full scan took 110-119 s; each reconcile sweep about 70-76 s. Run-1's k6 window was INVALID (280 dropped, p99
+755.86 ms); run-2's was VALID. The difference was not investigated; run-1 is not used for latency.
+
+**Left behind on purpose:** snapshot 1 stays recorded in the local database (kept until 2027-01-02; a record cannot
+be deleted, by design); its file was in the drill's results directory. It backs no deletion, so it only matters if
+someone tries to purge it.
+
 ### Decisions and alternatives we rejected
 | Decision | Alternatives | Reason |
 |---|---|---|
@@ -3972,6 +4031,8 @@ REDIS_ONLY, and a missing `parity-gate-max-age` would make the gate compare with
 | TRUNCATE, not DROP TABLE | Drop the table in a Flyway migration | A restore needs the table and its indexes; dropping is the contract deploy after the purge (Open issues) |
 | Delete and purge must name the snapshot | Act on the latest automatically | The two commands that destroy data take the ID a person read |
 | 24 hours, 30 days | Shorter (the drill uses 2 minutes, audited with a reason) | One daily and one monthly cycle; both are rows, changeable without a deploy |
+| A fixed `switch-propagation` margin (30 s) | Wait until every instance reports the new strategy (a heartbeat table) | The database cannot see the instances; a registry of instance heartbeats is more machinery than one margin. The drill does check the app's gauge, which works for one instance. With many instances, a stuck one that never refreshes would break the margin: its gauge is on the dashboard |
+| V15 as a new migration | Edit V14 | V14 was already applied to the local database; an edited applied migration fails Flyway's checksum, and production rules are the same |
 | No new dependency | - | pgjdbc's COPY API, `java.util.zip`, `MessageDigest` |
 
 ### Traceability matrix
@@ -4029,6 +4090,22 @@ G = code or document read today; C = CI on GitHub.
 | - | CLAUDE.md: schema changes only by versioned migrations | Flyway V8-V14; CQL V1-V3 (`CqlMigrator`) | every IT builds its schema from the migrations | T | **VERIFIED** |
 | - | CLAUDE.md: metrics on every important path | dual writes, outbox, parity, cutover, cache tiers, backfill | LoadMetricsIT, ParitySamplerIT, MetricsEndpointTest | T | **VERIFIED** |
 | - | CLAUDE.md: CI with a coverage floor, including the I2 modules | `.github/workflows/ci.yml`; JaCoCo floors per module | GitHub Actions runs (see Final verification) | C | **VERIFIED** |
+
+### Defend it
+- **"How do you finish a migration safely?"** Flip the source of truth while still writing the old store, and keep it
+  there for a safety window with a passing comparison during it. Stop writing the old store only then. Take a
+  snapshot you have proven restores to the table. Delete the store, keep the snapshot for a defined period, and
+  purge it last. Each step has a way back until the purge, and the database refuses the steps out of order.
+- **"After you stopped writing the old store, can you still roll back?"** Yes, but not by flipping a flag: the old
+  store has missed every write since. Write it again, reconcile what it missed, prove it with a full comparison that
+  started after every instance had switched, and only then send reads back. Our first guard version allowed the flag
+  flip at once; a test showed it served stale rows.
+- **"Why wait 30 s after a switch?"** A configuration change reaches each instance when its cache refreshes (about
+  5 s here, not a hard bound). Until then an instance still applies the old rule. The drill caught one event applied
+  under the old strategy 7 s after the change.
+- **"How do you know the snapshot is good?"** It is read back from the file, not the stream that wrote it, loaded into
+  a temporary table and compared with the table in the same consistent view. Before the delete, that comparison runs
+  again under a lock, so a write after the snapshot (even an edit in place) refuses the delete.
 
 **PARTIAL, with the decision:**
 | Item | In scope? | Reason |
