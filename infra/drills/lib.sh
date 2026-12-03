@@ -45,6 +45,19 @@ switches() {
        "new-store-reads=$(psql "SELECT rollout_pct || '%/shadow=' || shadow FROM feature_flags WHERE flag_key = 'new-store-reads'")" \
        "cache-writes=$(psql "SELECT setting_value FROM migration_settings WHERE setting_key = 'cache-writes'")"
 }
+# A version base above every version stored: events of a re-run must not be stale (run-1 of drill 2 reused dev-1's).
+next_version() { psql "SELECT max(version) + 1 FROM entitlements"; }
+
+# After a FAILED drill: back to the baseline switches so the next drill can start (the evidence stays in the logs).
+# Reads first (the guards refuse OLD_ONLY while reads are above 0), then the strategy through DUAL_OLD_PRIMARY.
+restore_baseline() {
+  reads 0 false || true
+  strategy DUAL_OLD_PRIMARY || true
+  strategy OLD_ONLY || true
+  "${DC[@]}" stop app toxiproxy > /dev/null 2>&1 || true
+  say "restored the baseline after a failure: $(switches)"
+}
+
 # The state every drill starts from and returns to (the Phase 7 end state).
 require_baseline() {
   local s; s=$(switches)

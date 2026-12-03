@@ -18,10 +18,16 @@
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 RUN="${1:?usage: cutover_rollback.sh <run>}"
-EVENTS="${EVENTS:-5000}"; EFIRST="${EFIRST:-300001}"; VBASE="${VBASE:-92000000}"; SLOW_MS="${SLOW_MS:-500}"
+EVENTS="${EVENTS:-5000}"; EFIRST="${EFIRST:-300001}"; SLOW_MS="${SLOW_MS:-500}"
 drill_init rollback "$RUN"
 require_baseline
-trap 'curl -s -X DELETE "$TOXI/proxies/scylla/toxics/slow" > /dev/null 2>&1 || true' EXIT
+VBASE="${VBASE:-$(next_version)}"
+cleanup() {
+  local rc=$?
+  curl -s -X DELETE "$TOXI/proxies/scylla/toxics/slow" > /dev/null 2>&1 || true
+  [[ $rc == 0 ]] || restore_baseline
+}
+trap cleanup EXIT
 
 window_line() { python3 "$REPO/infra/cutover/metrics.py" window "$OUT/m-$1-before.txt" "$OUT/m-$1-after.txt" \
   | grep -Eo '(reads_[a-z]+|scylla_share|fallback_[a-z_]+|shadow_[a-z_]+|http_5xx|evaluate[a-z0-9_]*)=[^ ]+' | paste -sd' ' -; }

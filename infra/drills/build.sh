@@ -3,12 +3,12 @@
 # extension compiles into the repository's target/ and has written broken classes there): a detached git worktree of
 # HEAD, `mvn package` without tests, and the discount-service image tagged with the commit. Prints the exports the
 # drills read, so:
-#   eval "$(infra/drills/build.sh <worktree-dir>)"
-# Logs: <worktree-dir>.build.log. An existing worktree in <worktree-dir> is moved to HEAD (it must be clean).
+#   eval "$(infra/drills/build.sh <worktree-dir> [commit])"     (default HEAD; an earlier commit for a before/after pair)
+# Logs: <worktree-dir>.build.log. An existing worktree in <worktree-dir> is moved to the commit (it must be clean).
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-WT="${1:?usage: build.sh <worktree-dir>}"
-SHA=$(git -C "$REPO" rev-parse --short HEAD)
+WT="${1:?usage: build.sh <worktree-dir> [commit]}"
+SHA=$(git -C "$REPO" rev-parse --short "${2:-HEAD}")
 LOG="$WT.build.log"
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 

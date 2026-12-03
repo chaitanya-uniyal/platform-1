@@ -20,11 +20,17 @@
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 RUN="${1:?usage: dualwrite_faults.sh <run>}"
-N="${N:-30000}"; FIRST="${FIRST:-100001}"; VBASE="${VBASE:-90000000}"; K="${K:-5}"; KFIRST="${KFIRST:-200001}"
+N="${N:-30000}"; FIRST="${FIRST:-100001}"; K="${K:-5}"; KFIRST="${KFIRST:-200001}"
 BASE_S="${BASE_S:-120}"; OUTAGE_S="${OUTAGE_S:-180}"; AFTER_S="${AFTER_S:-180}"
 drill_init dualwrite "$RUN"
 require_baseline
-cleanup() { sampler_stop || true; [[ -n "${POLLER:-}" ]] && kill "$POLLER" 2>/dev/null || true; }
+VBASE="${VBASE:-$(next_version)}"
+say "event versions from $VBASE (above every stored version)"
+cleanup() {
+  local rc=$?
+  sampler_stop || true; [[ -n "${POLLER:-}" ]] && kill "$POLLER" 2>/dev/null || true
+  [[ $rc == 0 ]] || restore_baseline
+}
 trap cleanup EXIT
 
 timeline() {   # every 10 s: the parity dashboard's queries (with [1m] for $__rate_interval)
