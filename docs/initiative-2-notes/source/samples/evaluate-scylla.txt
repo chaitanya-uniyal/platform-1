@@ -1,0 +1,10 @@
+# Evaluate at 100%: the same request shape, the entitlement now from ScyllaDB
+# captured 2026-12-04 00:12:02 IST, app image platform1/discount-service:aef2098
+$ curl -s -i -X POST http://127.0.0.1:28080/v1/discounts/evaluate -H Content-Type:application/json -d {"userId":"usr-0004","items":[{"productId":"p1","listPrice":100.00},{"productId":"promo-sku-1","listPrice":40.00}]}
+HTTP/1.1 200 
+X-Correlation-Id: a54555e5-5c5b-44d8-bca8-834d5b3ad128
+Content-Type: application/json
+Transfer-Encoding: chunked
+Date: Thu, 03 Dec 2026 18:42:02 GMT
+
+{"userId":"usr-0004","items":[{"productId":"p1","listPrice":100.00,"discountPercent":5.00,"finalPrice":95.00,"rule":"repeat-tier-default","reason":"repeat tier BRONZE"},{"productId":"promo-sku-1","listPrice":40.00,"discountPercent":30.00,"finalPrice":28.00,"rule":"campaign-demo","reason":"campaign override campaign-demo"}]}

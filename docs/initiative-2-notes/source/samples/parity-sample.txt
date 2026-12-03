@@ -1,0 +1,4 @@
+# parity-sample's RESULT line after its 25 s
+# captured 2026-12-04 00:13:43 IST, app image platform1/discount-service:aef2098
+$ slog
+RESULT parity-sample rounds=25 failedRounds=0 keysOld=1250 keysNew=1250 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] seconds=24

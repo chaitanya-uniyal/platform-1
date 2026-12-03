@@ -1,0 +1,11 @@
+# Redemption with the Redis ledger on an evicting Redis (open-issue sweep): nothing spent, 503
+# captured 2026-12-04 00:12:47 IST, app image platform1/discount-service:aef2098
+$ curl -s -i -X POST http://127.0.0.1:28080/v1/redemptions -H Content-Type:application/json -H Idempotency-Key:notes-key-0001 -d {"userId":"usr-0007","campaignId":"demo-campaign","amount":2.50}
+HTTP/1.1 503 
+X-Correlation-Id: 415fcad5-5d17-4330-96f6-ce7ad7397243
+Content-Type: application/problem+json
+Transfer-Encoding: chunked
+Date: Thu, 03 Dec 2026 18:42:47 GMT
+Connection: close
+
+{"type":"about:blank","title":"Budget ledger unavailable","status":503,"detail":"Nothing was spent; retry later.","instance":"/v1/redemptions","reason":"LEDGER_UNAVAILABLE"}

@@ -1,0 +1,16 @@
+# A disposable copy of the stack for capture_samples.sh: the same services under the Compose project p2notes (its own
+# containers, network and volumes), every host port moved by +20000 so it runs next to the normal stack and next to
+# Initiative 1's p1fresh copy. `!override` replaces the port list instead of appending to it.
+services:
+  postgres:
+    ports: !override ["127.0.0.1:25432:5432"]
+  redis:
+    ports: !override ["127.0.0.1:26379:6379"]
+  dragonfly:
+    ports: !override ["127.0.0.1:26380:6379"]
+  kafka:
+    ports: !override ["127.0.0.1:29092:9092"]
+  scylla:
+    ports: !override ["127.0.0.1:29042:9042"]
+  app:
+    ports: !override ["127.0.0.1:28080:8080"]

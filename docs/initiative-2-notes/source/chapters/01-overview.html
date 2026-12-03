@@ -1,0 +1,51 @@
+<h1 id="c1">1. Overview</h1>
+<h2>1.1 The business problem</h2>
+<p>Every page view asks the discount service "what discount does this user get?", and the answer depends on the user's
+<b>entitlement</b> (first-order eligible, repeat tier, version), which Initiative 1 keeps in a PostgreSQL table. The plan's
+premise: that table has outgrown its store. Writes pile onto hot rows, storage cost rises, and read latency creeps past
+the budget. Initiative 2 moves the data to a store built for "get by key / upsert by key" (ScyllaDB) and, separately,
+moves the cache from Redis to Dragonfly. <b>Both moves must happen with zero downtime and no data loss.</b></p>
+<table class="small">
+<thead><tr><th style="width:24%">The plan asks</th><th>What "done" means here</th></tr></thead>
+<tbody>
+<tr><td>Characterise the workload first</td><td>5,000,000 SYNTHETIC users with Zipf-skewed activity; every query is "get by user_id" or "upsert by user_id"</td></tr>
+<tr><td>Choose the store by evidence</td><td>a proof-of-concept benchmark of PostgreSQL, Cassandra and ScyllaDB on the same data and cores</td></tr>
+<tr><td>Migrate online, reversibly (expand and contract)</td><td>backfill, dual writes, parity checks, shadow reads, a staged read cutover, the flip of the source of truth, the decommission; every step has a way back and the database refuses steps out of order</td></tr>
+<tr><td>Swap the cache without a cold-cache outage</td><td>Dragonfly warmed as a replica of Redis, then both tiers written while reads move user by user</td></tr>
+<tr><td>Make it adversarial</td><td>five failure drills on the live stack: store killed, link cut, half-succeeded writes, corrupted rows, rollbacks under load</td></tr>
+</tbody></table>
+<p><b>Expand and contract</b> (the pattern behind the whole initiative): add the new thing next to the old one (expand),
+move traffic over step by step while both are kept correct, and remove the old one only at the end (contract). A
+<b>big-bang cutover</b> (stop, copy, switch) is rejected: one mistake means downtime or lost data with no way back.</p>
+
+<h2>1.2 What was built, phase by phase</h2>
+<table class="small">
+<thead><tr><th style="width:15%">Phase</th><th style="width:43%">Deliverable</th><th>Main code</th></tr></thead>
+<tbody>
+<tr><td>1 Seed data</td><td>deterministic Zipf population, COPY seeder (one transaction), workload profile</td><td><code>SyntheticPopulation</code>, <code>EntitlementSeeder</code>, <code>workload-profile.sql</code></td></tr>
+<tr><td>2 ScyllaDB schema</td><td>query-first table keyed by <code>user_id</code>; write timestamp = version; LOCAL_QUORUM; tombstone policy; benchmark</td><td><code>V1__entitlements.cql</code>, <code>CqlMigrator</code>, <code>ScyllaEntitlementStore</code>, <code>OpenLoopRunner</code></td></tr>
+<tr><td>3 Backfill</td><td>keyset pages, token-bucket rate limit, fenced checkpoint, resumable</td><td><code>BackfillJob</code>, <code>SourcePager</code>, <code>RateLimiter</code>, <code>CheckpointStore</code></td></tr>
+<tr><td>4 Dual writes</td><td>four write strategies switched by a row; transactional outbox; reconciliation sweep</td><td><code>DualWriteEntitlementRepository</code>, <code>EntitlementOutbox</code>, <code>OutboxRelay</code>, <code>ReconcileJob</code></td></tr>
+<tr><td>5 Parity checker</td><td>continuous sampler (Prometheus ratio, 2 alerts) and an exhaustive two-way scan (the gate)</td><td><code>ParitySampler</code>, <code>ParityScan</code>, <code>RowComparison</code></td></tr>
+<tr><td>6 Read cutover</td><td>reads routed by user hash above the cache, shadow reads, database guards</td><td><code>ReadCutover</code>, <code>StoreShadow</code>, Flyway V12</td></tr>
+<tr><td>7 Cache swap</td><td>Redis, Dragonfly or both, by rows; replica warm-up; staged move with rollback</td><td><code>CacheTiers</code>, <code>CachingEntitlementReader</code>, Flyway V13</td></tr>
+<tr><td>8 Failure drills</td><td>four drills (+ drill 5 in the audit), six defects found and fixed</td><td><code>infra/drills/*.sh</code>, toxiproxy</td></tr>
+<tr><td>Audit: steps 7-8</td><td>the flip with a safety window, the decommission (snapshot, delete, restore, purge)</td><td>Flyway V14, V15, <code>OldStoreArchive</code></td></tr>
+</tbody></table>
+
+<h2>1.3 How it builds on Initiative 1</h2>
+<table class="small">
+<thead><tr><th style="width:20%">Initiative 1 part</th><th style="width:15%">Kept / changed</th><th>How Initiative 2 uses it</th></tr></thead>
+<tbody>
+<tr><td>Version guard ("apply only if newer") and snapshot events</td><td>kept, reused</td><td>the same idea becomes <code>USING TIMESTAMP version</code> in ScyllaDB: replays, reordering, backfills and repairs are all harmless</td></tr>
+<tr><td>Idempotent Kafka consumer (dedupe + version in one tx, offset after commit)</td><td>changed</td><td><code>EntitlementEventProcessor</code> now writes through <code>DualWriteEntitlementRepository</code> with the strategy read once per event; Kafka redelivery is the retry for the new-primary strategies</td></tr>
+<tr><td>Cache-aside with single-flight, negative caching, TTL jitter</td><td>changed</td><td>keys gain one namespace per store (<code>ent:v1:</code> / <code>ent:scylla:v1:</code>) and a tier per user (Redis / Dragonfly)</td></tr>
+<tr><td>Feature flags as rows, Murmur3 bucketing, shadow mode, kill switch</td><td>reused</td><td>flags <code>new-store-reads</code> and <code>cache-dragonfly-reads</code>; the same buckets and the same "rollback = 0%"</td></tr>
+<tr><td>Flyway migrations, RFC 7807 errors, Micrometer, Testcontainers, CI with a coverage floor</td><td>extended</td><td>V8-V15, a 503 for NEW_ONLY failures, new metrics, ScyllaDB and Dragonfly containers, three modules in CI</td></tr>
+<tr><td>Load harness (k6, <code>run.sh</code>, <code>ab.sh</code>)</td><td>reused</td><td>the cache A/B and the drills; <code>evaluate.js</code> gained <code>USER_PREFIX</code> / <code>USER_PAD</code></td></tr>
+<tr><td>Budget ledgers, experiments, rollout</td><td>fixed in the open-issue sweep</td><td>the sweep ran inside Initiative 2 (after Phase 5): Redis guard, reconciler, config audit (V11), circuit breaker</td></tr>
+</tbody></table>
+
+<h2>1.4 Status of every Initiative 2 phase</h2>
+<p>From the HANDBOOK status table at <code>e7c5ce7</code>. All rows are done; today's full run (chapter 7) re-proves the last one.</p>
+{{status}}

@@ -1,0 +1,123 @@
+<h1 id="c12">12. Interview preparation</h1>
+<p>The plan's six Initiative 2 questions first, then 15 more. Each answer is 3-5 plain sentences and names the class or
+test that proves it.</p>
+<div class="qa">
+<h2>12.1 The plan's questions</h2>
+<p class="q">1. Why not a big-bang migration?</p>
+<p class="a">A big bang stops writes, copies everything, switches, and hopes. One mistake means downtime or lost data, with
+no way back. Every drill here found a defect that only a live, reversible migration lets you find and fix:
+acknowledged writes lost on a crash, a half-succeeded write that never healed, a repair that corrupted the source of
+truth. With dual writes, a parity gate and a 0% kill switch, each was caught before any user depended on ScyllaDB.</p>
+<p class="ref">Proof: <code>WriteStrategy</code>, <code>ReadCutoverGuardIT</code>, drills 1-5 (chapter 8).</p>
+<p class="q">2. What happens if a dual write half-succeeds, and how is it repaired?</p>
+<p class="a">While PostgreSQL is primary, the event commits to PostgreSQL together with an outbox row saying what ScyllaDB
+is owed; the relay retries until ScyllaDB acknowledges, so ScyllaDB being down never fails the event. While ScyllaDB is
+primary, it is written first inside the event's transaction; if PostgreSQL then fails, everything rolls back and Kafka
+redelivers, and the retry copies ScyllaDB's row to PostgreSQL. What neither can see (a write acknowledged and then lost)
+is found and repaired by the reconciliation sweep.</p>
+<p class="ref">Proof: <code>DualWriteIT#dualOldPrimaryWithScyllaDownStillCommitsPostgresAndTheRelayCatchesUpLater</code>, <code>DualWriteIT#underDualNewPrimaryTheRetryOfAHalfSucceededEventCompletesPostgres</code>, <code>ReconcileIT</code>.</p>
+<p class="q">3. How do you know the data matches, and what could your checker have missed?</p>
+<p class="a">A sampler compares 100 random keys a second forever and exports a confirmed-mismatch ratio with alerts; a full
+scan compares every key both ways before each cutover step and must PASS. A difference is only confirmed if it is
+still there 10 s later, so writes in flight are not counted. The sampler cannot prove zero (12 bad rows in 5.6 million
+take about 78 minutes to show up); the scan is not a snapshot; and both use one comparison function, so a bug there
+hides the same rows from both.</p>
+<p class="ref">Proof: <code>ParityScanIT#countsEachClassExactlyAndIgnoresAWriteThatLandsBeforeTheRecheck</code>, <code>ParitySamplerIT#findsEachKindFromTheSideThatCanSeeItAndNothingElse</code>, drill 3.</p>
+<p class="q">4. How did you choose the partition key, and what is a hot partition?</p>
+<p class="a">The only queries are "get by user_id" and "upsert by user_id", so <code>user_id</code> is the partition key with no
+clustering column: one small row per partition that can never grow without bound. The partitioner hashes it, so the
+hot users spread over the cluster. A hot partition is one key taking a disproportionate share of traffic; a single very
+active user still lands on the same replicas, and the cache in front absorbs those reads.</p>
+<p class="ref">Proof: <code>V1__entitlements.cql</code>, <code>CqlMigratorIT#theShippedSchemaAppliesOnceAndTheTableAcceptsAVersionedWrite</code>.</p>
+<p class="q">5. How are deletes and TTLs handled across the two stores?</p>
+<p class="a">Nothing deletes or expires an entitlement, so the migration carries no deletes, and there is no TTL because an
+expiry would turn a repeat buyer back into "first-order eligible". A delete in ScyllaDB writes a tombstone with its own
+timestamp; a plain DELETE uses the server clock and hides every later versioned write, which our own drill script hit.
+If a delete path is ever added, it is timestamped with the event's version, dual-written, and
+<code>gc_grace_seconds</code> stays longer than any backfill or repair window.</p>
+<p class="ref">Proof: <code>ReconcileIT#aPlainDeleteInScyllaHidesTheRowFromEveryRepair</code>, <code>TombstoneExperiment</code>.</p>
+<p class="q">6. Which semantic differences between Redis and Dragonfly could break an application?</p>
+<p class="a">Dragonfly has no <code>CONFIG GET/SET maxmemory-policy</code> (our budget guard refused every spend) and no
+<code>run_id</code> (restart detection silently off). It refuses Lua scripts that touch undeclared keys, evicts only in
+cache mode, and as a master cannot be followed by Redis, so a rollback needs the service to write both tiers. I found
+the first two by running the whole integration suite against Dragonfly.</p>
+<p class="ref">Proof: <code>DragonflyBudgetLedgerIT</code>, <code>RedisBudgetGuard</code>, <code>CacheTiersIT</code>.</p>
+
+<h2>12.2 Fifteen more</h2>
+<p class="q">7. Why is the version used as the write timestamp?</p>
+<p class="a">ScyllaDB keeps, per cell, the value with the highest write timestamp. Writing with <code>USING TIMESTAMP version</code>
+makes "apply only if newer" a single write with no read and no lightweight transaction, so order, duplicates and
+replays stop mattering. Two rules come with it: every writer must use it, and one version must mean one content.</p>
+<p class="ref">Proof: <code>ScyllaEntitlementStoreIT#hazardOne_aWriteWithoutUsingTimestampBeatsEveryLaterVersion</code>, <code>ScyllaEntitlementStoreIT#hazardTwo_twoDifferentRowsWithTheSameVersionMergeCellByCell</code>.</p>
+<p class="q">8. Why LOCAL_QUORUM and not ONE?</p>
+<p class="a">With RF 3, quorum reads and writes overlap on at least one replica (2 + 2 &gt; 3), so a read sees the latest
+acknowledged write and one node can be down. On a real 3-node cluster ONE returned a stale value. A stale entitlement
+is a wrong discount, and the parity checker needs fresh reads or it reports false mismatches.</p>
+<p class="ref">Proof: <code>ConsistencyExperiment</code>.</p>
+<p class="q">9. How does the backfill survive being killed?</p>
+<p class="a">It reads keyset pages, writes them, waits for acknowledgements, then checkpoints with a compare-and-set on the
+owner. The checkpoint also records a safe point at least 15 s old, because an acknowledged write is not durable until the
+commit log syncs; a resume starts there and re-copies a few seconds of pages, which is harmless with versioned writes.</p>
+<p class="ref">Proof: <code>BackfillJobIT#aResumeStartsFromTheSafePointSoAcknowledgedWritesTheStoreLostAreCopiedAgain</code>, drill 1.</p>
+<p class="q">10. How do you stop the backfill from hurting the live database?</p>
+<p class="a">Each page is a short indexed query, there is no long transaction, and a token bucket limits rows per second.
+Measured with live traffic at 1,000 requests/s: at the default 20,000 rows/s the app's p99 did not move; unlimited
+copying roughly doubled it.</p>
+<p class="ref">Proof: <code>RateLimiter</code>, <code>SourcePager</code>, chart in 9.4.</p>
+<p class="q">11. Why route reads above the cache?</p>
+<p class="a">Below the cache, a rollback left ScyllaDB's cached answer in place for the 10-minute TTL. Deciding the store
+first and giving each store its own key namespace makes a rollback reach cached users immediately. A write evicts both
+namespaces, and each ScyllaDB delivery evicts again, because a read in the gap could have cached an older row.</p>
+<p class="ref">Proof: <code>ReadCutoverIT#theRollbackTakesEffectForUsersWhoseScyllaAnswerIsCached</code>, <code>ReadCutoverIT#aDeliveryToScyllaAfterTheCacheWasFilledFromItIsNotHiddenByTheCache</code>.</p>
+<p class="q">12. Why put the rules in database triggers?</p>
+<p class="a">The switches are rows, and anything that can update a row (psql, a script, a future API) must meet the same rules.
+A check in one client protects only that client. The invariant is "every store that serves reads is written", plus a
+recent PASS before raising reads, and each trigger locks the other row so two changes at once cannot both pass.</p>
+<p class="ref">Proof: <code>ReadCutoverGuardIT</code>, <code>SourceFlipGuardIT</code>.</p>
+<p class="q">13. What is write skew and where did you meet it?</p>
+<p class="a">Two transactions each check a rule against the other's old value and both commit, together breaking it. Setting
+NEW_ONLY (allowed at 100%) and lowering reads to 50 (allowed while PostgreSQL is written) at the same moment would leave
+half the reads on an unwritten store. Reading the other row <code>FOR SHARE</code> makes the second wait and re-check.</p>
+<p class="ref">Proof: <code>ReadCutoverGuardIT#aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass</code>.</p>
+<p class="q">14. Why recheck a difference before counting it?</p>
+<p class="a">The two reads of one comparison are milliseconds apart, and a dual write can land in between. A difference that
+is gone 10 s later was a write in flight; one that is still there is real. Without it, normal traffic would page
+someone.</p>
+<p class="ref">Proof: <code>ParitySamplerIT#aWriteThatLandsBeforeTheRecheckIsTransient</code>.</p>
+<p class="q">15. Why did sampling with TABLESAMPLE fail?</p>
+<p class="a"><code>TABLESAMPLE SYSTEM</code> picks whole pages, and updated rows cluster in a few pages, so the recent writes most likely
+to differ were the least likely to be sampled: 0.037% measured against 0.089% injected. Sampling the next keys after a
+random point in hash order, through an expression index, fixed it.</p>
+<p class="ref">Proof: <code>ParitySamplerIT#recentlyUpdatedRowsAreSampledAsOftenAsTheRest</code>, <code>V9__entitlements_hash_index.sql</code>.</p>
+<p class="q">16. Why can a repair not simply say "higher version wins"?</p>
+<p class="a">A row corrupted by hand can carry a higher version, and copying it would corrupt the source of truth (drill 3 did
+exactly that). Repairs now flow only in the direction the write path can legitimately lag: to ScyllaDB while PostgreSQL
+is primary, both ways only under DUAL_NEW_PRIMARY, with an explicit override for a person.</p>
+<p class="ref">Proof: <code>ReconcileIT#whilePostgresIsTheSourceOfTruthANewerScyllaRowIsReportedNotCopied</code>, <code>ReconcileJob.Directions</code>.</p>
+<p class="q">17. How do you replace a cache without a cold-cache outage?</p>
+<p class="a">Make the new server a replica of the old so it warms with real keys, and compare every key. Then have the service
+write both tiers while reads move user by user, so the old tier stays warm and current for a rollback. In the drill the
+rollback took effect in 3.8 s and the miss ratio did not move.</p>
+<p class="ref">Proof: <code>CacheTiersIT#theRollbackServesRedisWhichStayedCurrentWhileEveryoneReadDragonfly</code>.</p>
+<p class="q">18. After you stopped writing the old store, can you still roll back?</p>
+<p class="a">Yes, but not by flipping a flag: PostgreSQL missed every write since. Write it again, reconcile what it missed,
+and prove it with a full scan that started after every instance switched; only then may reads go back. Our first guards
+allowed the flag flip at once, and a test showed it served stale rows.</p>
+<p class="ref">Proof: <code>SourceFlipGuardIT#aRollbackFromNewOnlyWaitsForAScanThatStartedAfterPostgresWasWrittenAgain</code>.</p>
+<p class="q">19. Why wait 30 seconds after a switch?</p>
+<p class="a">Each instance caches the strategy and refreshes it in the background, about every 5 s but not as a hard bound.
+Drill 5 caught one event applied under the old strategy 7 s after the change. So a scan that clears the "behind" state,
+and a snapshot, must start <code>switch-propagation</code> (30 s) after the switch.</p>
+<p class="ref">Proof: Flyway <code>V15__switch_propagation.sql</code>, <code>SourceFlipGuardIT</code>, drill 5 run-1.</p>
+<p class="q">20. How do you know a snapshot is good before you delete the table?</p>
+<p class="a">The snapshot is read back from the file, not the stream that wrote it, loaded into a temporary table and compared
+with the table in the same consistent view (equal counts and nothing in <code>EXCEPT ALL</code>). Before the delete, the
+file's hash is checked and the comparison runs again under an exclusive lock, so even an edit in place refuses the
+delete.</p>
+<p class="ref">Proof: <code>DecommissionIT#snapshotDeleteRestoreAndTheRulesAtEachStep</code>, <code>OldStoreArchive</code>.</p>
+<p class="q">21. Did your benchmark prove ScyllaDB is faster?</p>
+<p class="a">No. At this size PostgreSQL was faster below 10,000 requests/s on 2 cores. From 20,000/s its tail broke and
+ScyllaDB's did not, and ScyllaDB stored a row in a third of the bytes with less CPU than Cassandra. The scale-out and
+cost argument is the plan's premise, which one laptop cannot measure.</p>
+<p class="ref">Proof: <code>OpenLoopRunner</code>, <code>i2-phase-2-poc-benchmark-2026-11-30.txt</code>, chart in 9.1.</p>
+</div>

@@ -1,0 +1,34 @@
+<h1 id="c10">10. Errors and wrong assumptions</h1>
+<h2>10.1 Errors, verbatim, with the command and the lesson</h2>
+<p>Copied from the HANDBOOK's "Errors and problems faced" sections, where each was recorded when it happened.</p>
+<table class="small">
+<thead><tr><th style="width:9%">Phase</th><th style="width:24%">Command</th><th style="width:37%">Message (verbatim)</th><th>What it taught</th></tr></thead>
+<tbody>
+<tr><td>P1</td><td><code>mvn -B test</code> (migration-toolkit)</td><td><code>SyntheticPopulationTest.rejectsIdsAndRanksOutsideThePopulation:178 Expecting code to raise a throwable.</code> (input <code>usr-+001</code>)</td><td><code>Long.parseLong</code> accepts a leading +: parse only ASCII digits</td></tr>
+<tr><td>P2</td><td><code>docker compose ... --profile scylla up -d --wait scylla</code></td><td><code>Could not initialize seastar: std::runtime_error (insufficient physical memory: needed 1505755136 available 500000000)</code></td><td>Seastar keeps an OS reserve out of the container limit: <code>--reserve-memory 256M</code></td></tr>
+<tr><td>P2</td><td><code>mvn -B clean verify</code> with the Compose node up</td><td><code>Your system does not satisfy minimum AIO requirements. Set /proc/sys/fs/aio-max-nr to at least 66563</code></td><td>AIO contexts are shared by the whole Docker VM: <code>--max-networking-io-control-blocks 1000</code> on every node</td></tr>
+<tr><td>P2</td><td><code>-Dit.test=TombstoneExperiment</code></td><td><code>TombstoneExperiment.onceTheTombstoneIsPurgedTheDeletedRowComesBack:92 expected: "v3" but was: "no row"</code></td><td>ScyllaDB adds <code>propagation_delay_in_seconds</code> 3600; the purge itself is still unexplained</td></tr>
+<tr><td>P3</td><td><code>-Dit.test=BackfillJobIT</code></td><td>expected <code>updatedAt=2026-11-30T11:24:53.491716Z</code>, ScyllaDB had <code>2026-11-30T11:24:53.491Z</code></td><td>CQL <code>timestamp</code> keeps milliseconds: convert in one function (<code>ScyllaEntitlementStore#toCqlPrecision</code>)</td></tr>
+<tr><td>P3</td><td>same</td><td><code>BackfillJobIT.restartCopiesEverythingAgainSafely:196 » NoSuchElement No value present</code></td><td>never mix LWT and plain writes on one row: <code>DELETE ... IF EXISTS</code></td></tr>
+<tr><td>P3</td><td><code>infra/backfill/kill_drill.sh drill-1</code></td><td><code>IN on the partition key is not supported with conditional deletions</code></td><td>an LWT works on one partition</td></tr>
+<tr><td>P4</td><td><code>mvn ... -Dit.test=DualWriteIT</code> (intermittent)</td><td><code>Failed to load ApplicationContext ... Caused by: java.lang.NoClassDefFoundError: CqlSession</code></td><td>VS Code's compiler wrote broken classes into <code>target/classes</code>; build in a separate worktree; the shell's <code>grep</code> skipped binary files (use <code>-a</code>)</td></tr>
+<tr><td>P4</td><td>reconcile after the outage drill</td><td><code>RESULT reconcile scanned=5599962 equal=5599737 missingInNew=0 staleInNew=225 ...</code></td><td>acknowledged is not durable on one replica with a periodic commit log</td></tr>
+<tr><td>P5</td><td><code>-Dit.test='ParitySamplerIT,ParityScanIT'</code></td><td><code>ParitySamplerIT.aWriteThatLandsBeforeTheRecheckIsTransient:145 expected: 230L but was: 223L</code></td><td>a key drawn from both stores was a suspect twice; every suspect must get an outcome</td></tr>
+<tr><td>P5</td><td>same, after adding V9</td><td>build hung; Flyway's connection <code>idle in transaction</code>, V9 waiting on <code>Lock / virtualxid</code></td><td><code>CREATE INDEX CONCURRENTLY</code> deadlocks against Flyway's transactional lock: <code>spring.flyway.postgresql.transactional-lock: false</code></td></tr>
+<tr><td>P5</td><td><code>infra/parity/parity_drill.sh drill-2</code></td><td><code>found exactly the injected rows: NO (injected 12, logged 7)</code></td><td>a plain DELETE's server-clock tombstone hides later versioned writes forever: never reuse a deleted ID</td></tr>
+<tr><td>P6</td><td><code>-Dit.test=ReadCutoverIT</code></td><td><code>theRollbackTakesEffectForUsersWhoseScyllaAnswerIsCached:162</code> → <code>expected: NONE but was: GOLD</code></td><td>decide the store above the cache</td></tr>
+<tr><td>P7</td><td>IT suite with <code>-Dtest.cache.server=dragonfly</code></td><td><code>ERR Unknown option or number of arguments for CONFIG SET - 'maxmemory-policy'</code></td><td>"Redis-compatible" excludes admin commands; run the whole suite on the new server</td></tr>
+<tr><td>P7</td><td><code>infra/dragonfly/replica_drill.sh smoke 20000</code></td><td><code>RESULT compare ... equal=0 missing=20998 ... dbsize_replica=0</code></td><td>"link up" does not mean "synced": wait for <code>master_replid</code></td></tr>
+<tr><td>P8</td><td>drill 3, parity-scan on a corrupted row</td><td><code>IllegalArgumentException: version must be &gt;= 1, was 0</code></td><td>a checker must report the data it exists to find, not crash on it</td></tr>
+<tr><td>P8</td><td>CI on <code>d26b193</code></td><td><code>branches covered ratio is 0.92, but expected minimum is 0.93</code></td><td>new branches need tests, not a lower floor</td></tr>
+<tr><td>Audit</td><td><code>infra/drills/flip_decommission.sh run-1</code></td><td><code>FAILED: PostgreSQL got NEW_ONLY writes</code></td><td>a configuration switch is not instant: V15</td></tr>
+<tr><td>Audit</td><td><code>mvn -B -pl migration-toolkit -am verify</code></td><td><code>Rule violated for bundle migration-toolkit: branches covered ratio is 0.89, but expected minimum is 0.93</code></td><td>reading the misses found that delete compared only count and max version: an edit in place passed</td></tr>
+<tr><td>This book</td><td><code>capture_samples.sh</code> (first runs)</td><td><code>the app never reported strategy DUAL_OLD_PRIMARY</code>; <code>Listener failed; user not yet known: usr-0000002</code></td><td>my gauge check ignored the series' format, and 2,000 seeded users have 4-digit IDs (<code>usr-0002</code>): fixed in the script</td></tr>
+</tbody></table>
+
+<h2>10.2 Wrong assumptions, phase by phase</h2>
+<p>Extracted from each phase's "Wrong assumptions and what actually happened" (Phase 8 lists them as numbered items).</p>
+<div class="dense">{{wrong_assumptions}}</div>
+<div class="box"><b>The pattern behind them.</b> Every defect the drills found was in code that had tests. Each test
+checked the design's own assumption: acknowledged = durable, a retry repairs, the higher version is right, data is
+parseable, one clock precision, a switch is instant. Only breaking the real system on purpose exposed them.</div>

@@ -1,0 +1,12 @@
+# scylla-migrate: creates the keyspace and applies CQL V1-V3 (a second run applies nothing)
+# captured 2026-12-04 00:10:54 IST, app image platform1/discount-service:aef2098
+$ migration-toolkit scylla-migrate
+INFO MigrationToolkitApplication: Starting MigrationToolkitApplication v0.1.0-SNAPSHOT using Java 21.0.8 with PID 1 (/app.jar started by root in /)
+INFO MigrationToolkitApplication: No active profile set, falling back to 1 default profile: "default"
+INFO MigrationToolkitApplication: Started MigrationToolkitApplication in 0.938 seconds (process running for 1.254)
+INFO CqlMigrator: applying V1 entitlements (1 statements)
+INFO CqlMigrator: applying V2 backfill checkpoint (1 statements)
+INFO CqlMigrator: applying V3 backfill safe point (1 statements)
+INFO CqlMigrator: schema of keyspace discount is current: 3 applied now, 0 before
+INFO CommandRunner: command scylla-migrate finished with exit code 0
+(process exit code 0)

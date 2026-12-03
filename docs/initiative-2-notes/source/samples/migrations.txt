@@ -1,0 +1,22 @@
+# Flyway history of a fresh database (V8-V15 are Initiative 2)
+# captured 2026-12-04 00:10:53 IST, app image platform1/discount-service:aef2098
+$ psql -c SELECT version, description, success FROM flyway_schema_history ORDER BY installed_rank
+ version |            description            | success 
+---------+-----------------------------------+---------
+ 1       | initial schema                    | t
+ 2       | seed default rules                | t
+ 3       | known users                       | t
+ 4       | user campaign spend               | t
+ 5       | experiment constraints            | t
+ 6       | feature flags                     | t
+ 7       | feature flags updated at          | t
+ 8       | dual write                        | t
+ 9       | entitlements hash index           | t
+ 10      | processed events age index        | t
+ 11      | config audit and experiment guard | t
+ 12      | read cutover                      | t
+ 13      | cache tiers                       | t
+ 14      | source flip and decommission      | t
+ 15      | switch propagation                | t
+(15 rows)
+

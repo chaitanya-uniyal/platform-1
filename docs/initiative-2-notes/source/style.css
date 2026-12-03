@@ -1,0 +1,78 @@
+@page {
+  size: A4;
+  margin: 16mm 14mm 16mm 14mm;
+  @bottom-center { content: "Initiative 2 study notes  ·  page " counter(page) " of " counter(pages); font: 8pt "Helvetica Neue", Helvetica, sans-serif; color: #7b8794; }
+}
+@page :first { @bottom-center { content: none; } }
+html { font-variant-ligatures: none; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 10.2pt; line-height: 1.42; color: #1f2933; }
+body { margin: 0; }
+h1 { font-size: 19pt; color: #102a43; break-before: page; margin: 0 0 6pt; padding-bottom: 4pt; border-bottom: 2px solid #2b6cb0; }
+h2 { font-size: 13pt; color: #243b53; margin: 14pt 0 4pt; break-after: avoid; }
+h3 { font-size: 11pt; color: #334e68; margin: 10pt 0 3pt; break-after: avoid; }
+h4 { font-size: 10pt; margin: 8pt 0 2pt; break-after: avoid; }
+p { margin: 3pt 0 6pt; }
+ul, ol { margin: 3pt 0 6pt; padding-left: 16pt; }
+li { margin: 1pt 0; }
+code { font-family: Menlo, "SF Mono", monospace; font-size: 8.3pt; background: #f0f4f8; padding: 0 2px; border-radius: 2px; overflow-wrap: anywhere; }
+pre { font-family: Menlo, "SF Mono", monospace; font-size: 7.6pt; line-height: 1.32; background: #f5f7fa; border: 1px solid #d9e2ec;
+      border-radius: 4px; padding: 5pt 7pt; white-space: pre-wrap; overflow-wrap: anywhere; margin: 4pt 0 8pt; }
+pre.out { background: #fbfbf4; border-color: #e6e3c8; }
+pre.code code, pre code { background: none; padding: 0; }
+table { border-collapse: collapse; width: 100%; margin: 4pt 0 9pt; table-layout: fixed; font-size: 8.8pt; }
+th { background: #e8f1fb; color: #102a43; text-align: left; font-weight: 600; }
+th, td { border: 1px solid #cbd2d9; padding: 2.5pt 4pt; vertical-align: top; overflow-wrap: anywhere; }
+tr { break-inside: avoid; }
+thead { display: table-header-group; }
+table.small { font-size: 7.8pt; }
+table.small code { font-size: 7.2pt; }
+table.matrix td:nth-child(1), table.matrix td:nth-child(5) { text-align: center; }
+.st { font-weight: 700; padding: 0 3px; border-radius: 2px; }
+.st.ok { color: #22543d; background: #e6f6ec; } .st.part { color: #7b341e; background: #feebc8; }
+.st.unv { color: #744210; background: #fefcbf; } .st.miss { color: #742a2a; background: #fed7d7; }
+.muted { color: #627d98; }
+.small { font-size: 8.4pt; }
+figure { margin: 6pt 0 10pt; break-inside: avoid; }
+figcaption, .caption { font-size: 8.2pt; color: #52606d; margin-top: 2pt; }
+.keep { break-inside: avoid; }
+.box { border: 1px solid #bcccdc; border-left: 4px solid #2b6cb0; background: #f7fafc; padding: 5pt 8pt; margin: 6pt 0 9pt; break-inside: avoid; }
+.box.warn { border-left-color: #c53030; background: #fff8f8; }
+.box.ok { border-left-color: #2f855a; background: #f6fbf7; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; }
+.title { break-before: avoid; text-align: left; padding-top: 70mm; }
+.title h1 { break-before: avoid; border: none; font-size: 30pt; margin: 0; }
+.title .sub { font-size: 14pt; color: #486581; margin: 6pt 0 30pt; }
+.title table { width: 70%; font-size: 9.5pt; }
+ol.toc { list-style: none; padding: 0; font-size: 11pt; }
+ol.toc li { display: flex; border-bottom: 1px dotted #9fb3c8; padding: 3pt 0; }
+ol.toc li a { flex: 1; color: #102a43; text-decoration: none; }
+ol.toc .pg { width: 30pt; text-align: right; color: #486581; }
+a { color: #2b6cb0; text-decoration: none; }
+.qa h3 { margin-top: 8pt; }
+.qa p { margin-left: 8pt; }
+.tag { display: inline-block; font-size: 7.5pt; background: #e4e7eb; border-radius: 3px; padding: 0 4px; color: #334e68; }
+
+.tiny { font-size: 7.2pt; line-height: 1.3; }
+.two .keep table { margin-bottom: 2pt; }
+.dense { font-size: 8.6pt; }
+.dense table.small { font-size: 7.3pt; }
+.dense p, .dense li { line-height: 1.32; }
+
+/* Initiative 2 additions */
+.tag.new { background: #e6f6ec; color: #22543d; font-weight: 600; }
+.tag.chg { background: #fefcbf; color: #744210; font-weight: 600; }
+table.classes td:nth-child(4) { font-size: 6.9pt; }
+table.tests td:nth-child(5) code { font-size: 6.7pt; }
+table.cfg td:nth-child(3) { font-size: 7.2pt; }
+.legend { font-size: 8pt; color: #52606d; }
+pre.out { font-size: 7.1pt; }
+.pagebreak { break-before: page; }
+h2.np { break-before: page; }
+.qa .q { font-weight: 700; color: #243b53; margin: 9pt 0 2pt; break-after: avoid; }
+.qa .a { margin: 0 0 4pt 8pt; }
+.qa .ref { margin: 0 0 6pt 8pt; font-size: 7.8pt; color: #52606d; }
+table.classes, table.tests, table.cfg, .dense table.small { font-size: 6.9pt; line-height: 1.25; }
+table.classes td, table.tests td, table.cfg td, .dense td, .dense th { padding: 1.2pt 3pt; }
+table.classes code, table.tests code, table.cfg code, .dense code { font-size: 6.5pt; }
+.title th { width: 30%; }
+.tiny code { font-size: 6.6pt; }
+pre.out, pre.code { break-inside: avoid; }

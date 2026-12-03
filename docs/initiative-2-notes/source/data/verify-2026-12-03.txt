@@ -1,0 +1,28 @@
+$ mvn -B clean verify     (git worktree at e7c5ce7; Apple M4, 10 cores, 16 GB, Docker Desktop 8 GB)
+start 2026-12-03 23:24:17 IST
+exit=0
+end 2026-12-03 23:32:07 IST
+
+per module (from the Surefire/Failsafe XML reports and target/site/jacoco/jacoco.csv):
+migration-core     unit  11  integration  13  failed 0  skipped 0   lines 182/191 = 95.29%  branches 103/108 = 95.37%
+discount-service   unit 208  integration 149  failed 0  skipped 0   lines 2140/2282 = 93.78%  branches 776/939 = 82.64%
+migration-toolkit  unit  45  integration  53  failed 0  skipped 0   lines 1463/1542 = 94.88%  branches 469/502 = 93.43%
+
+Maven's own summary lines (Surefire then Failsafe, per module in build order):
+Tests run: 11, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 13, Failures: 0, Errors: 0, Skipped: 0
+All coverage checks have been met.
+Tests run: 208, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 149, Failures: 0, Errors: 0, Skipped: 0
+All coverage checks have been met.
+Tests run: 45, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 53, Failures: 0, Errors: 0, Skipped: 0
+All coverage checks have been met.
+BUILD SUCCESS
+Total time:  07:50 min
+
+$ python3 -m unittest discover -s discount-service/analysis
+Ran 18 tests in 1.232s  OK
+
+$ promtool test rules infra/prometheus/rules_test.yml
+  SUCCESS

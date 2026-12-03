@@ -1,0 +1,5 @@
+# Guard (V14): while PostgreSQL's rows are deleted, no strategy that writes them
+# captured 2026-12-04 00:12:56 IST, app image platform1/discount-service:aef2098
+$ setting entitlement-write-strategy DUAL_NEW_PRIMARY
+ERROR:  DUAL_NEW_PRIMARY would write or read PostgreSQL's entitlements, which were deleted at 2026-12-03 18:42:56.589721+00 (snapshot 1); restore them first (decommission-restore)
+CONTEXT:  PL/pgSQL function write_strategy_guard() line 31 at RAISE

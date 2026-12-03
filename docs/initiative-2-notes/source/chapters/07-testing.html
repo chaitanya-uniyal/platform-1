@@ -1,0 +1,68 @@
+<h1 id="c7">7. Testing</h1>
+<h2>7.1 How to run each kind of test</h2>
+<table class="small">
+<thead><tr><th style="width:18%">Kind</th><th style="width:46%">Command</th><th>What it runs</th></tr></thead>
+<tbody>
+<tr><td>Everything (as CI does)</td><td><code>export JAVA_HOME=$(/usr/libexec/java_home -v 21); mvn -B clean verify</code></td><td>all three modules: unit tests (Surefire), integration tests (Failsafe, <code>*IT</code>, real PostgreSQL, Redis, Kafka, ScyllaDB and Dragonfly in Docker via Testcontainers), JaCoCo floors per module</td></tr>
+<tr><td>One module's integration test</td><td><code>mvn -B -pl migration-toolkit -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false -Dit.test=ParityScanIT -Djacoco.skip=true</code></td><td>one IT; <code>-am</code> builds <code>migration-core</code> too</td></tr>
+<tr><td>The IT suite on Dragonfly</td><td>the same with <code>-Dtest.cache.server=dragonfly</code></td><td>every cache test against Dragonfly instead of Redis</td></tr>
+<tr><td>Experiments (measure, do not assert)</td><td><code>-Dit.test=ConsistencyExperiment</code> or <code>TombstoneExperiment</code> (from <code>migration-toolkit/</code>)</td><td>a 3-node cluster; tombstone behaviour</td></tr>
+<tr><td>Prometheus rules</td><td><code>docker run --rm --entrypoint promtool -v "$PWD/infra/prometheus:/etc/prometheus:ro" prom/prometheus:v3.5.0 test rules /etc/prometheus/rules_test.yml</code></td><td>the two parity alerts and the ratio rule</td></tr>
+<tr><td>Python (Initiative 1)</td><td><code>python3 -m unittest discover -s discount-service/analysis -v</code></td><td>18 tests of the A/B analysis</td></tr>
+<tr><td>Failure drills (live stack)</td><td><code>eval "$(infra/drills/build.sh &lt;dir&gt;)"; &lt;dir&gt;/infra/drills/flip_decommission.sh run-N</code></td><td>chapter 8; not part of <code>mvn verify</code></td></tr>
+</tbody></table>
+<p>Build outside the editor's reach: VS Code's Java extension compiles into the same <code>target/classes</code> and once
+wrote broken classes that Maven then tested (chapter 10). Today's run used a clean git worktree.</p>
+
+<h2>7.2 Totals and coverage (today's run)</h2>
+{{test_totals}}
+<p><b>Initiative 1 still passes.</b> Its tests live in <code>discount-service</code> and run in the same build: all 208 unit
+and 149 integration tests there passed, Initiative 1's included, and the 18 Python tests are Initiative 1's. Coverage
+floors (JaCoCo, unit and integration merged): <code>discount-service</code> 93% lines / 78% branches,
+<code>migration-core</code> 94% / 95%, <code>migration-toolkit</code> 93% / 93% (each module's <code>pom.xml</code>); below a floor
+the build fails.</p>
+
+<h2>7.3 Every Initiative 2 test class</h2>
+<p>Classes added or changed in Initiative 2 (git), with today's result counts. Method names are sentences (<i>input →
+expected</i>), so the list doubles as the specification.</p>
+<div class="dense">{{tests}}</div>
+<p>Experiments, run by name, not part of <code>mvn verify</code>:</p>
+{{experiments}}
+
+<h2>7.4 Pivotal tests, walked through</h2>
+<h3>Rollout safety: after NEW_ONLY, reads go back only after a scan proves PostgreSQL caught up</h3>
+<p><b>Setup</b>: walk the switches to NEW_ONLY at 100% through allowed states. <b>Action</b>: write PostgreSQL again
+(DUAL_NEW_PRIMARY) and try to lower the reads with scans that started too early, failed, or started inside
+<code>switch-propagation</code>. <b>Assert</b>: each is refused with its reason; a PASS that started after the margin opens
+the rollback, and a later FAIL does not close it again. Before V14 this test failed at line 56 (chapter 8).</p>
+{{body:SourceFlipGuardIT#aRollbackFromNewOnlyWaitsForAScanThatStartedAfterPostgresWasWrittenAgain}}
+{{result:SourceFlipGuardIT}}
+<h3>Concurrency: two guarded changes at the same time cannot both pass</h3>
+<p><b>Setup</b>: DUAL_NEW_PRIMARY at 100%, window passed. <b>Action</b>: connection A sets NEW_ONLY and holds its
+transaction; B lowers reads to 50 in another thread. <b>Assert</b>: B is still blocked after 500 ms, and after A commits
+B fails with "not written under NEW_ONLY". Without <code>FOR SHARE</code> B committed within 500 ms.</p>
+{{body:ReadCutoverGuardIT#aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass}}
+{{result:ReadCutoverGuardIT#aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass}}
+<h3>Failure: a half-succeeded write heals on retry</h3>
+<p><b>Setup</b>: DUAL_NEW_PRIMARY, real PostgreSQL and ScyllaDB, the user at v1 in both. <b>Action</b>: the state a
+half-succeeded first attempt leaves (v2 written straight into ScyllaDB, PostgreSQL still at v1), then the event v2
+again, as Kafka's redelivery. <b>Assert</b>: the retry is STALE against ScyllaDB (the source of truth) and still brings
+PostgreSQL to v2 (<code>catchUpOld</code>); a later duplicate changes nothing. Before the fix PostgreSQL stayed at v1
+(drill 2, chapter 8).</p>
+{{body:DualWriteIT#underDualNewPrimaryTheRetryOfAHalfSucceededEventCompletesPostgres}}
+{{result:DualWriteIT#underDualNewPrimaryTheRetryOfAHalfSucceededEventCompletesPostgres}}
+<h3>Crash: a lost acknowledged write behind the checkpoint is copied again</h3>
+<p><b>Setup</b>: a backfill whose target loses pages 7-9 after acknowledging them, as ScyllaDB did when SIGKILLed
+(time scaled down: a 3.5 ms durability window = 3.5 pages). <b>Action</b>: crash after page 9's checkpoint, then
+resume. <b>Assert</b>: the checkpoint says page 9, but the resume trusts only page 5 and copies 6-9 again, so the target
+equals the source. Its twin <code>withoutADurabilityWindowTheSameLossLeavesAGap</code> shows the hole without the fix.</p>
+{{result:BackfillJobIT}}
+<h3>Duplicates and order: the highest version wins whatever arrives when</h3>
+<p>Real ScyllaDB: versions 1-2,000 of one row, shuffled, written by 16 threads at once; the row must end at version
+2,000 (no read, no lock: <code>USING TIMESTAMP</code> decides).</p>
+{{result:ScyllaEntitlementStoreIT#concurrentWritersInRandomOrderEndAtTheHighestVersion}}
+<h3>Detection: every class counted exactly, a write in flight ignored</h3>
+<p>Real PostgreSQL and ScyllaDB with a seeded population: 3 rows left out of ScyllaDB, 3 made stale, 2 newer, 1 same
+version with different content, 2 strays only in ScyllaDB; one of the stale rows gets its write before the recheck.
+The scan must FAIL with suspects 3/3/2/1/2 and confirmed mismatches 3/2/2/1/2 (10): the in-flight write is transient.</p>
+{{result:ParityScanIT#countsEachClassExactlyAndIgnoresAWriteThatLandsBeforeTheRecheck}}

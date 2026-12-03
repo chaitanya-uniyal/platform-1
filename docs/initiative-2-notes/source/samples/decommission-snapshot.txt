@@ -1,0 +1,9 @@
+# decommission-snapshot: a verified gzip CSV of the old store (switch-propagation shortened to 5 s)
+# captured 2026-12-04 00:12:52 IST, app image platform1/discount-service:aef2098
+$ migration-toolkit decommission-snapshot
+INFO MigrationToolkitApplication: Starting MigrationToolkitApplication v0.1.0-SNAPSHOT using Java 21.0.8 with PID 1 (/app.jar started by root in /)
+INFO MigrationToolkitApplication: No active profile set, falling back to 1 default profile: "default"
+INFO MigrationToolkitApplication: Started MigrationToolkitApplication in 0.809 seconds (process running for 1.054)
+INFO DecommissionCommands: RESULT decommission-snapshot snapshot=1 rows=2000 maxVersion=1000000003 bytes=24414 sha256=d6e82e00a7bdbfe3ca10f6043e7cdf02ba84e77c7e7b6ed34f937bcb48986844 file=/snapshots/entitlements-20261203T184253705Z.csv.gz retainUntil=2027-01-02T18:42:53.799451Z writeMs=104 verifyMs=11
+INFO CommandRunner: command decommission-snapshot finished with exit code 0
+(process exit code 0)

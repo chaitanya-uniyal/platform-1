@@ -1,0 +1,6 @@
+# Guard (V13): back to REDIS_ONLY (allowed at 0%), then entering BOTH without the freshness statement
+# captured 2026-12-04 00:12:02 IST, app image platform1/discount-service:aef2098
+$ psql -c UPDATE migration_settings SET setting_value = 'REDIS_ONLY' WHERE setting_key = 'cache-writes' -c UPDATE migration_settings SET setting_value = 'BOTH' WHERE setting_key = 'cache-writes'
+UPDATE 1
+ERROR:  cache-writes BOTH starts writing a tier that missed every eviction until now; state that it is fresh in the same transaction: SET LOCAL cache.target_fresh = replica or flushed
+CONTEXT:  PL/pgSQL function cache_writes_guard() line 25 at RAISE

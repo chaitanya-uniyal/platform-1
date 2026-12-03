@@ -1,0 +1,33 @@
+<h1 id="c8">8. Failure-driven experiments</h1>
+<p>The plan asks for the failure to be introduced on purpose, shown, fixed, and shown again. Each row names its
+evidence: a data file in <code>docs/data/</code> (a live run on the SYNTHETIC 5.6-million-row stack) or a test that
+failed before the fix. Mutation checks (break the code on purpose, confirm a test fails) are included: they prove the
+tests can see the failure.</p>
+<table class="small">
+<thead><tr><th style="width:13%">Experiment</th><th style="width:20%">Problem introduced</th><th style="width:23%">Evidence (before)</th><th style="width:22%">Fix</th><th>After</th></tr></thead>
+<tbody>
+<tr><td>P1 seed dies half-way</td><td>generator throws after 5,000 of 20,000 users during a replace; mutation: a commit after the delete</td><td>with the mutation <code>EntitlementSeederIT</code> failed: "Expected size: 20000 but was: 0"</td><td>one transaction for delete + COPY</td><td>the old 20,000 rows all present (test passes)</td></tr>
+<tr><td>P2 a replica misses a write</td><td>a frozen node misses v2 (3 real nodes, hinted handoff off)</td><td>read at ONE through it returned v1 (stale)</td><td><code>LOCAL_QUORUM</code> for reads and writes</td><td>QUORUM returned v2 and repaired the node (<code>i2-phase-2-consistency</code>)</td></tr>
+<tr><td>P2 the timestamp rule</td><td>mutation: <code>USING TIMESTAMP</code> removed from the insert</td><td>5 of 7 <code>ScyllaEntitlementStoreIT</code> tests failed</td><td>(restored) every writer uses it; <code>CqlWritersTest</code> pins who may write</td><td>16 threads x 2,000 shuffled versions end at 2,000</td></tr>
+<tr><td>P3 backfill killed</td><td>SIGKILL after 30 s; SIGTERM later</td><td>-</td><td>checkpoint after acknowledged writes; graceful stop</td><td>574,000 checkpointed = 574,000 stored; final count 5,599,962; verify EQUAL</td></tr>
+<tr><td>P4 ScyllaDB down during dual writes</td><td>ScyllaDB stopped while 5,000 events flow (DUAL_OLD_PRIMARY)</td><td>all 5,000 committed to PostgreSQL, 5,000 outbox rows; then reconcile found 225 rows stale: acknowledged and lost in the unclean stop</td><td>outbox + relay (designed); reconciliation sweep for what the outbox cannot see</td><td>outbox drained in 5 s; repair 225; all 5,599,962 equal</td></tr>
+<tr><td>P5 parity sampler blind spot</td><td>4,989 rows made stale (0.0891%)</td><td><code>TABLESAMPLE SYSTEM</code> measured 0.037%: updated rows sat in 52 of 46,599 pages</td><td>sample in hash order through index V9</td><td>0.109% and 0.123%; 12 rare rows: sampler 0 in 60,000 keys, full scan found exactly 12</td></tr>
+<tr><td>P6 cache hides the rollback</td><td>routing below the cache (first design)</td><td><code>ReadCutoverIT</code> line 162: "expected: NONE but was: GOLD"; line 189: "expected: 2L but was: 1L"</td><td>route above the cache, one namespace per store, evict after each ScyllaDB delivery</td><td>4 of 4 pass; live rollback 3.8 s</td></tr>
+<tr><td>P6 write skew</td><td>guards without row locks (scratch copy)</td><td>"Expecting code to raise a throwable" at line 147: B committed within 500 ms</td><td><code>FOR SHARE</code> on the other row</td><td>B waits and is refused (7.4)</td></tr>
+<tr><td>P7 Dragonfly as a drop-in</td><td>the whole IT suite pointed at Dragonfly</td><td>Redis-ledger tests: <code>LEDGER_UNAVAILABLE</code>, "Unknown option ... CONFIG SET - 'maxmemory-policy'"</td><td>guard reads <code>INFO memory</code>; start-time identity where <code>run_id</code> is missing</td><td>137 run, 0 failed, 1 skipped (Redis-only)</td></tr>
+<tr><td>P7 false freshness</td><td>back to BOTH claiming 'flushed' without flushing</td><td>the user served NONE (old entry) instead of GOLD</td><td>V13 demands the statement; the test shows what a false one costs</td><td>documented by <code>CacheTiersIT</code></td></tr>
+<tr><td>P8 drill 1</td><td>ScyllaDB SIGKILLed mid-backfill under load</td><td>46 acknowledged writes lost behind the checkpoint; scan FAIL <code>missing_in_new=46</code></td><td>safe point <code>backfill.durability-window</code> (CQL V3)</td><td>62 lost again, resume from the safe point, scan PASS</td></tr>
+<tr><td>P8 drill 2a</td><td>app's ScyllaDB link cut 180 s, 30,000 events</td><td>0 HTTP 5xx; 30,000 owed; <code>ParityMismatchConfirmed</code> after 33 s</td><td>(designed)</td><td>outbox drained 68.3 s after the link returned (Figure in 9.5)</td></tr>
+<tr><td>P8 drill 2b</td><td>PostgreSQL killed after the ScyllaDB write (DUAL_NEW_PRIMARY)</td><td>retries ended "stale", 5 of 5 users stayed old: <code>usr-0200001 postgres version 2, scylla version 91000000</code></td><td><code>catchUpOld</code></td><td>all 5 at the event's version in both stores, scan PASS</td></tr>
+<tr><td>P8 drill 3</td><td>10 ScyllaDB rows corrupted with plain CQL</td><td><code>IllegalArgumentException: version must be &gt;= 1, was 0</code> killed scan and reconcile; reconcile copied <code>lt-511100</code> into PostgreSQL (9 to 1009)</td><td><code>INVALID_IN_NEW</code>; <code>ReconcileJob.Directions</code></td><td>scan reports exactly the 10; 0 PostgreSQL rows changed; rebuild 67.6 s, PASS</td></tr>
+<tr><td>P8 drill 4</td><td>rollback at 1/10/50/100%, strategy rollback, ScyllaDB +500 ms</td><td>1 <code>same_version_different</code> (nanosecond rounding); +500 ms: k6 p99 18,922 ms, 8,314 dropped</td><td><code>Entitlement.updatedAt</code> at microseconds; 50 ms read timeout</td><td>scan PASS; +500 ms: p99 148.71 ms, 0 dropped</td></tr>
+<tr><td>Audit: plan steps 7-8</td><td><code>SourceFlipGuardIT</code> against the old guards</td><td>3 of 3 failed (lines 56, 75, 99): NEW_ONLY from DUAL_OLD_PRIMARY accepted, stale rollback accepted, switch row deletable</td><td>Flyway V14</td><td>3 of 3 pass</td></tr>
+<tr><td>Audit: drill 5 run-1</td><td>the flip and decommission live; <code>sleep 7</code> after NEW_ONLY</td><td>"FAILED: PostgreSQL got NEW_ONLY writes": 1 of 2,000 events applied under the old strategy</td><td>V15 <code>switch-propagation</code>; the drill waits for the app's gauge</td><td>run-2 PASS: delete under load 10.7 s, 0 failed requests</td></tr>
+</tbody></table>
+<h2>8.1 Raw evidence (excerpts of the recorded runs)</h2>
+<h3>Drill 1 before the fix: the lost rows behind the checkpoint</h3>
+{{table:drill1_before}}
+<h3>Drill 3 after the fix: exactly the corrupted rows, then a rebuild</h3>
+{{table:drill3}}
+<h3>Drill 5 run-1: a switch is not instant</h3>
+{{table:drill5_run1}}

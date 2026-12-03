@@ -1,0 +1,33 @@
+# GET /metrics of a running parity-sample (selected series)
+# captured 2026-12-04 00:13:33 IST, app image platform1/discount-service:aef2098
+$ tmetrics
+parity_sample_clean_seconds{application="migration-toolkit"} 16.642375258
+parity_sample_errors_total{application="migration-toolkit"} 0.0
+parity_sample_keys_total{application="migration-toolkit",side="new"} 850.0
+parity_sample_keys_total{application="migration-toolkit",side="old"} 850.0
+parity_sample_mismatches_total{application="migration-toolkit",class="invalid_in_new",side="new"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="invalid_in_new",side="old"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="missing_in_new",side="new"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="missing_in_new",side="old"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="missing_in_old",side="new"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="missing_in_old",side="old"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="newer_in_new",side="new"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="newer_in_new",side="old"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="same_version_different",side="new"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="same_version_different",side="old"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="stale_in_new",side="new"} 0.0
+parity_sample_mismatches_total{application="migration-toolkit",class="stale_in_new",side="old"} 0.0
+parity_sample_recheck_pending{application="migration-toolkit"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="invalid_in_new",side="new"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="invalid_in_new",side="old"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="missing_in_new",side="new"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="missing_in_new",side="old"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="missing_in_old",side="new"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="missing_in_old",side="old"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="newer_in_new",side="new"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="newer_in_new",side="old"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="same_version_different",side="new"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="same_version_different",side="old"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="stale_in_new",side="new"} 0.0
+parity_sample_suspects_total{application="migration-toolkit",class="stale_in_new",side="old"} 0.0
+parity_sample_unchecked_total{application="migration-toolkit"} 0.0

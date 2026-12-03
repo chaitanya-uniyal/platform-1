@@ -1,0 +1,4 @@
+# NEW_ONLY accepted: window passed, a PASS started after the flip
+# captured 2026-12-04 00:12:43 IST, app image platform1/discount-service:aef2098
+$ setting entitlement-write-strategy NEW_ONLY
+UPDATE 1

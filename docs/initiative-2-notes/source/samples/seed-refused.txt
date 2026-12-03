@@ -1,0 +1,10 @@
+# seed again without --seed.replace: refused (exit code 3)
+# captured 2026-12-04 00:11:11 IST, app image platform1/discount-service:aef2098
+$ migration-toolkit seed --seed.users=2000 --seed.as-of=2026-12-03T00:00:00Z
+INFO MigrationToolkitApplication: Starting MigrationToolkitApplication v0.1.0-SNAPSHOT using Java 21.0.8 with PID 1 (/app.jar started by root in /)
+INFO MigrationToolkitApplication: No active profile set, falling back to 1 default profile: "default"
+INFO MigrationToolkitApplication: Started MigrationToolkitApplication in 0.824 seconds (process running for 1.103)
+INFO SeedCommand: seeding PopulationParameters[users=2000, exponent=1.0, meanOrders=4.0, cancelProbability=0.1, historyDays=730, randomSeed=20261130, asOf=2026-12-03T00:00:00Z] (replace=false)
+ERROR SeedCommand: seed refused, nothing changed: synthetic users (usr-%) already exist; pass --seed.replace=true to delete and rewrite them in one transaction
+INFO CommandRunner: command seed finished with exit code 3
+(process exit code 3)

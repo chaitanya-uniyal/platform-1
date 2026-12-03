@@ -1,0 +1,4 @@
+# Switch to DUAL_OLD_PRIMARY (a row update; every instance picks it up within about 5 s)
+# captured 2026-12-04 00:11:12 IST, app image platform1/discount-service:aef2098
+$ setting entitlement-write-strategy DUAL_OLD_PRIMARY
+UPDATE 1

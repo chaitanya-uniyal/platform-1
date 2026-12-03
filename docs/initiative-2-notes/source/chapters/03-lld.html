@@ -1,0 +1,119 @@
+<h1 id="c3">3. Low-level design (from the code)</h1>
+<h2>3.1 Package and class map</h2>
+<p>Every main class added or changed between <code>17cf649</code> (the last commit before Initiative 2) and
+<code>e7c5ce7</code>, extracted from git: {{class_counts}}. The description is the first sentence of the class's own
+Javadoc; for a new class the commit scope says where it came from. Unchanged classes: Initiative 1 notes, chapter 3.</p>
+<h3><code>migration-core</code>: shared by the service and the toolkit</h3>
+<div class="dense">{{classes:migration-core}}</div>
+<h3><code>discount-service</code></h3>
+<div class="dense">{{classes:discount-service}}</div>
+<h3><code>migration-toolkit</code></h3>
+<div class="dense">{{classes:migration-toolkit}}</div>
+
+<h2>3.2 Database schema</h2>
+<h3>Migrations Initiative 2 added</h3>
+{{migrations}}
+<p>V9 and V10 use <code>CREATE INDEX CONCURRENTLY</code> (no write lock on a live table), which needs
+<code>spring.flyway.postgresql.transactional-lock: false</code>. V15 is a new file, not an edit of V14: V14 was already
+applied, and an edited applied migration fails Flyway's checksum.</p>
+<h3>New tables (columns, keys, checks, indexes, triggers: from the live schema of a fresh database)</h3>
+{{schema}}
+<h3>Guard triggers</h3>
+<p>The migration's switches are rows of <code>migration_settings</code> and <code>feature_flags</code>; these triggers
+decide which changes are allowed. Each guard that reads the other table's row reads it <code>FOR SHARE</code>, so two
+concurrent changes cannot both pass (chapter 6.4).</p>
+<div class="dense">{{triggers}}</div>
+<h3>What the guards say when they refuse (the validation rules of the switches)</h3>
+<div class="dense">{{guard_messages}}</div>
+<h3>The switch rows as Flyway ships them</h3>
+{{sample:settings-initial}}
+<h3>ScyllaDB (CQL migrations, applied by <code>CqlMigrator</code>)</h3>
+{{cql}}
+<p>One partition per user, no clustering column: a partition can never grow without bound. Every write is
+<code>INSERT ... USING TIMESTAMP version</code>, so per cell the highest version wins in any arrival order, with no read
+and no lightweight transaction.</p>
+
+<h2>3.3 API contract</h2>
+<p>Initiative 2 adds <b>no new endpoint</b> to <code>discount-service</code>. It changes which store answers
+<code>POST /v1/discounts/evaluate</code> (the body is identical), adds one error case to it and one to
+<code>POST /v1/redemptions</code> (open-issue sweep). The toolkit gains one HTTP endpoint, <code>GET /metrics</code>.
+Request validation is Initiative 1's and unchanged (Initiative 1 notes, 3.3). Errors are RFC 7807 problem details:
+<code>type</code>, <code>title</code>, <code>status</code>, <code>detail</code>, <code>instance</code>, plus
+<code>reason</code> where the client can act on it. Every sample below is a real call on the disposable stack.</p>
+<table class="small">
+<thead><tr><th style="width:27%">Endpoint</th><th style="width:15%">Change</th><th>Responses</th></tr></thead>
+<tbody>
+<tr><td><code>POST /v1/discounts/evaluate</code></td><td>store routing; new 503</td><td>200 (unchanged body); 400 validation (I1); <b>503</b> <code>application/problem+json</code> when the strategy is NEW_ONLY and ScyllaDB fails (nothing to fall back to)</td></tr>
+<tr><td><code>POST /v1/redemptions</code></td><td>new 503 (sweep)</td><td>201 / 200 replay / 409 / 404 / 422 (I1); <b>503</b> with <code>reason: LEDGER_UNAVAILABLE</code> when the Redis ledger refuses spends (e.g. an evicting Redis); nothing is spent</td></tr>
+<tr><td><code>GET /metrics</code> (toolkit, port 9464)</td><td>new</td><td>Prometheus text of a running toolkit command; <code>toolkit.metrics.address</code> 127.0.0.1 by default</td></tr>
+</tbody></table>
+<h3>Evaluate, served by PostgreSQL (OLD_ONLY)</h3>
+{{sample:evaluate-postgres}}
+<h3>Evaluate, served by ScyllaDB (DUAL_OLD_PRIMARY, <code>new-store-reads</code> 100%)</h3>
+{{sample:evaluate-scylla}}
+<p>The same response shape. Which store answered is visible only in the metrics and the cache key:</p>
+{{sample:store-reads}}
+{{sample:redis-namespaces}}
+<h3>Evaluate under NEW_ONLY with ScyllaDB paused: 503</h3>
+{{sample:evaluate-503}}
+<h3>Redemption with the Redis ledger refusing: 503</h3>
+{{sample:redeem-503}}
+
+<h2>3.4 Messaging</h2>
+<p><b>No topic, key, header or retry topology changed.</b> <code>orders.placed</code> (key = user ID), one retry topic
+with a fixed delay and the dead-letter topic <code>orders.placed.dlt</code> are Initiative 1's, and the offset is still
+committed after the database commit (Initiative 1 notes, 3.4). What changed is what one event does:</p>
+<table class="small">
+<thead><tr><th style="width:22%">Strategy</th><th style="width:38%">Writes</th><th>When a store fails</th></tr></thead>
+<tbody>
+<tr><td><code>OLD_ONLY</code></td><td>PostgreSQL</td><td>(as Initiative 1)</td></tr>
+<tr><td><code>DUAL_OLD_PRIMARY</code></td><td>PostgreSQL + an <code>entitlement_outbox</code> row in one transaction; ScyllaDB after the commit</td><td>ScyllaDB never fails the event: the row stays owed and <code>OutboxRelay</code> delivers it</td></tr>
+<tr><td><code>DUAL_NEW_PRIMARY</code></td><td>ScyllaDB first, then PostgreSQL, in the event's transaction</td><td>the transaction rolls back (dedupe row too); Kafka redelivers; the retry's <code>catchUpOld</code> completes PostgreSQL</td></tr>
+<tr><td><code>NEW_ONLY</code></td><td>ScyllaDB (dedupe and known users stay in PostgreSQL)</td><td>rollback and redelivery</td></tr>
+</tbody></table>
+<p>The outbox behaves like a message queue inside PostgreSQL. A row is claimed with a lease
+(<code>FOR UPDATE SKIP LOCKED</code>), delivered at least once (the write is idempotent), and retried with exponential
+backoff up to <code>dual-write.relay-max-backoff</code>. Here it is, real, with ScyllaDB paused, then drained:</p>
+{{sample:outbox-owed}}
+{{sample:outbox-drained}}
+
+<h2>3.5 Caching</h2>
+<table class="small">
+<thead><tr><th style="width:24%">Item</th><th>Initiative 2 state</th></tr></thead>
+<tbody>
+<tr><td>Key format</td><td><code>ent:v1:&lt;user&gt;</code> for answers PostgreSQL gave (unchanged, so no cold cache at deploy); <code>ent:scylla:v1:&lt;user&gt;</code> for ScyllaDB's (<code>EntitlementCache.key</code>). A write evicts both in one <code>DEL</code></td></tr>
+<tr><td>Tiers</td><td>row <code>cache-writes</code>: <code>REDIS_ONLY</code> | <code>BOTH</code> | <code>DRAGONFLY_ONLY</code>; under BOTH every fill and eviction goes to both, the fill to the other tier synchronously (an async fill could land after a later eviction); reads by flag <code>cache-dragonfly-reads</code></td></tr>
+<tr><td>TTL, jitter, negative caching, single-flight</td><td>Initiative 1's (10 min and 30 s, ±20%, <code>__absent__</code>); single-flight is now keyed by (tier, store, user). Each tier draws its own jitter, so copies have different TTLs by design</td></tr>
+<tr><td>Lua</td><td>no cache script. The budget ledger's <code>reserve.lua</code> / <code>release.lua</code> changed and <code>loadusers.lua</code> was added in the open-issue sweep (in-flight reservations); see the HANDBOOK sweep section</td></tr>
+<tr><td>Failure of a tier</td><td>a failure on the other tier is counted (<code>entitlement.cache.tier.errors{tier,op}</code>), never returned; Dragonfly's timeout is 100 ms</td></tr>
+</tbody></table>
+{{sample:cache-tiers}}
+
+<h2>3.6 Other infrastructure Initiative 2 introduced</h2>
+<table class="small">
+<thead><tr><th style="width:24%">Piece</th><th>Detail</th></tr></thead>
+<tbody>
+<tr><td>Compose services</td><td><code>scylla</code> (profile <code>scylla</code>, 2 shards, cores 5-6, 2 GB, <code>--reserve-memory 256M</code>, <code>--max-networking-io-control-blocks 1000</code>), <code>dragonfly</code> (profile <code>dragonfly</code>, one thread, <code>--version_check=false</code>), <code>toxiproxy</code> (profile <code>faults</code>), <code>cassandra</code> (benchmark only)</td></tr>
+<tr><td>Prometheus</td><td>scrape job for the toolkit; <code>infra/prometheus/rules.yml</code>: recording rule <code>parity:sample_mismatch_ratio:rate5m</code>, alerts <code>ParityMismatchConfirmed</code> and <code>ParitySamplerSilent</code>; unit-tested by <code>rules_test.yml</code> with promtool (also in CI)</td></tr>
+<tr><td>Grafana</td><td>dashboard <code>migration-parity.json</code>: mismatch ratio by class, dual writes by path and result, outbox owed and oldest age</td></tr>
+<tr><td>Drills</td><td><code>infra/drills/build.sh</code> (builds a commit in a worktree, tags the image), <code>lib.sh</code>, five drill scripts</td></tr>
+<tr><td>Scripts</td><td><code>infra/bench/poc.sh</code>, <code>infra/backfill/kill_drill.sh</code>, <code>infra/dualwrite/outage_drill.sh</code>, <code>infra/parity/parity_drill.sh</code>, <code>infra/cutover/cutover_drill.sh</code>, <code>infra/dragonfly/replica_drill.sh</code>, <code>switch_drill.sh</code>, <code>kv.py</code></td></tr>
+</tbody></table>
+<h3>The toolkit's <code>GET /metrics</code> during <code>parity-sample</code></h3>
+{{sample:toolkit-metrics}}
+
+<h2>3.7 Configuration and feature flags</h2>
+<p>Properties of <code>discount-service</code> that Initiative 2 added or changed (diffed against <code>17cf649</code>), with
+the comment written next to each in the file:</p>
+<div class="dense">{{config:service}}</div>
+<p>The toolkit's properties (new module; every command reads only its own prefix):</p>
+<div class="dense">{{config:toolkit}}</div>
+<table class="small">
+<thead><tr><th style="width:30%">Switch (database row)</th><th style="width:22%">Values</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>migration_settings</code> <code>entitlement-write-strategy</code></td><td>OLD_ONLY, DUAL_OLD_PRIMARY, DUAL_NEW_PRIMARY, NEW_ONLY</td><td>where writes go and which store is the source of truth; cached 5 s per instance</td></tr>
+<tr><td><code>migration_settings</code> <code>cache-writes</code></td><td>REDIS_ONLY, BOTH, DRAGONFLY_ONLY</td><td>which cache tiers are written</td></tr>
+<tr><td><code>parity-gate-max-age</code>, <code>flip-safety-window</code>, <code>old-store-snapshot-retention</code>, <code>switch-propagation</code></td><td>1 hour, 24 hours, 30 days, 30 seconds</td><td>the guards' time rules (CHECK: positive; propagation may be 0)</td></tr>
+<tr><td><code>feature_flags</code> <code>new-store-reads</code></td><td>rollout_pct 0-100, shadow</td><td>share of users whose reads come from ScyllaDB; shadow compares the other store</td></tr>
+<tr><td><code>feature_flags</code> <code>cache-dragonfly-reads</code></td><td>rollout_pct 0-100</td><td>share of users whose cache reads go to Dragonfly</td></tr>
+</tbody></table>

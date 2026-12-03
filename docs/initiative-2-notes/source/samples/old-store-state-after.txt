@@ -1,0 +1,8 @@
+# old_store_state after the way back
+# captured 2026-12-04 00:13:15 IST, app image platform1/discount-service:aef2098
+$ psql -c SELECT strategy_since, behind_since, written_again_at, deleted_at FROM old_store_state
+        strategy_since         | behind_since | written_again_at | deleted_at 
+-------------------------------+--------------+------------------+------------
+ 2026-12-03 18:42:59.691244+00 |              |                  | 
+(1 row)
+

@@ -1,0 +1,13 @@
+# parity-scan after the reconcile (it started switch-propagation after the change)
+# captured 2026-12-04 00:13:11 IST, app image platform1/discount-service:aef2098
+$ migration-toolkit parity-scan
+INFO MigrationToolkitApplication: Starting MigrationToolkitApplication v0.1.0-SNAPSHOT using Java 21.0.8 with PID 1 (/app.jar started by root in /)
+INFO MigrationToolkitApplication: No active profile set, falling back to 1 default profile: "default"
+INFO MigrationToolkitApplication: Started MigrationToolkitApplication in 0.856 seconds (process running for 1.102)
+INFO MetricsEndpoint: metrics at http://127.0.0.1:9464/metrics
+INFO ParityScan: parity-scan: PostgreSQL to ScyllaDB done, 2000 keys; ScyllaDB to PostgreSQL next
+INFO ParityScan: parity-scan: ScyllaDB to PostgreSQL done, 2000 keys; rechecking 0 suspects
+INFO ParityScan: RESULT parity-scan verdict=PASS keysOld=2000 keysNew=2000 mismatches=0 [missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] transient=0 unchecked=0 suspects=[missing_in_new=0 stale_in_new=0 newer_in_new=0 same_version_different=0 missing_in_old=0 invalid_in_new=0] seconds=0
+INFO ParityScanCommand: parity-scan run 3 recorded in parity_scan_runs (the read cutover's gate)
+INFO CommandRunner: command parity-scan finished with exit code 0
+(process exit code 0)

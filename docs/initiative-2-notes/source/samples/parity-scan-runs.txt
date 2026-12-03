@@ -1,0 +1,8 @@
+# The recorded verdict (the database's clock)
+# captured 2026-12-04 00:11:46 IST, app image platform1/discount-service:aef2098
+$ psql -c SELECT run_id, verdict, keys_old, keys_new, mismatches, unchecked, keyspace, finished_at - started_at AS took FROM parity_scan_runs ORDER BY run_id
+ run_id | verdict | keys_old | keys_new | mismatches | unchecked | keyspace |     took     
+--------+---------+----------+----------+------------+-----------+----------+--------------
+      1 | PASS    |     2000 |     2000 |          0 |         0 | discount | 00:00:00.204
+(1 row)
+

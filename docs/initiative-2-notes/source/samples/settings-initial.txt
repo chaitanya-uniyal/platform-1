@@ -1,0 +1,25 @@
+# The migration's switches as Flyway ships them (V8, V12-V15)
+# captured 2026-12-04 00:10:53 IST, app image platform1/discount-service:aef2098
+$ psql -c SELECT setting_key, setting_value FROM migration_settings ORDER BY setting_key -c SELECT flag_key, rollout_pct, shadow FROM feature_flags ORDER BY flag_key -c SELECT * FROM old_store_state
+         setting_key          | setting_value 
+------------------------------+---------------
+ cache-writes                 | REDIS_ONLY
+ entitlement-write-strategy   | OLD_ONLY
+ flip-safety-window           | 24 hours
+ old-store-snapshot-retention | 30 days
+ parity-gate-max-age          | 1 hour
+ switch-propagation           | 30 seconds
+(6 rows)
+
+       flag_key        | rollout_pct | shadow 
+-----------------------+-------------+--------
+ cache-dragonfly-reads |           0 | f
+ new-store-reads       |           0 | f
+ precomputed-read-path |         100 | f
+(3 rows)
+
+ singleton |        strategy_since         | behind_since | written_again_at | deleted_at | deleted_snapshot 
+-----------+-------------------------------+--------------+------------------+------------+------------------
+ t         | 2026-12-03 18:40:46.615141+00 |              |                  |            |                 
+(1 row)
+

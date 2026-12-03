@@ -1,0 +1,5 @@
+# Guard (V14): NEW_ONLY only after the flip (DUAL_NEW_PRIMARY)
+# captured 2026-12-04 00:12:10 IST, app image platform1/discount-service:aef2098
+$ setting entitlement-write-strategy NEW_ONLY
+ERROR:  NEW_ONLY from DUAL_OLD_PRIMARY: flip the source of truth first (DUAL_NEW_PRIMARY) and keep it for flip-safety-window
+CONTEXT:  PL/pgSQL function write_strategy_guard() line 37 at RAISE

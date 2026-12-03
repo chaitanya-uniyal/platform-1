@@ -1,0 +1,14 @@
+# ScyllaDB back: the relay delivered the owed write
+# captured 2026-12-04 00:11:53 IST, app image platform1/discount-service:aef2098
+$ drained usr-0003
+ owed 
+------
+    0
+(1 row)
+
+
+ user_id  | version
+----------+------------
+ usr-0003 | 1000000002
+
+(1 rows)

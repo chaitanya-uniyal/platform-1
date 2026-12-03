@@ -1,0 +1,21 @@
+<h1 id="c11">11. Where it differs from production</h1>
+<p><b>The plan's own frame first:</b> the dataset is millions of rows, not billions. There is no real hot-partition traffic,
+no multi-datacenter replication and no data-governance review. The parity checker is production's idea, but it runs
+against a table we generated. What made the tests adversarial: injected stale and stray rows, rows corrupted by hand
+(one invalid), a store killed mid-backfill, a link cut under load, half-succeeded writes, a slowed store, rollbacks
+under load at every percentage, and the whole test suite run on Dragonfly.</p>
+<table class="small">
+<thead><tr><th style="width:15%">Area</th><th style="width:40%">Here</th><th>Production</th></tr></thead>
+<tbody>
+<tr><td>Cluster</td><td>one ScyllaDB node, RF 1, periodic commit log (an unclean stop lost acknowledged writes)</td><td>RF 3 + <code>LOCAL_QUORUM</code> across racks; one node's crash loses nothing acknowledged; repair at least once per <code>gc_grace_seconds</code></td></tr>
+<tr><td>Data and traffic</td><td>SYNTHETIC Zipf model; read-to-write ratio unknown ([TBD]); benchmark mix 95/5 assumed</td><td>profile a copy of production and real query logs; benchmark the real mix for hours, at data far larger than memory</td></tr>
+<tr><td>Store choice</td><td>one node per store, 2 cores, 2 runs per point; cost judged by bytes and CPU per request</td><td>clusters, many runs, priced instances and licences, the team's skills, a tuned PostgreSQL as the real alternative</td></tr>
+<tr><td>Scale of the jobs</td><td>one backfill and one scan process, about 280 s and 2 minutes for 5.6 million rows</td><td>parallel key and token ranges, each checkpointed; a rebuild of billions takes hours on replicas</td></tr>
+<tr><td>Instances</td><td>one app instance: rollback in about 4-5 s; drills check the app's own gauge</td><td>many instances, each converging on its own; a stuck one breaks the 30 s margin (watch the per-instance gauge)</td></tr>
+<tr><td>Steps and approvals</td><td>SQL statements by hand, guarded by triggers, audited (V11)</td><td>a controller or flag platform with approvals and automatic canary analysis; the guards still belong in the database or that service</td></tr>
+<tr><td>Safety windows</td><td>24 hours and 30 days as one daily and one monthly cycle; drills shorten them, with a reason</td><td>derived from business cycles and incident history; snapshots in object storage with a retention lock</td></tr>
+<tr><td>Cache</td><td>one service writes the cache; Dragonfly with one thread; persistence off; a "traffic cycle" of 70 s</td><td>every writer must write both tiers under BOTH; capacity test of the multi-threaded server; restarts with gigabytes of data</td></tr>
+<tr><td>Alerts and access</td><td>parity alerts visible in Prometheus only; anyone with CQL can write the table</td><td>Alertmanager to a pager; CQL roles so only the migration's writers can write the table</td></tr>
+<tr><td>The contract step</td><td>rehearsed and rolled back (drill 5) so later initiatives start from the baseline</td><td>stay decommissioned, purge after the retention, then ship a release without the PostgreSQL code, table and index</td></tr>
+<tr><td>Machine</td><td>one laptop, Docker Desktop; some drills on battery; k6, ScyllaDB and the toolkit share cores 5-9</td><td>dedicated hosts; load generators separate from the system under test</td></tr>
+</tbody></table>

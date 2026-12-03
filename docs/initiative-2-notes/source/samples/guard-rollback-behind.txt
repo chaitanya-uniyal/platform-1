@@ -1,0 +1,5 @@
+# Guard (V14): after NEW_ONLY, reads go back only after reconcile and a PASS
+# captured 2026-12-04 00:13:01 IST, app image platform1/discount-service:aef2098
+$ reads 0
+ERROR:  new-store-reads rollout_pct 0: PostgreSQL missed the writes made under NEW_ONLY (from 2026-12-03 18:42:43.381215+00); it is written again since 2026-12-03 18:42:59.691244+00: run reconcile, then a parity-scan that PASSes
+CONTEXT:  PL/pgSQL function new_store_reads_guard() line 34 at RAISE

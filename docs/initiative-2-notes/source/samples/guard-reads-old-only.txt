@@ -1,0 +1,5 @@
+# Guard (V12): no reads from ScyllaDB while nothing writes it
+# captured 2026-12-04 00:11:12 IST, app image platform1/discount-service:aef2098
+$ reads 10
+ERROR:  new-store-reads rollout_pct 10: ScyllaDB is not written under OLD_ONLY; switch to DUAL_OLD_PRIMARY first
+CONTEXT:  PL/pgSQL function new_store_reads_guard() line 24 at RAISE

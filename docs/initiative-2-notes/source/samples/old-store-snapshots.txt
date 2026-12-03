@@ -1,0 +1,13 @@
+# The snapshot record (V14): its times and retention are set by the database
+# captured 2026-12-04 00:12:58 IST, app image platform1/discount-service:aef2098
+$ psql -c SELECT snapshot_id, row_count, max_version, left(sha256, 16) AS sha256, bytes, retain_until - taken_at AS kept, purged_at FROM old_store_snapshots -c SELECT strategy_since, behind_since, deleted_at, deleted_snapshot FROM old_store_state
+ snapshot_id | row_count | max_version |      sha256      | bytes |  kept   | purged_at 
+-------------+-----------+-------------+------------------+-------+---------+-----------
+           1 |      2000 |  1000000003 | d6e82e00a7bdbfe3 | 24414 | 30 days | 
+(1 row)
+
+        strategy_since         |         behind_since          |          deleted_at           | deleted_snapshot 
+-------------------------------+-------------------------------+-------------------------------+------------------
+ 2026-12-03 18:42:43.381215+00 | 2026-12-03 18:42:43.381215+00 | 2026-12-03 18:42:56.589721+00 |                1
+(1 row)
+

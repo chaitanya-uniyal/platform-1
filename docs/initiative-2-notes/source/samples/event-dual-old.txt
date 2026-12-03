@@ -1,0 +1,14 @@
+# An order event under DUAL_OLD_PRIMARY: PostgreSQL + outbox in one transaction, ScyllaDB after the commit
+# captured 2026-12-04 00:11:51 IST, app image platform1/discount-service:aef2098
+$ both_stores usr-0002
+ user_id  | first_order_eligible | repeat_tier |  version   
+----------+----------------------+-------------+------------
+ usr-0002 | f                    | SILVER      | 1000000001
+(1 row)
+
+
+ user_id  | first_order_eligible | repeat_tier | version    | writetime(version)
+----------+----------------------+-------------+------------+--------------------
+ usr-0002 |                False |      SILVER | 1000000001 |         1000000001
+
+(1 rows)

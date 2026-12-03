@@ -1,0 +1,12 @@
+# seed: 2,000 SYNTHETIC users with Zipf-skewed activity (COPY, one transaction)
+# captured 2026-12-04 00:11:09 IST, app image platform1/discount-service:aef2098
+$ migration-toolkit seed --seed.users=2000 --seed.as-of=2026-12-03T00:00:00Z
+INFO MigrationToolkitApplication: Starting MigrationToolkitApplication v0.1.0-SNAPSHOT using Java 21.0.8 with PID 1 (/app.jar started by root in /)
+INFO MigrationToolkitApplication: No active profile set, falling back to 1 default profile: "default"
+INFO MigrationToolkitApplication: Started MigrationToolkitApplication in 0.77 seconds (process running for 1.017)
+INFO SeedCommand: seeding PopulationParameters[users=2000, exponent=1.0, meanOrders=4.0, cancelProbability=0.1, historyDays=730, randomSeed=20261130, asOf=2026-12-03T00:00:00Z] (replace=false)
+INFO EntitlementSeeder: entitlements: COPY done, 2000 rows
+INFO EntitlementSeeder: known_users: COPY done, 2000 rows
+INFO SeedCommand: seed done: 2000 entitlements and 2000 known_users in 142 ms (28169 rows/s), 0 replaced, vacuum 4 ms
+INFO CommandRunner: command seed finished with exit code 0
+(process exit code 0)

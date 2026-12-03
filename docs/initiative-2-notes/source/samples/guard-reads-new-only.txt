@@ -1,0 +1,5 @@
+# Guard (V12): no read may go back to PostgreSQL while nothing writes it
+# captured 2026-12-04 00:12:46 IST, app image platform1/discount-service:aef2098
+$ reads 50
+ERROR:  new-store-reads rollout_pct 50: PostgreSQL is not written under NEW_ONLY; switch to DUAL_NEW_PRIMARY first
+CONTEXT:  PL/pgSQL function new_store_reads_guard() line 28 at RAISE

@@ -1,0 +1,38 @@
+<h1 id="c2">2. High-level design</h1>
+<h2>2.1 Components</h2>
+{{diagram:components}}
+<p>Three Maven modules. <code>discount-service</code> is the Initiative 1 application with a new write path and a new
+read path. <code>migration-toolkit</code> is a new command-line Spring Boot application (no web server) that an operator
+runs: one command per start, exit code 0 ok, 1 failed, 2 bad usage, 3 refused. <code>migration-core</code> is a plain
+library both use, so the ScyllaDB store and the comparison rules exist once.</p>
+
+<h2>2.2 Runtime data flow</h2>
+{{diagram:read_write}}
+<p><b>How reads and writes are separated.</b> As in Initiative 1, a read never writes a store and a write never waits
+for a read. What is new:</p>
+<ul>
+<li><b>Reads only route.</b> Two hash decisions per user: which cache tier (<code>cache-dragonfly-reads</code>) and which
+store (<code>new-store-reads</code>), the store decided <i>above</i> the cache, so each store has its own cache key
+namespace and a rollback is never hidden by a cached answer.</li>
+<li><b>Writes follow one row.</b> <code>entitlement-write-strategy</code> says which stores get each write and which one
+is the source of truth. The consumer reads it once per event, so a switch never splits one event.</li>
+<li><b>The switches are rows the database guards.</b> Triggers (Flyway V12-V15) refuse every unsafe combination,
+whoever sends it: psql, a script, the toolkit.</li>
+</ul>
+
+<h2>2.3 Technology choices</h2>
+<div class="dense"><table class="small">
+<thead><tr><th style="width:17%">Technology (version)</th><th style="width:9%">New?</th><th style="width:40%">Why</th><th>Rejected</th></tr></thead>
+<tbody>
+<tr><td>ScyllaDB 2026.3.6</td><td>new</td><td>wide-column store for "get / upsert by key", scales writes by adding nodes; in the benchmark it kept its tail at 20,000-40,000/s with less CPU per request than Cassandra and stored a row in 32 bytes (PostgreSQL 99.6)</td><td>stay on PostgreSQL (fastest below 10,000/s on 2 cores, but one primary takes every write); Cassandra 5.0.9 (same CQL, about 1.6x the CPU, worse tail, 59 s start)</td></tr>
+<tr><td>ScyllaDB Java driver 4.19.4.0</td><td>new</td><td>shard-aware fork of the DataStax driver: sends each request to the core that owns the key</td><td>Apache driver 4.19.3 from the Boot BOM</td></tr>
+<tr><td>Dragonfly v2.1.0</td><td>new</td><td>Redis-protocol cache, multi-threaded; measured 20% less memory per key, latency within noise</td><td>keeping Redis (the plan asks for the swap)</td></tr>
+<tr><td>PostgreSQL triggers (PL/pgSQL)</td><td>new use</td><td>the switches are rows; a trigger guards every client, a check in a client guards only that client</td><td>an admin API; checks in the toolkit only</td></tr>
+<tr><td>pgjdbc <code>CopyManager</code> (COPY)</td><td>existing driver</td><td>bulk seed (530,419 rows/s) and the decommission snapshot / restore</td><td>batched INSERT (not measured: [TBD]); <code>pg_dump</code> for the snapshot</td></tr>
+<tr><td>HdrHistogram 2.2.2</td><td>new (toolkit)</td><td>exact benchmark percentiles in fixed memory</td><td>storing every latency</td></tr>
+<tr><td>Micrometer + Prometheus registry in the toolkit; JDK <code>HttpServer</code></td><td>new (toolkit)</td><td>the parity sampler's rate and alerts, same naming as the service</td><td>Spring MVC in a CLI; a Pushgateway (keeps a dead job's last value)</td></tr>
+<tr><td>Toxiproxy 2.12.0</td><td>new (drills, tests)</td><td>cuts or slows ONE link (app to ScyllaDB) while the checker keeps its own</td><td><code>docker stop</code> (blinds the checker too); fault code in the service</td></tr>
+<tr><td>Own CQL migrator</td><td>new</td><td>Flyway's rules (checksums, order, no edits) for CQL in about 150 tested lines</td><td>Flyway (no CQL); third-party migration libraries</td></tr>
+</tbody></table></div>
+<p>Unchanged from Initiative 1 (see those notes): Spring Boot 3.5.16 / Java 21, PostgreSQL 16, Redis 7.4.12 (now
+pinned), Kafka 3.9.1, Caffeine, k6, Prometheus, Grafana.</p>

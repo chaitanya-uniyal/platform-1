@@ -1,0 +1,10 @@
+# decommission-purge before the retention: refused
+# captured 2026-12-04 00:12:56 IST, app image platform1/discount-service:aef2098
+$ migration-toolkit decommission-purge --decommission.snapshot-id=1
+INFO MigrationToolkitApplication: Starting MigrationToolkitApplication v0.1.0-SNAPSHOT using Java 21.0.8 with PID 1 (/app.jar started by root in /)
+INFO MigrationToolkitApplication: No active profile set, falling back to 1 default profile: "default"
+INFO MigrationToolkitApplication: Started MigrationToolkitApplication in 0.86 seconds (process running for 1.097)
+ERROR DecommissionCommands: decommission-purge refused, nothing changed: snapshot 1 is kept until 2027-01-02 18:42:53.799451+00 (old-store-snapshot-retention when it was taken)
+INFO DecommissionCommands: RESULT decommission-purge refused
+INFO CommandRunner: command decommission-purge finished with exit code 3
+(process exit code 3)

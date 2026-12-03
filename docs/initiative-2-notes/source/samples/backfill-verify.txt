@@ -1,0 +1,9 @@
+# backfill-verify: counts plus a random sample
+# captured 2026-12-04 00:11:38 IST, app image platform1/discount-service:aef2098
+$ migration-toolkit backfill-verify
+INFO MigrationToolkitApplication: Starting MigrationToolkitApplication v0.1.0-SNAPSHOT using Java 21.0.8 with PID 1 (/app.jar started by root in /)
+INFO MigrationToolkitApplication: No active profile set, falling back to 1 default profile: "default"
+INFO MigrationToolkitApplication: Started MigrationToolkitApplication in 0.824 seconds (process running for 1.069)
+INFO BackfillVerifyCommand: RESULT backfill-verify sourceRows=2000 targetRows=2000 sampled=5 missing=0 different=0 verdict=EQUAL
+INFO CommandRunner: command backfill-verify finished with exit code 0
+(process exit code 0)

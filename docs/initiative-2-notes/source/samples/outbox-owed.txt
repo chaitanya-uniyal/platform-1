@@ -1,0 +1,8 @@
+# ScyllaDB paused: the event still commits to PostgreSQL, and the write owed to ScyllaDB waits in the outbox
+# captured 2026-12-04 00:11:53 IST, app image platform1/discount-service:aef2098
+$ psql -c SELECT outbox_id, user_id, version, attempts, next_attempt_at > now() AS backing_off, left(last_error, 60) AS last_error FROM entitlement_outbox
+ outbox_id | user_id  |  version   | attempts | backing_off | last_error 
+-----------+----------+------------+----------+-------------+------------
+         2 | usr-0003 | 1000000002 |        0 | f           | 
+(1 row)
+

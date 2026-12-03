@@ -1,0 +1,31 @@
+# The ScyllaDB tables and the CQL migration history
+# captured 2026-12-04 00:11:09 IST, app image platform1/discount-service:aef2098
+$ cqlsh -e DESCRIBE TABLE discount.entitlements; SELECT version, description, checksum FROM discount.schema_history;
+
+CREATE TABLE discount.entitlements (
+    user_id text PRIMARY KEY,
+    first_order_eligible boolean,
+    repeat_tier text,
+    updated_at timestamp,
+    version bigint
+) WITH bloom_filter_fp_chance = 0.01
+    AND caching = {'keys': 'ALL', 'rows_per_partition': 'ALL'}
+    AND comment = 'user -> discount entitlement; every write USING TIMESTAMP = version'
+    AND compaction = {'class': 'LeveledCompactionStrategy'}
+    AND compression = {'sstable_compression': 'LZ4WithDictsCompressor'}
+    AND crc_check_chance = 1.0
+    AND default_time_to_live = 0
+    AND gc_grace_seconds = 864000
+    AND max_index_interval = 2048
+    AND memtable_flush_period_in_ms = 0
+    AND min_index_interval = 128
+    AND speculative_retry = '99.0PERCENTILE';
+
+
+ version | description         | checksum
+---------+---------------------+------------------------------------------------------------------
+       1 |        entitlements | 3288515a72c3031db1d91ff8c3e0c7948a45c1c55065899e053e7cbe2016b5be
+       2 | backfill checkpoint | 10197f4076458be81512ddb803aea8de30ce83c3618e1145d81c698c57fed426
+       3 | backfill safe point | bb1da1ed6f7e25cdea46ffee7437db53661ef3af503f8a8e7c331bed765f5d9e
+
+(3 rows)

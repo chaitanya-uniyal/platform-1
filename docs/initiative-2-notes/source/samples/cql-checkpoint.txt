@@ -1,0 +1,9 @@
+# The backfill checkpoint row (CQL V2 + V3)
+# captured 2026-12-04 00:11:41 IST, app image platform1/discount-service:aef2098
+$ cql SELECT job_id, owner, last_key, rows_copied, pages, status, safe_key, safe_rows_copied FROM discount.backfill_checkpoint
+
+ job_id          | owner                                | last_key | rows_copied | pages | status | safe_key | safe_rows_copied
+-----------------+--------------------------------------+----------+-------------+-------+--------+----------+------------------
+ entitlements-v1 | d74d7f46-1216-4495-84ad-2e8ef88a815b | usr-2000 |        2000 |     2 |   DONE | usr-2000 |             2000
+
+(1 rows)

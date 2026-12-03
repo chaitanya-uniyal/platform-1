@@ -1,0 +1,14 @@
+# An event under NEW_ONLY: only ScyllaDB is written
+# captured 2026-12-04 00:12:46 IST, app image platform1/discount-service:aef2098
+$ both_stores usr-0002
+ user_id  | first_order_eligible | repeat_tier |  version   
+----------+----------------------+-------------+------------
+ usr-0002 | f                    | SILVER      | 1000000003
+(1 row)
+
+
+ user_id  | first_order_eligible | repeat_tier | version    | writetime(version)
+----------+----------------------+-------------+------------+--------------------
+ usr-0002 |                False |      SILVER | 1000000004 |         1000000004
+
+(1 rows)

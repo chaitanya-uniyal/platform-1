@@ -1,0 +1,7 @@
+# Cache writes to BOTH tiers; the operator states the new tier is fresh in the same transaction (V13)
+# captured 2026-12-04 00:12:02 IST, app image platform1/discount-service:aef2098
+$ psql -c BEGIN -c SET LOCAL cache.target_fresh = 'flushed' -c UPDATE migration_settings SET setting_value = 'BOTH', updated_at = now() WHERE setting_key = 'cache-writes' -c COMMIT
+BEGIN
+SET
+UPDATE 1
+COMMIT

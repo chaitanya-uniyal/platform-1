@@ -1,0 +1,100 @@
+campaigns	1	campaign_id	text	NO	
+campaigns	2	budget_total	numeric(14,2)	NO	
+campaigns	3	budget_remaining	numeric(14,2)	NO	
+campaigns	4	per_user_cap	numeric(14,2)	NO	
+campaigns	5	status	text	NO	
+config_audit	1	audit_id	bigint	NO	
+config_audit	2	table_name	text	NO	
+config_audit	3	operation	text	NO	
+config_audit	4	old_row	jsonb	YES	
+config_audit	5	new_row	jsonb	YES	
+config_audit	6	changed_by	text	NO	CURRENT_USER
+config_audit	7	application	text	NO	current_setting('application_name'::text)
+config_audit	8	reason	text	YES	NULLIF(current_setting('audit.reason'::text, true), ''::text)
+config_audit	9	changed_at	timestamp with time zone	NO	clock_timestamp()
+discount_rules	1	rule_id	text	NO	
+discount_rules	2	type	text	NO	
+discount_rules	3	params	jsonb	NO	
+discount_rules	4	priority	integer	NO	
+discount_rules	5	active_from	timestamp with time zone	YES	
+discount_rules	6	active_to	timestamp with time zone	YES	
+discount_rules	7	enabled	boolean	NO	true
+entitlement_outbox	1	outbox_id	bigint	NO	
+entitlement_outbox	2	user_id	text	NO	
+entitlement_outbox	3	first_order_eligible	boolean	NO	
+entitlement_outbox	4	repeat_tier	text	NO	
+entitlement_outbox	5	version	bigint	NO	
+entitlement_outbox	6	updated_at	timestamp with time zone	NO	
+entitlement_outbox	7	created_at	timestamp with time zone	NO	now()
+entitlement_outbox	8	next_attempt_at	timestamp with time zone	NO	now()
+entitlement_outbox	9	attempts	integer	NO	0
+entitlement_outbox	10	last_error	text	YES	
+entitlements	1	user_id	text	NO	
+entitlements	2	first_order_eligible	boolean	NO	
+entitlements	3	repeat_tier	text	NO	
+entitlements	4	version	bigint	NO	
+entitlements	5	updated_at	timestamp with time zone	NO	
+experiments	1	experiment_id	text	NO	
+experiments	2	name	text	NO	
+experiments	3	variants	jsonb	NO	
+experiments	4	traffic_pct	integer	NO	
+experiments	5	status	text	NO	
+exposure_log	1	user_id	text	NO	
+exposure_log	2	experiment_id	text	NO	
+exposure_log	3	variant	text	NO	
+exposure_log	4	ts	timestamp with time zone	NO	now()
+feature_flags	1	flag_key	text	NO	
+feature_flags	2	rollout_pct	integer	NO	
+feature_flags	3	shadow	boolean	NO	false
+feature_flags	4	updated_at	timestamp with time zone	NO	now()
+flyway_schema_history	1	installed_rank	integer	NO	
+flyway_schema_history	2	version	varchar	YES	
+flyway_schema_history	3	description	varchar	NO	
+flyway_schema_history	4	type	varchar	NO	
+flyway_schema_history	5	script	varchar	NO	
+flyway_schema_history	6	checksum	integer	YES	
+flyway_schema_history	7	installed_by	varchar	NO	
+flyway_schema_history	8	installed_on	timestamp without time zone	NO	now()
+flyway_schema_history	9	execution_time	integer	NO	
+flyway_schema_history	10	success	boolean	NO	
+known_users	1	user_id	text	NO	
+known_users	2	created_at	timestamp with time zone	NO	now()
+migration_settings	1	setting_key	text	NO	
+migration_settings	2	setting_value	text	NO	
+migration_settings	3	updated_at	timestamp with time zone	NO	now()
+old_store_snapshots	1	snapshot_id	bigint	NO	
+old_store_snapshots	2	taken_at	timestamp with time zone	NO	
+old_store_snapshots	3	location	text	NO	
+old_store_snapshots	4	row_count	bigint	NO	
+old_store_snapshots	5	max_version	bigint	YES	
+old_store_snapshots	6	sha256	text	NO	
+old_store_snapshots	7	bytes	bigint	NO	
+old_store_snapshots	8	retain_until	timestamp with time zone	NO	
+old_store_snapshots	9	purged_at	timestamp with time zone	YES	
+old_store_state	1	singleton	boolean	NO	true
+old_store_state	2	strategy_since	timestamp with time zone	NO	
+old_store_state	3	behind_since	timestamp with time zone	YES	
+old_store_state	4	written_again_at	timestamp with time zone	YES	
+old_store_state	5	deleted_at	timestamp with time zone	YES	
+old_store_state	6	deleted_snapshot	bigint	YES	
+parity_scan_runs	1	run_id	bigint	NO	
+parity_scan_runs	2	started_at	timestamp with time zone	NO	
+parity_scan_runs	3	finished_at	timestamp with time zone	NO	
+parity_scan_runs	4	verdict	text	NO	
+parity_scan_runs	5	keys_old	bigint	NO	
+parity_scan_runs	6	keys_new	bigint	NO	
+parity_scan_runs	7	mismatches	bigint	NO	
+parity_scan_runs	8	unchecked	bigint	NO	
+parity_scan_runs	9	keyspace	text	NO	
+parity_scan_runs	10	report	text	NO	
+processed_events	1	event_id	text	NO	
+processed_events	2	processed_at	timestamp with time zone	NO	now()
+redemptions	1	redemption_id	uuid	NO	gen_random_uuid()
+redemptions	2	idempotency_key	text	NO	
+redemptions	3	user_id	text	NO	
+redemptions	4	campaign_id	text	NO	
+redemptions	5	amount	numeric(14,2)	NO	
+redemptions	6	created_at	timestamp with time zone	NO	now()
+user_campaign_spend	1	user_id	text	NO	
+user_campaign_spend	2	campaign_id	text	NO	
+user_campaign_spend	3	spent	numeric(14,2)	NO	

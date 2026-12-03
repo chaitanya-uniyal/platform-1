@@ -1,0 +1,10 @@
+# Evaluate under OLD_ONLY: the entitlement comes from PostgreSQL (through the Redis cache)
+# captured 2026-12-04 00:11:12 IST, app image platform1/discount-service:aef2098
+$ curl -s -i -X POST http://127.0.0.1:28080/v1/discounts/evaluate -H Content-Type:application/json -d {"userId":"usr-0001","items":[{"productId":"p1","listPrice":100.00},{"productId":"promo-sku-1","listPrice":40.00}]}
+HTTP/1.1 200 
+X-Correlation-Id: 3f72a874-0101-4ffb-b1e5-678934f08e02
+Content-Type: application/json
+Transfer-Encoding: chunked
+Date: Thu, 03 Dec 2026 18:41:12 GMT
+
+{"userId":"usr-0001","items":[{"productId":"p1","listPrice":100.00,"discountPercent":15.00,"finalPrice":85.00,"rule":"repeat-tier-default","reason":"repeat tier GOLD"},{"productId":"promo-sku-1","listPrice":40.00,"discountPercent":30.00,"finalPrice":28.00,"rule":"campaign-demo","reason":"campaign override campaign-demo"}]}

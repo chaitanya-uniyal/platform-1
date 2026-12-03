@@ -1,0 +1,4 @@
+# The rollback is now accepted
+# captured 2026-12-04 00:13:15 IST, app image platform1/discount-service:aef2098
+$ reads 0
+UPDATE 1

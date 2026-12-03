@@ -1,0 +1,34 @@
+<h1 id="c6">6. Flowcharts</h1>
+<h2>6.1 End-to-end program flow</h2>
+{{diagram:program_flow}}
+<h2>6.2 The migration as states (the rollout flow the plan calls out)</h2>
+{{diagram:phases}}
+<p>Each box is one value of <code>entitlement-write-strategy</code>; inside DUAL_OLD_PRIMARY the read percentage climbs
+1, 10, 50, 100 with a <code>parity-scan</code> PASS before each raise. Every arrow is one SQL statement a person runs; the
+guards refuse the arrows that are not drawn, with the messages in 3.2. A real refusal from the disposable stack, right
+after leaving NEW_ONLY:</p>
+{{sample:guard-rollback-behind}}
+
+<h2>6.3 Main paths, with their failure branches</h2>
+{{diagram:seq_event}}
+<p>Out-of-order and duplicate events are harmless because every store refuses an older version; a half-succeeded
+write is owed (outbox) or redone (Kafka redelivery). Real rows: an event under DUAL_NEW_PRIMARY reaches both stores
+at the event's version; under NEW_ONLY only ScyllaDB moves.</p>
+{{sample:event-dual-new}}
+{{sample:event-new-only}}
+{{diagram:seq_read}}
+{{diagram:seq_backfill}}
+{{diagram:seq_parity}}
+
+<h2>6.4 Concurrency and consistency</h2>
+{{diagram:write_skew}}
+<p><b>Write skew</b>: two transactions each check a rule against the other's old value and both commit, together
+breaking it. Proved by <code>ReadCutoverGuardIT#aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass</code>
+(walked through in 7.4). The other consistency rules: the strategy is read once per event (no split event), the cache
+is evicted after the commit and again after each ScyllaDB delivery, and every store keeps the highest version per
+key.</p>
+<h2>6.5 The cache move</h2>
+{{diagram:cache_move}}
+<h2>6.6 The flip and the decommission (plan steps 7-8)</h2>
+{{diagram:decommission}}
+{{sample:decommission-snapshot}}

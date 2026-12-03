@@ -1,0 +1,5 @@
+# Guard (V14): a switch row cannot be deleted
+# captured 2026-12-04 00:11:12 IST, app image platform1/discount-service:aef2098
+$ psql -c DELETE FROM migration_settings WHERE setting_key = 'entitlement-write-strategy'
+ERROR:  migration setting entitlement-write-strategy cannot be deleted (instances started later would fall back to the pre-migration value); update it instead
+CONTEXT:  PL/pgSQL function migration_settings_rows_guard() line 4 at RAISE

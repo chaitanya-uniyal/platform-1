@@ -1,0 +1,5 @@
+# Guard (V14): NEW_ONLY only after flip-safety-window (24 hours as shipped)
+# captured 2026-12-04 00:12:17 IST, app image platform1/discount-service:aef2098
+$ setting entitlement-write-strategy NEW_ONLY
+ERROR:  NEW_ONLY: DUAL_NEW_PRIMARY since 2026-12-03 18:42:10.269237+00, and the safety window is 24:00:00; allowed from 2026-12-04 18:42:10.269237+00
+CONTEXT:  PL/pgSQL function write_strategy_guard() line 42 at RAISE

@@ -1,0 +1,5 @@
+# Which store served the cache misses so far (the app's per-store timer)
+# captured 2026-12-04 00:12:02 IST, app image platform1/discount-service:aef2098
+$ storereads
+entitlement_store_read_seconds_count{store="postgres"} 1
+entitlement_store_read_seconds_count{store="scylla"} 2

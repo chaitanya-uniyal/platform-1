@@ -1,0 +1,6 @@
+# One cache namespace per store (Phase 6): ent:v1:<user> = PostgreSQL, ent:scylla:v1:<user> = ScyllaDB
+# captured 2026-12-04 00:12:02 IST, app image platform1/discount-service:aef2098
+$ redis-cli --scan --pattern ent:*
+ent:scylla:v1:usr-0004
+ent:scylla:v1:usr-0010
+ent:v1:usr-0001

@@ -1,0 +1,9 @@
+# reconcile under DUAL_NEW_PRIMARY: copies what PostgreSQL missed (ScyllaDB -> PostgreSQL)
+# captured 2026-12-04 00:13:01 IST, app image platform1/discount-service:aef2098
+$ migration-toolkit reconcile --reconcile.repair=true
+INFO MigrationToolkitApplication: Starting MigrationToolkitApplication v0.1.0-SNAPSHOT using Java 21.0.8 with PID 1 (/app.jar started by root in /)
+INFO MigrationToolkitApplication: No active profile set, falling back to 1 default profile: "default"
+INFO MigrationToolkitApplication: Started MigrationToolkitApplication in 0.791 seconds (process running for 1.062)
+INFO ReconcileJob: RESULT reconcile scanned=2000 equal=1999 missingInNew=0 staleInNew=0 newerInNew=1 sameVersionDifferent=0 invalidInNew=0 repairedNew=0 repairedOld=1 unrepairable=0 notRepaired=0 strategy=DUAL_NEW_PRIMARY dryRun=false
+INFO CommandRunner: command reconcile finished with exit code 0
+(process exit code 0)

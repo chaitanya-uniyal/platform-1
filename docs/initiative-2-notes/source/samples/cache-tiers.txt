@@ -1,0 +1,7 @@
+# A miss under BOTH fills both tiers; reads at 100% go to Dragonfly
+# captured 2026-12-04 00:12:10 IST, app image platform1/discount-service:aef2098
+$ tiers usr-0005
+redis:
+ent:scylla:v1:usr-0005
+dragonfly:
+ent:scylla:v1:usr-0005

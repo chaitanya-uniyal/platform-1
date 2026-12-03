@@ -1,0 +1,33 @@
+# Selected Initiative 2 series from the app's /actuator/prometheus
+# captured 2026-12-04 00:12:47 IST, app image platform1/discount-service:aef2098
+$ metrics
+entitlement_cache_tier_errors_total{op="evict",tier="dragonfly"} 0.0
+entitlement_cache_tier_errors_total{op="evict",tier="redis"} 0.0
+entitlement_cache_tier_errors_total{op="put",tier="dragonfly"} 0.0
+entitlement_cache_tier_errors_total{op="put",tier="redis"} 0.0
+entitlement_cache_tier_lookups_total{tier="dragonfly"} 1.0
+entitlement_cache_tier_lookups_total{tier="redis"} 4.0
+entitlement_cache_total{result="error"} 0.0
+entitlement_cache_total{result="evict_error"} 0.0
+entitlement_cache_total{result="hit"} 0.0
+entitlement_cache_total{result="miss"} 5.0
+entitlement_cache_total{result="negative_hit"} 0.0
+entitlement_cache_total{result="write_error"} 0.0
+entitlement_dualwrite_new_total{path="after-commit",result="ok"} 1.0
+entitlement_dualwrite_new_total{path="after-commit",result="unavailable"} 1.0
+entitlement_dualwrite_new_total{path="sync",result="ok"} 2.0
+entitlement_outbox_delivered_total 1.0
+entitlement_outbox_oldest_age_seconds 0.0
+entitlement_outbox_pending 0.0
+entitlement_read_shadow_comparisons_total 3.0
+entitlement_read_shadow_errors_total 0.0
+entitlement_store_new_connected 1.0
+entitlement_store_read_fallbacks_total{reason="error"} 0.0
+entitlement_store_read_fallbacks_total{reason="not_connected"} 0.0
+entitlement_store_read_seconds_count{store="postgres"} 1
+entitlement_store_read_seconds_count{store="scylla"} 4
+entitlement_write_strategy_load_failures_total 0.0
+entitlement_write_strategy{strategy="DUAL_NEW_PRIMARY"} 0.0
+entitlement_write_strategy{strategy="DUAL_OLD_PRIMARY"} 0.0
+entitlement_write_strategy{strategy="NEW_ONLY"} 1.0
+entitlement_write_strategy{strategy="OLD_ONLY"} 0.0

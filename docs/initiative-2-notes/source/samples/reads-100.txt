@@ -1,0 +1,4 @@
+# Raise new-store-reads 0 -> 100 after the PASS (shadow on)
+# captured 2026-12-04 00:11:54 IST, app image platform1/discount-service:aef2098
+$ psql -c UPDATE feature_flags SET rollout_pct = 100, shadow = true, updated_at = now() WHERE flag_key = 'new-store-reads'
+UPDATE 1

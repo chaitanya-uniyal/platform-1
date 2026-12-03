@@ -1,0 +1,5 @@
+# Guard (V12): raising the read percentage needs a parity-scan PASS
+# captured 2026-12-04 00:11:42 IST, app image platform1/discount-service:aef2098
+$ reads 10
+ERROR:  new-store-reads rollout_pct 0 -> 10: no parity-scan has finished; run parity-scan first
+CONTEXT:  PL/pgSQL function new_store_reads_guard() line 43 at RAISE

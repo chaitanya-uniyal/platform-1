@@ -1,0 +1,13 @@
+# backfill: keyset pages, rate limit, checkpoint after each page
+# captured 2026-12-04 00:11:19 IST, app image platform1/discount-service:aef2098
+$ migration-toolkit backfill
+INFO MigrationToolkitApplication: Starting MigrationToolkitApplication v0.1.0-SNAPSHOT using Java 21.0.8 with PID 1 (/app.jar started by root in /)
+INFO MigrationToolkitApplication: No active profile set, falling back to 1 default profile: "default"
+INFO MigrationToolkitApplication: Started MigrationToolkitApplication in 0.9 seconds (process running for 1.145)
+INFO MetricsEndpoint: metrics at http://127.0.0.1:9464/metrics
+INFO BackfillJob: backfill entitlements-v1 starting after key '' (0 rows and 0 pages already copied and durable; the last checkpoint was '' at 0 rows: the 0 rows after the safe point are copied again)
+INFO BackfillJob: backfill entitlements-v1: every page copied; waiting 14997 ms until the last one is durable before marking DONE
+INFO BackfillJob: backfill entitlements-v1 DONE: 2000 rows in 2 pages, last key 'usr-2000'
+INFO BackfillCommand: RESULT backfill job=entitlements-v1 outcome=DONE rowsCopiedTotal=2000 pagesTotal=2 rowsThisRun=2000 pagesThisRun=2 pageRetries=0 seconds=15 rowsPerSecond=131 lastKey='usr-2000'
+INFO CommandRunner: command backfill finished with exit code 0
+(process exit code 0)
