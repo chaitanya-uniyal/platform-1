@@ -3852,6 +3852,41 @@ without Alertmanager; the cache-aside put race. See Open issues.
 
 ---
 
+## Initiative 2 completion audit
+
+> WORK IN PROGRESS (2026-12-03). The user asked to "check everything done so far in initiative 2 and close the points
+> if they are missed". Method: the same as the Initiative 1 audit, against `docs/PLAN.md` lines 210-316.
+
+**Gaps found so far** (each to be closed with code, a test or a written decision):
+1. Plan step 7 ("reverse dual-writing continues for a safety window"): no window is defined or enforced; NEW_ONLY can
+   be entered straight from DUAL_OLD_PRIMARY, with no scan during the reverse dual writes.
+2. Plan step 8 ("stop writes to the old store, keep a snapshot for a defined period, then delete"): not built, never
+   run; NEW_ONLY never ran live. The open-issue sweep left it as "38 (decommission)", owned by no phase.
+3. Defect: after NEW_ONLY, the database allows `DUAL_NEW_PRIMARY` then `new-store-reads` 0% at once
+   (`ReadCutoverGuardIT#readsNeedAStoreThatIsWritten` even does it as "the way back"), although PostgreSQL missed every
+   write made under NEW_ONLY: the rollback would serve stale entitlements.
+4. Defect: the `entitlement-write-strategy` row (and `cache-writes`) can be deleted. A running instance keeps its last
+   value, but a newly started one falls back to OLD_ONLY (REDIS_ONLY): under NEW_ONLY it would read and write only
+   PostgreSQL.
+5. Documents: no Initiative 2 audit; Start here still says "Initiative 2 (in progress)" and "kafka 3.8.1"; Phase 8's
+   "Where it differs" lacks the plan's frame; the Phase 8 data files are not linked by name; the open issue about RAM
+   for the Initiative 2 stack is written in the future tense.
+
+**Evidence before the fix** (2026-12-03, a scratchpad copy of 31a46d3 plus the new test only;
+`mvn -B -pl discount-service -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false
+-Dfailsafe.failIfNoSpecifiedTests=false -Dit.test=SourceFlipGuardIT -Djacoco.skip=true`):
+```
+[ERROR] Tests run: 3, Failures: 3, Errors: 0, Skipped: 0
+SourceFlipGuardIT.aRollbackFromNewOnlyWaitsForAScanThatStartedAfterPostgresWasWrittenAgain:56  Expecting code to raise a throwable.
+SourceFlipGuardIT.newOnlyComesOnlyAfterTheFlipHeldForTheSafetyWindowWithAScanDuringIt:75     Expecting code to raise a throwable.
+SourceFlipGuardIT.theSwitchRowsCannotBeDeletedOrTruncated:99                                   Expecting code to raise a throwable.
+```
+Line 56: reads at 0% accepted right after NEW_ONLY → DUAL_NEW_PRIMARY. Line 75: NEW_ONLY accepted from DUAL_OLD_PRIMARY.
+Line 99: `DELETE FROM migration_settings WHERE setting_key = 'entitlement-write-strategy'` accepted (run inside a
+rolled-back transaction, so the shared test database was not damaged).
+
+---
+
 ## Glossary
 
 | Term | Meaning |

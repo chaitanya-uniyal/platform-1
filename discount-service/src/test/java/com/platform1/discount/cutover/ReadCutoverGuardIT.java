@@ -115,8 +115,11 @@ class ReadCutoverGuardIT {
         assertThatThrownBy(() -> jdbc.sql("UPDATE feature_flags SET flag_key = 'renamed' WHERE flag_key = 'new-store-reads'")
                 .update()).hasMessageContaining("cannot be renamed");
 
-        // The way back: first a strategy that writes PostgreSQL again, then the reads.
+        // The way back: first a strategy that writes PostgreSQL again, then a scan proving it caught up (V14: it
+        // missed the NEW_ONLY writes; SourceFlipGuardIT), then the reads.
         steps.setStrategy(WriteStrategy.DUAL_NEW_PRIMARY);
+        assertThatThrownBy(() -> steps.setReads(0, false)).hasMessageContaining("PostgreSQL missed the writes");
+        steps.recordScanAtDatabaseTime("PASS", Duration.ZERO);
         steps.setReads(0, false);
         assertThat(steps.readPct()).isZero();
     }
@@ -130,6 +133,7 @@ class ReadCutoverGuardIT {
     @Test
     void aStrategyChangeAndAPercentageChangeAtTheSameTimeCannotBothPass() throws Exception {
         steps.moveTo(WriteStrategy.DUAL_NEW_PRIMARY, 100, false);
+        steps.readyForNewOnly();   // V14: the flip's safety window passed and a scan checked it
         try (Connection a = dataSource.getConnection(); Connection b = dataSource.getConnection()) {
             a.setAutoCommit(false);
             b.setAutoCommit(false);

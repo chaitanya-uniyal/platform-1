@@ -1,6 +1,7 @@
 package com.platform1.discount.support;
 
 import com.platform1.discount.dualwrite.WriteStrategy;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -52,8 +53,20 @@ public final class MigrationSteps {
     }
 
     /**
+     * A scan that started {@code startedAgo} before the database's {@code now()} and finished at it. The guards compare
+     * with the database's clock, so a test about "a scan that started after X" must use that clock too (a JVM
+     * {@code Instant.now()} minus a margin can land before a timestamp the previous statement took).
+     */
+    public void recordScanAtDatabaseTime(String verdict, Duration startedAgo) {
+        jdbc.sql("INSERT INTO parity_scan_runs (started_at, finished_at, verdict, keys_old, keys_new, mismatches, unchecked, "
+                        + "keyspace, report) VALUES (now() - make_interval(secs => :ago), now(), :v, 0, 0, :m, 0, 'test', 'test')")
+                .param("ago", startedAgo.toNanos() / 1e9).param("v", verdict).param("m", verdict.equals("PASS") ? 0 : 1).update();
+    }
+
+    /**
      * Moves to (strategy, pct) through allowed states: first a strategy that writes both stores, then the percentage
-     * (after a PASS if it rises), then the target strategy.
+     * (after a PASS if it rises, or if PostgreSQL missed writes under NEW_ONLY, V14), then the target strategy
+     * (NEW_ONLY through {@link #flipThenStopWritingOld()}).
      */
     public void moveTo(WriteStrategy target, int pct, boolean shadow) {
         WriteStrategy now = strategy();
@@ -62,11 +75,52 @@ public final class MigrationSteps {
         } else if (now == WriteStrategy.NEW_ONLY) {
             setStrategy(WriteStrategy.DUAL_NEW_PRIMARY);
         }
-        if (pct > readPct()) {
-            recordScan("PASS", Instant.now());
+        if (pct > readPct() || oldStoreBehind()) {
+            recordScanAtDatabaseTime("PASS", Duration.ZERO);
         }
         setReads(pct, shadow);
-        setStrategy(target);
+        if (target == WriteStrategy.NEW_ONLY) {
+            flipThenStopWritingOld();
+        } else {
+            setStrategy(target);
+        }
+    }
+
+    /**
+     * Plan step 7 the way V14 allows it: DUAL_NEW_PRIMARY, held for {@code flip-safety-window}, a PASS that started
+     * after the flip, then NEW_ONLY.
+     */
+    public void flipThenStopWritingOld() {
+        if (strategy() != WriteStrategy.DUAL_NEW_PRIMARY) {
+            setStrategy(WriteStrategy.DUAL_NEW_PRIMARY);
+        }
+        readyForNewOnly();
+        setStrategy(WriteStrategy.NEW_ONLY);
+    }
+
+    /**
+     * At DUAL_NEW_PRIMARY: shortens {@code flip-safety-window} to 1 ms (a test cannot wait the shipped 24 hours; the
+     * window is only checked when NEW_ONLY is set, and {@link #reset()} puts the shipped value back), lets it pass and
+     * records a PASS. NEW_ONLY is allowed next.
+     */
+    public void readyForNewOnly() {
+        setWindow("1 millisecond");
+        try {
+            Thread.sleep(5);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        recordScanAtDatabaseTime("PASS", Duration.ZERO);
+    }
+
+    public void setWindow(String interval) {
+        jdbc.sql("UPDATE migration_settings SET setting_value = :v WHERE setting_key = 'flip-safety-window'").param("v", interval).update();
+    }
+
+    /** True while PostgreSQL has missed writes made under NEW_ONLY and no PASS has proved it caught up (V14). */
+    public boolean oldStoreBehind() {
+        return jdbc.sql("SELECT behind_since IS NOT NULL FROM old_store_state").query(Boolean.class).single();
     }
 
     public String cacheWrites() {
@@ -109,5 +163,9 @@ public final class MigrationSteps {
     /** The state before the migration: OLD_ONLY, nobody reads ScyllaDB, no shadow. */
     public void reset() {
         moveTo(WriteStrategy.OLD_ONLY, 0, false);
+        setWindow(SHIPPED_WINDOW);
     }
+
+    /** {@code flip-safety-window} as V14 ships it. */
+    public static final String SHIPPED_WINDOW = "24 hours";
 }
