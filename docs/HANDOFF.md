@@ -8,6 +8,7 @@ pipelines). Ask before the stretch modules 3b and 3c. Initiative 4 comes after 3
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
 the "Initiative 1 completion audit"; Glossary; Open issues last). Data: `docs/data/` (`i2-phase-8-*` for this phase).
+Study books: `docs/initiative-1-notes/` and `docs/initiative-2-notes/` (each rebuilt by its `build.sh`).
 Interview guides: `docs/initiative-1-interview-guide/` and `docs/initiative-2-interview-guide/` (each rebuilt and
 checked by its `build.sh`; no code names, every number traceable).
 
