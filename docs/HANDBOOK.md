@@ -22,6 +22,11 @@ Initiative 1 (HLD, LLD from the code, patterns, flows, tests, measurements, inte
 54 pages of theory, design, patterns, flowcharts and spoken answers, with a 15-day study plan. It names no code, and its
 checker (`docs/initiative-1-interview-guide/build.sh`) proves that, and that every number is traceable.
 
+**Interview guide, Initiative 2.** [initiative-2-interview-guide/initiative-2-interview-guide.pdf](initiative-2-interview-guide/initiative-2-interview-guide.pdf):
+40 pages on the zero-downtime store and cache migration (concepts, patterns, flowcharts, trade-offs, what-if, Q&A, a
+15-day plan with self-tests). Same rules: no code names, every number traceable; rebuild and check with
+`docs/initiative-2-interview-guide/build.sh`.
+
 **Architecture (Initiative 1 as built)**
 ```
 catalog/page view ──POST /v1/discounts/evaluate──► discount-service ──► rules engine (rules cached in the JVM)
