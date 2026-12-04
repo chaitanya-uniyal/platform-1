@@ -1,0 +1,20 @@
+<h1 id="c7">6. Flowcharts</h1>
+<p>One idea per diagram. Read top to bottom. Red arrows are failure branches.</p>
+<h2>A page view during the migration</h2>
+{{diagram:f_read}}
+<h2>An order event: old store is the source of truth</h2>
+{{diagram:f_event_old}}
+<h2>An order event: new store is the source of truth</h2>
+{{diagram:f_event_new}}
+<div class="box"><b>Duplicates and late events.</b> Both are skipped by the same two checks as in Initiative 1: the dedupe
+record and the version. In ScyllaDB the write time does the same job: an older version simply loses.</div>
+<h2>The backfill</h2>
+{{diagram:f_backfill}}
+<h2>The parity check</h2>
+{{diagram:f_parity}}
+<h2>Raising the read share</h2>
+{{diagram:f_cutover}}
+<h2>Swapping the cache</h2>
+{{diagram:f_cache}}
+<h2>The flip and the decommission</h2>
+{{diagram:f_flip}}

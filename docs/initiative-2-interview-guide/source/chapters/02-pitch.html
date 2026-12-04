@@ -1,0 +1,42 @@
+<h1 id="c2">1. The pitch</h1>
+<h2>The 60-second version</h2>
+<div class="say">
+"It is a simulation that mirrors a production design, on one laptop with synthetic data. In the first part I built a
+discount service: it precomputes each user's entitlement from Kafka events and caches it in Redis in front of
+PostgreSQL. In the second part I moved that data to ScyllaDB, and the cache to Dragonfly, with no downtime. I used
+expand and contract. A backfill copied 5.6 million rows. Dual writes kept both stores current, with an outbox for
+partial failures. A parity checker proved the stores matched before each step. Reads moved user by user, with a
+one-row rollback. Then I broke it on purpose in five drills. They found real defects, and I fixed each one."
+</div>
+<h2>The 3-minute version</h2>
+<div class="say">
+<p>"Initiative 1 is a read-heavy discount service. Every page view needs one user's entitlement. It is precomputed
+from order events and cached.</p>
+<p>Initiative 2 assumes that table has outgrown PostgreSQL. Every query is 'get by user' or 'save by user', so a
+key-value store fits. I benchmarked PostgreSQL, Cassandra and ScyllaDB on the same cores. PostgreSQL was fastest at
+low load. At 20,000 reads a second its tail broke and ScyllaDB's did not. ScyllaDB also used a third of the bytes.</p>
+<p>The key trick: every write to ScyllaDB uses the version as its write time. The store keeps the highest one. So
+replays, late events, backfills and repairs can never move a row backwards.</p>
+<p>The migration had steps. A rate-limited backfill with checkpoints. Dual writes behind one switch, with a
+transactional outbox. A parity checker: a sampler for a live rate, and a full scan as the gate. Then reads moved by
+user hash, 1 to 100%, with shadow comparison. Finally the flip, a safety window, a verified snapshot, and the delete.</p>
+<p>The cache moved the same way. Dragonfly started as a replica of Redis, so it was never cold.</p>
+<p>The database enforces the order of steps with triggers. Then five drills: kill the store mid-copy, cut a link, corrupt
+rows, roll back under load, run the decommission live. They found lost acknowledged writes, a write that never healed,
+and a repair that corrupted the source of truth. Each was fixed and re-run."</p>
+</div>
+<h2>Four resume bullets (each one was run, tested or measured)</h2>
+<ul>
+<li>Migrated 5.6 million synthetic entitlement rows from PostgreSQL to ScyllaDB online: rate-limited, resumable backfill,
+dual writes with a transactional outbox, and a staged 1-10-50-100% read cutover with a one-row rollback.</li>
+<li>Built a parity checker (continuous sampling plus a full two-way scan with recheck). In a drill it found exactly the
+12 injected bad rows that sampling missed; a full scan of 5.6 million keys took about 2 minutes (laptop).</li>
+<li>Swapped Redis for Dragonfly with no cold cache: replica warm-up (1,000,998 keys equal), dual cache writes, staged
+reads. Measured 20% less memory per key and latency within noise (synthetic, one laptop).</li>
+<li>Ran failure drills: store killed mid-backfill, link cut under load, rows corrupted, rollbacks at every step. They
+found six defects, including lost acknowledged writes and a repair that corrupted the source of truth. All were fixed
+and the drills re-run.</li>
+</ul>
+<div class="trap"><b class="q">Trap: "So you migrated a production database?"</b>
+No. Say it first: "It is a simulation of a production migration. One laptop, synthetic data, one node per store."
+Then say what production adds (the end of chapter 10). Never blur this.</div>

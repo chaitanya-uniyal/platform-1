@@ -1,0 +1,29 @@
+<h1 id="c6">5. Data design</h1>
+<h2>What lives where, and why</h2>
+{{diagram:data}}
+<table>
+<thead><tr><th style="width:22%">Store</th><th style="width:36%">What lives there</th><th>Why there</th></tr></thead>
+<tbody>
+<tr><td>PostgreSQL</td><td>The old entitlements; event dedupe records; known users; the outbox; the switch rows; full-scan results; snapshot records</td><td>The outbox must share a transaction with the change. The switches need triggers and row locks.</td></tr>
+<tr><td>ScyllaDB</td><td>One row per user; the backfill's progress</td><td>Built for "get and save by key". Progress lives next to the copied data.</td></tr>
+<tr><td>Redis, then Dragonfly</td><td>Copies of entitlements, with separate keys per store</td><td>Fast reads. Never the truth.</td></tr>
+<tr><td>A file</td><td>The snapshot of the old table</td><td>The way back after the delete, for 30 days.</td></tr>
+</tbody></table>
+<div class="box"><b>Why dedupe stays in PostgreSQL even at the end.</b> ScyllaDB has no transaction across tables. So the
+dedupe record stays in a PostgreSQL transaction. If anything fails, that transaction rolls back and Kafka sends the event
+again. Writing ScyllaDB a second time is harmless, because of the version.</div>
+<h2>Consistency: what must be exact, what can lag</h2>
+<table>
+<thead><tr><th style="width:28%">Data</th><th style="width:16%">Must be</th><th>How it is guaranteed</th></tr></thead>
+<tbody>
+<tr><td>Which store is the source of truth</td><td>Exact</td><td>One row, guarded by triggers; read once per event</td></tr>
+<tr><td>The source-of-truth row</td><td>Exact</td><td>Version check; quorum reads and writes in ScyllaDB</td></tr>
+<tr><td>The other store's copy</td><td>Slightly behind, never lost</td><td>Outbox and relay; reconcile sweep; full scan before each step</td></tr>
+<tr><td>Cached entitlements</td><td>Slightly stale</td><td>Delete after commit and after each new-store write; TTL; separate keys per store</td></tr>
+<tr><td>The two cache tiers</td><td>Same values</td><td>Both filled and cleared together while both are live</td></tr>
+<tr><td>The old store after "new only"</td><td>Behind on purpose</td><td>Marked "behind"; reads go back only after reconcile and a passing scan</td></tr>
+<tr><td>The snapshot</td><td>Exact copy</td><td>File loaded back and compared; re-checked under a lock before the delete</td></tr>
+</tbody></table>
+<div class="trap"><b class="q">Trap: "So the two stores are always equal?"</b>
+No. They converge. During dual writes the second store can lag by milliseconds, or longer during an outage. That is
+why the checker rechecks, and why the gate is a full scan, not a sample.</div>

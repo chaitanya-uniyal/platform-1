@@ -1,0 +1,38 @@
+<h1 id="c5">4. Design patterns</h1>
+<p>Only patterns that are really in the Initiative 2 code (taken from the study book's catalogue).</p>
+<table class="compact">
+<thead><tr><th style="width:16%">Pattern</th><th style="width:19%">Everyday analogy</th><th style="width:21%">Problem it solves here</th><th style="width:18%">Where (plain words)</th><th style="width:26%">Rejected alternative</th></tr></thead>
+<tbody>
+<tr><td><b>Expand and contract</b></td><td>New bridge beside the old one</td><td>Change the store with no downtime</td><td>The whole migration</td><td>Big-bang cutover</td></tr>
+<tr><td><b>Transactional outbox</b></td><td>"Still owe" note on the receipt</td><td>A write that succeeds in one store only</td><td>The write router, while the old store is primary</td><td>An in-memory retry queue (lost on a crash)</td></tr>
+<tr><td><b>Strategy</b> (as one switch with four values)</td><td>A gear lever</td><td>Where each write goes, chosen at runtime</td><td>The write router and the store router</td><td>A class per mode (too heavy for four branches)</td></tr>
+<tr><td><b>Version as write time</b></td><td>Keep the note with the later date</td><td>Replays and late writes can never win</td><td>Every write to ScyllaDB</td><td>A conditional write (3-4x slower at the median)</td></tr>
+<tr><td><b>Repository</b></td><td>A librarian who fetches the book</td><td>Storage details hidden from the logic</td><td>Old store, new store, outbox</td><td>SQL in the event consumer</td></tr>
+<tr><td><b>Command</b></td><td>A remote with one button per action</td><td>One tool, many jobs, clear exit codes</td><td>The migration toolkit</td><td>One big main with a switch</td></tr>
+<tr><td><b>Checkpointed batch</b></td><td>Bookmark after each shelf</td><td>Copy millions of rows and survive a crash</td><td>The backfill</td><td>One huge query; page numbers (OFFSET)</td></tr>
+<tr><td><b>Fencing</b></td><td>The relay baton</td><td>Two copies of a job</td><td>The backfill's progress row</td><td>An external lock service</td></tr>
+<tr><td><b>Token bucket</b></td><td>A tap filling a bucket</td><td>Protect the live source</td><td>The backfill</td><td>A fixed sleep; no limit</td></tr>
+<tr><td><b>Retry with backoff</b></td><td>Call back later, then later still</td><td>Transient failures</td><td>Backfill pages; the outbox relay</td><td>Retrying at a fixed rate</td></tr>
+<tr><td><b>Lease-based work claim</b></td><td>"Taken until 3 pm" sticker</td><td>Two relays sending the same row</td><td>The outbox relay</td><td>A long transaction holding locks</td></tr>
+<tr><td><b>Reconciliation sweep</b></td><td>End-of-day till check</td><td>Divergence the outbox cannot see</td><td>The repair job</td><td>"Higher version wins" (copied corruption)</td></tr>
+<tr><td><b>Recheck before alarm</b></td><td>Look at the clock again</td><td>Writes in flight look like mismatches</td><td>Scan, sampler, shadow reads</td><td>Counting every first look</td></tr>
+<tr><td><b>Shadow reads</b></td><td>A trainee doing the sum in parallel</td><td>Compare stores on live traffic</td><td>The store router</td><td>Offline comparison only</td></tr>
+<tr><td><b>Sticky hash canary</b></td><td>Same table, every visit</td><td>Move reads user by user</td><td>Store router, cache tiers</td><td>A coin flip per request</td></tr>
+<tr><td><b>Bulkhead</b></td><td>Watertight rooms in a ship</td><td>Shadow work must not slow requests</td><td>The shadow reads' small pool</td><td>The shared thread pool</td></tr>
+<tr><td><b>Timeout + fallback</b></td><td>Walk to the old shop</td><td>A slow new store</td><td>New-store reads</td><td>A circuit breaker (more parts; kept as an option)</td></tr>
+<tr><td><b>Last known good setting</b></td><td>Keep the old timetable if the new one is lost</td><td>A database blip must not flip modes</td><td>Every switch, cached 5 s</td><td>A config file (needs a restart)</td></tr>
+<tr><td><b>Invariants in the database</b></td><td>A lock, not a sign</td><td>Unsafe steps from any client</td><td>Triggers on the switch rows</td><td>Checks in one tool only</td></tr>
+<tr><td><b>Verify before destroy</b></td><td>Check the scans open</td><td>Deleting the old table</td><td>The decommission</td><td>Trusting the export stream</td></tr>
+</tbody></table>
+<h2>Considered and not used, because</h2>
+<table>
+<thead><tr><th style="width:30%">Pattern or tool</th><th>Why not</th></tr></thead>
+<tbody>
+<tr><td>Change data capture (CDC)</td><td>The plan builds dual writes. CDC is the production tool for changes behind a backfill.</td></tr>
+<tr><td>Two-phase commit across both stores</td><td>ScyllaDB does not support it. The outbox gives "both, or owed" without a coordinator.</td></tr>
+<tr><td>Saga with compensations</td><td>Nothing to undo. Writes are versioned and idempotent, so retries and repairs converge.</td></tr>
+<tr><td>Circuit breaker on new-store reads</td><td>The 50 ms timeout alone held full load in the slow-store drill.</td></tr>
+<tr><td>Merkle-tree comparison</td><td>It finds which range differs, not which row. The two stores sort keys differently.</td></tr>
+<tr><td>Distributed lock</td><td>Row locks, compare-and-set and lease claims cover every case here.</td></tr>
+<tr><td>Event sourcing</td><td>Entitlements are snapshots with versions. No event log is replayed.</td></tr>
+</tbody></table>

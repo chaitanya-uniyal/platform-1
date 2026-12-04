@@ -1,0 +1,23 @@
+<h1 id="c9">8. What happens if</h1>
+<table class="compact">
+<thead><tr><th style="width:21%">Scenario</th><th style="width:25%">What breaks</th><th style="width:31%">What protects us</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>ScyllaDB is down, old store primary</td><td>New-store writes fail</td><td>The outbox owes them; the relay delivers later (drill: 30,000 owed, drained after the link came back)</td><td>Nothing (0 server errors)</td></tr>
+<tr><td>ScyllaDB is down, new only</td><td>Reads and writes of entitlements</td><td>Nothing to fall back to, by design; Kafka keeps the events</td><td>A 503 for users whose entitlement is not cached</td></tr>
+<tr><td>ScyllaDB is slow (+500 ms)</td><td>Routed reads wait</td><td>A 50 ms timeout, then the old store</td><td>A slightly slower page (drill: p99 148.71 ms)</td></tr>
+<tr><td>A write lands in one store only</td><td>The stores differ</td><td>Outbox, or Kafka redelivery with a catch-up of the old store</td><td>Nothing</td></tr>
+<tr><td>A confirmed write is lost on a crash</td><td>The new store is behind</td><td>Reconcile sweep; full scan gate; safe-point resume</td><td>Nothing, if found before reads move</td></tr>
+<tr><td>The backfill is killed</td><td>Copy stops mid-way</td><td>Checkpoint after acknowledged writes; resume from the safe point</td><td>Nothing</td></tr>
+<tr><td>Someone starts the backfill twice</td><td>Two jobs, one progress row</td><td>Fencing: the old job's saves fail and it stops</td><td>Nothing</td></tr>
+<tr><td>An event arrives twice or late</td><td>Could overwrite newer data</td><td>Dedupe record; version check; version as write time</td><td>Nothing</td></tr>
+<tr><td>A row is corrupted by hand</td><td>One user's data</td><td>The scan reports it by class; repairs never copy it into the truth; rebuild if needed</td><td>Wrong data until fixed, if reads were on that store</td></tr>
+<tr><td>Someone sends an unsafe switch change</td><td>Readers on an unwritten store</td><td>Database triggers refuse it, with the reason</td><td>Nothing</td></tr>
+<tr><td>Two switch changes at once</td><td>Write skew</td><td>Each guard locks the other row</td><td>Nothing</td></tr>
+<tr><td>The read share is wrong</td><td>Some users on a bad store</td><td>Set the share to 0%; last new-store read seconds later</td><td>Maybe a few seconds of old answers</td></tr>
+<tr><td>Rollback after "new only"</td><td>The old store missed writes</td><td>Guard: write it again, reconcile, pass a scan, then move reads</td><td>Nothing, if the steps are followed</td></tr>
+<tr><td>Dragonfly does not answer</td><td>Writes to the second tier</td><td>A 100 ms timeout; a cache error never fails the request (as in Initiative 1); failed second-tier writes are counted</td><td>Nothing</td></tr>
+<tr><td>The snapshot file is damaged</td><td>The way back</td><td>Its hash is checked before delete and restore</td><td>Nothing; the delete is refused</td></tr>
+<tr><td>Live traffic during the copy</td><td>Old store busier</td><td>The rate limit; Redis absorbs hot keys</td><td>Normal latency (drill at 1,000 requests a second)</td></tr>
+</tbody></table>
+<div class="say"><b class="q">The one sentence to remember.</b> Every failure either fails safe (refused, owed, retried) or
+is found by the parity check before any user depends on the new store.</div>

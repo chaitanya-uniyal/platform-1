@@ -1,0 +1,55 @@
+<h1 id="c12">11. The 15-day plan</h1>
+<p>About 1.5-2.5 hours a day. Read, then close the guide. Draw, then say it out loud.</p>
+<table class="plan">
+<thead><tr><th style="width:6%">Day</th><th style="width:30%">Read</th><th style="width:30%">Draw from memory</th><th>Say out loud</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>0 Start here; 1 The pitch</td><td>The whole-system picture</td><td>The 60-second pitch, twice</td></tr>
+<tr><td>2</td><td>2 Big picture</td><td>The architecture; the 8 steps</td><td>"Why not a big bang?"</td></tr>
+<tr><td>3</td><td>3 Concepts, parts A-B</td><td>Partition key and quorum (2 + 2 &gt; 3)</td><td>Why the version is the write time</td></tr>
+<tr><td>4</td><td>3 Concepts, parts C-D</td><td>The outbox, in four boxes</td><td>"What if a dual write half-succeeds?"</td></tr>
+<tr><td>5</td><td>3 Concepts, parts E-H</td><td>Route before the cache</td><td>Write skew, with the two-doctors analogy</td></tr>
+<tr><td>6</td><td>4 Patterns</td><td>Five patterns with their analogies</td><td>"Did you use a saga? Two-phase commit?"</td></tr>
+<tr><td><b>7</b></td><td><b>Review day</b></td><td>Every diagram from days 1-6</td><td><b>Self-test 1</b> (10 questions, answers at the back)</td></tr>
+<tr><td>8</td><td>5 Data design</td><td>The data diagram</td><td>What must be exact, what can lag</td></tr>
+<tr><td>9</td><td>6 Flowcharts: page view, events</td><td>The three flowcharts</td><td>Walk an event through both primaries</td></tr>
+<tr><td>10</td><td>6 Flowcharts: backfill to flip</td><td>Backfill, parity, cutover, flip</td><td>"Can you roll back after new only?"</td></tr>
+<tr><td>11</td><td>7 Decisions; 8 What happens if</td><td>The flip and decommission flow</td><td>Three trade-offs, each with its cost</td></tr>
+<tr><td>12</td><td>9 Numbers; 10 Q&amp;A 1-19</td><td>The read ramp with its numbers</td><td>Cover the answers; speak yours first</td></tr>
+<tr><td>13</td><td>10 Q&amp;A 20-38</td><td>The cache swap</td><td>"Was this production?"; the Initiative 1 links</td></tr>
+<tr><td><b>14</b></td><td><b>Review day</b></td><td>All diagrams, timed</td><td><b>Self-test 2</b> (10 questions); the 3-minute pitch</td></tr>
+<tr><td>15</td><td>12 Last-minute sheet only</td><td>The small picture on the sheet</td><td>The pitch once. Then rest.</td></tr>
+</tbody></table>
+<h2 class="np">Self-test 1 (Day 7)</h2>
+<ol>
+<li>What problem does Initiative 2 solve, and why not a big bang?</li>
+<li>Why was user ID chosen as the partition key?</li>
+<li>What does 2 + 2 &gt; 3 mean?</li>
+<li>Why is the version used as the write time?</li>
+<li>Why can a tombstone bring a deleted row back?</li>
+<li>How does the backfill survive a crash?</li>
+<li>Why is "acknowledged" not "durable"?</li>
+<li>What is a transactional outbox, and when is it used here?</li>
+<li>Why does the parity checker recheck?</li>
+<li>Name three patterns, and one that was considered and not used.</li>
+</ol>
+<h2>Self-test 2 (Day 14)</h2>
+<ol>
+<li>Why route reads before the cache?</li>
+<li>What is write skew, and how is it stopped?</li>
+<li>Why wait 30 seconds after a switch?</li>
+<li>What does the safety window protect?</li>
+<li>How do you prove a snapshot before deleting the table?</li>
+<li>How was the cache swapped without a cold cache?</li>
+<li>Why does the repair not simply trust the higher version?</li>
+<li>What does a slow ScyllaDB do to a page view?</li>
+<li>Which three numbers would you quote first?</li>
+<li>Was this production? What does production add?</li>
+</ol>
+<h2>Day 14 mock interview: 15 questions, aloud, 2 minutes each</h2>
+<ol>
+<li>Tell me about this project.</li><li>Draw the architecture.</li><li>Why move off PostgreSQL at all?</li>
+<li>How did you choose ScyllaDB?</li><li>Walk me through the migration steps.</li><li>How does the backfill survive a crash?</li>
+<li>What if a dual write half-succeeds?</li><li>How do you know the stores match?</li><li>How do reads move, and how do you roll back?</li>
+<li>What stops someone doing a step out of order?</li><li>How do you finish and delete the old store?</li><li>How did you swap the cache?</li>
+<li>What did the failure drills find?</li><li>What would you do differently at a billion rows?</li><li>Was this production?</li>
+</ol>

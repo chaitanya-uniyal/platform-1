@@ -1,0 +1,25 @@
+<h1 id="c1">0. Start here</h1>
+<h2>How to use this guide</h2>
+<ul>
+<li>Follow the 15-day plan in chapter 11. It says what to read, draw and say each day.</li>
+<li>Green boxes are answers. Say them aloud, in your own words.</li>
+<li>Red boxes are traps. Learn the wrong answer so you never give it.</li>
+<li>Yellow boxes are analogies. Use them when an interviewer looks lost.</li>
+<li>Every number comes from a real run on one laptop with synthetic data. Say that when you quote one.</li>
+<li>Draw the diagrams from memory. If you can draw it, you can explain it.</li>
+</ul>
+<h2>The project in 10 lines</h2>
+<ol>
+<li>Initiative 1 built a discount service. It keeps each user's <b>entitlement</b> (which discount they qualify for) in PostgreSQL, cached in Redis.</li>
+<li>Initiative 2 moves that data to <b>ScyllaDB</b>, a store built for "get by key" and "save by key".</li>
+<li>It also swaps the cache from Redis to <b>Dragonfly</b>.</li>
+<li>Both moves happen with <b>zero downtime</b> and <b>no data loss</b>.</li>
+<li>The method is <b>expand and contract</b>: run old and new side by side, then remove the old.</li>
+<li>A <b>backfill</b> copies the old rows. <b>Dual writes</b> keep both stores current.</li>
+<li>A <b>parity checker</b> proves the stores match before each step.</li>
+<li>Reads move user by user: 1, 10, 50, then 100%. Rollback is one row change.</li>
+<li>The database itself <b>refuses</b> unsafe steps, whoever sends them.</li>
+<li><b>Failure drills</b> broke the system on purpose and found six defects. An audit found three more. All were fixed.</li>
+</ol>
+<h2>The whole system on one page</h2>
+{{diagram:system}}

@@ -1,0 +1,23 @@
+<h1 id="c3">2. The big picture</h1>
+<h2>Architecture</h2>
+{{diagram:architecture}}
+<ul>
+<li><b>Reads</b> go through the cache layer. On a miss, the store router picks the old or the new store for this user.</li>
+<li><b>Writes</b> come from Kafka. The write router sends each one where the switch says.</li>
+<li><b>Switches</b> are rows in PostgreSQL. Guards in the database check every change.</li>
+<li>The <b>toolkit</b> is a separate command-line program. An operator runs it: copy, compare, repair, decommission.</li>
+</ul>
+<h2>The main runtime flow: the migration, step by step</h2>
+{{diagram:timeline}}
+<h2>Before and after</h2>
+<table>
+<thead><tr><th style="width:34%">After Initiative 1, the system could not...</th><th>After Initiative 2, it can...</th></tr></thead>
+<tbody>
+<tr><td>Change its database without stopping writes</td><td>Copy, write both stores and cut over online, one reversible step at a time</td></tr>
+<tr><td>Prove two stores hold the same data</td><td>Sample continuously and scan everything, with a recheck</td></tr>
+<tr><td>Survive a write that half-succeeds</td><td>Owe the missing write in an outbox, or redo it from Kafka</td></tr>
+<tr><td>Move reads between stores safely</td><td>Route by user hash, compare in the shadow, roll back with one row</td></tr>
+<tr><td>Swap its cache server</td><td>Warm the new one as a replica, write both, move reads by hash</td></tr>
+<tr><td>Stop a person from doing an unsafe step</td><td>Refuse it in the database, for every client</td></tr>
+<tr><td>Show what breaks under faults</td><td>Rerun five failure drills from any commit</td></tr>
+</tbody></table>

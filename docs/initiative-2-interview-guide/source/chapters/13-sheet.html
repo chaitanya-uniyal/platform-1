@@ -1,0 +1,53 @@
+<h1 id="c13">12. Last-minute sheet</h1>
+<div class="sheet">
+<div class="two">
+<div>
+<h2>The pitch in 5 lines</h2>
+<ol>
+<li>A simulation of a production design. One laptop. Synthetic data.</li>
+<li>Moved 5.6 million rows from PostgreSQL to ScyllaDB, and the cache from Redis to Dragonfly, with no downtime.</li>
+<li>Expand and contract: backfill, dual writes, parity checks, read ramp, flip, decommission.</li>
+<li>Every step reversible. The database refuses unsafe steps.</li>
+<li>Failure drills found real defects. Each was fixed and re-run.</li>
+</ol>
+<h2>Key trade-offs</h2>
+<ul>
+<li>ScyllaDB: kept its tail at high load; PostgreSQL faster at low load.</li>
+<li>Version as write time: no reads, no locks; every writer must follow it.</li>
+<li>Quorum: slower than one copy; never stale.</li>
+<li>Outbox: one more table; a failed write is owed, not lost.</li>
+<li>Sample + full scan: rate and proof; the scan costs minutes.</li>
+<li>Route before the cache: rollback is instant; moved users start cold.</li>
+<li>Triggers: rules in SQL; no client can skip them.</li>
+<li>Cache dual writes: one more write per miss; warm rollback.</li>
+</ul>
+</div>
+<div>
+<h2>The architecture</h2>
+<ul>
+<li>Page view → cache (Redis or Dragonfly, by hash) → store (old or new, by hash).</li>
+<li>Kafka event → write router (one switch) → both stores; outbox for owed writes.</li>
+<li>Toolkit: copy, compare, repair, decommission.</li>
+<li>Switch rows + guards in PostgreSQL.</li>
+</ul>
+<h2>Numbers (laptop, synthetic)</h2>
+<ul>
+<li>5,599,962 rows; top 1% hold 53.67% of writes.</li>
+<li>p99 at 20,000/s: PostgreSQL once 313.6 ms; ScyllaDB 1.4-1.5 ms.</li>
+<li>Bytes per row: 32.0 vs 99.6.</li>
+<li>Full scan of 5.6 million keys: 108-127 s. Found all 12 bad rows the sample missed.</li>
+<li>Read ramp 1-10-50-100%, 0 confirmed mismatches, rollback 3.8 s.</li>
+<li>Dragonfly: 20% less memory per key; latency within noise.</li>
+<li>Link cut 180 s, 30,000 events: 0 server errors.</li>
+<li>Slow store: p99 18,922 ms → 148.71 ms with a 50 ms timeout.</li>
+</ul>
+<h2>Say if asked</h2>
+<ul>
+<li>"A sample never proves zero."</li>
+<li>"Acknowledged is not durable."</li>
+<li>"A switch is not instant."</li>
+</ul>
+</div>
+</div>
+{{diagram:mini}}
+</div>

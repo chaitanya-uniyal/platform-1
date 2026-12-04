@@ -1,0 +1,21 @@
+<h1 id="c8">7. Key decisions and trade-offs</h1>
+<table class="compact">
+<thead><tr><th style="width:17%">Problem</th><th style="width:25%">Options</th><th style="width:22%">Chosen</th><th>What it costs</th></tr></thead>
+<tbody>
+<tr><td>Which new store?</td><td>Tune PostgreSQL; Cassandra; ScyllaDB</td><td>ScyllaDB</td><td>PostgreSQL was faster at low load. The scale-out case is the plan's premise, not my measurement.</td></tr>
+<tr><td>"Save only if newer" in ScyllaDB</td><td>Conditional write; read then write; version as write time</td><td>Version as write time</td><td>Every writer must follow it. One version must mean one content.</td></tr>
+<tr><td>Consistency level</td><td>One copy; quorum; all copies</td><td>Quorum (local)</td><td>Slower than one copy. Survives one node down.</td></tr>
+<tr><td>Deletes and expiry</td><td>A TTL for idle users; no deletes</td><td>No TTL, no deletes</td><td>Idle users are never cleaned up.</td></tr>
+<tr><td>How to copy</td><td>One big query; page numbers; key-ordered pages</td><td>Key-ordered pages, rate limited, checkpointed</td><td>Slower than unlimited. Re-copies about 15 s of pages after a crash.</td></tr>
+<tr><td>A dual write that half-succeeds</td><td>Memory queue; outbox; Kafka redelivery</td><td>Outbox while old is primary; Kafka redelivery while new is primary</td><td>One more table and a relay. A confirmed-then-lost write still needs the sweep.</td></tr>
+<tr><td>Switching modes</td><td>Config file; feature flag; a mode row</td><td>One row, cached 5 s, last value kept on failure</td><td>Not instant: a 30 s safety margin.</td></tr>
+<tr><td>Proving parity</td><td>Sample only; scan only</td><td>Both, with a 10 s recheck</td><td>The scan is not a snapshot. One comparison serves both.</td></tr>
+<tr><td>Where to route reads</td><td>Below the cache; flush at rollback; above the cache</td><td>Above the cache, separate keys per store</td><td>Moved users start with a cold key.</td></tr>
+<tr><td>Enforcing the order of steps</td><td>Admin API; checks in the tool; triggers</td><td>Triggers with row locks</td><td>Rules written in SQL. Tests must walk the switches the legal way.</td></tr>
+<tr><td>Cache swap</td><td>Start empty; copy tool; replica then switch; replica then dual writes</td><td>Replica, then the service writes both tiers</td><td>One more cache write per miss. Every cache writer must write both.</td></tr>
+<tr><td>Repair direction</td><td>Higher version wins; follow the mode</td><td>Follow the mode; a person can override</td><td>A corrupt row ahead in ScyllaDB needs a person or a rebuild.</td></tr>
+<tr><td>Finishing</td><td>Flip a flag; guarded steps with windows</td><td>24 h window, 30-day snapshot, purge last</td><td>The times are daily and monthly cycles, not derived from a business rule.</td></tr>
+</tbody></table>
+<div class="trap"><b class="q">Trap: "Why not just use the higher version when repairing?"</b>
+A hand-edited row can carry a higher version. In a drill, "higher wins" copied a corrupted row into the source of truth.
+Repairs now flow only the way the write path can lag.</div>

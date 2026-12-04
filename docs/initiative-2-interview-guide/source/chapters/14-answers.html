@@ -1,0 +1,29 @@
+<h1 id="c14">Answers to the self-tests</h1>
+<div class="small">
+<h2>Self-test 1</h2>
+<ol>
+<li>Moving live data to a store built for "get and save by key", and swapping the cache, with no downtime. A big bang has no way back.</li>
+<li>Every query is by user ID. One small row per user never grows without bound. Hashing spreads users across nodes.</li>
+<li>With 3 copies, reading 2 and writing 2 always overlap on one copy, so a read sees the latest write.</li>
+<li>The store keeps the highest write time per cell. So replays and late writes lose, with no read and no lock.</li>
+<li>Once the tombstone is purged, a late old copy (from a backfill) has nothing hiding it.</li>
+<li>It saves a checkpoint after the page's writes are confirmed, and resumes from a safe point at least 15 seconds old.</li>
+<li>One node confirmed writes that were not on disk yet. A hard stop lost them.</li>
+<li>The change and the "owed" write commit in one transaction. Used while the old store is the source of truth.</li>
+<li>A write can land between the two reads. A real mismatch is still there 10 seconds later.</li>
+<li>Outbox, fencing, token bucket (and more). Not used: two-phase commit, saga, CDC.</li>
+</ol>
+<h2>Self-test 2</h2>
+<ol>
+<li>With one shared key, a rollback served the new store's cached answer for 10 minutes.</li>
+<li>Two changes check a rule against each other's old value and both commit. Each guard locks the other row.</li>
+<li>Instances refresh the switch about every 5 seconds. One event was applied under the old mode 7 seconds after a switch.</li>
+<li>A rollback that loses nothing, because the old store still gets every write. A passing scan must happen during it.</li>
+<li>Load the file back, compare it with the table, check its hash, compare again under a lock, then delete.</li>
+<li>Dragonfly started as a replica of Redis. Then the service wrote both tiers while reads moved by hash.</li>
+<li>A hand-edited row can carry a higher version. "Higher wins" once copied corruption into the source of truth.</li>
+<li>After 50 ms the read uses the old store, while the old store is still written. Under "new only" it is a 503.</li>
+<li>5,599,962 rows moved; the full scan found all 12 rows the sample missed; 0 server errors with the link cut.</li>
+<li>No. One laptop, synthetic data, one node per store. Production adds 3 replicas, many instances, parallel copies and real traffic.</li>
+</ol>
+</div>

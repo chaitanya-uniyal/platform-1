@@ -1,0 +1,180 @@
+<h1 id="c4">3. Core concepts</h1>
+<p>Each concept has four parts: an analogy, the technical meaning, where it shows up here, and why it was needed.
+Ideas from Initiative 1 get a one-line reminder only.</p>
+<div class="box"><b>Reminders from Initiative 1.</b> <b>Idempotency</b>: doing it twice has the same effect as once.
+<b>Version check</b>: apply a change only if it is newer. <b>Cache-aside</b>: read the cache, load the database on a miss.
+<b>Feature flag and canary</b>: a row decides who gets the new path. <b>Shadow traffic</b>: run the new path in the
+background and compare. <b>Open-model load test</b>: requests arrive on a schedule, like real users.</div>
+
+<p class="part">Part A. Choosing the new store</p>
+<h3>1. Workload characterisation</h3>
+<div class="analogy"><b>Analogy.</b> Before buying a truck, count what you carry and how often.<br>
+<b>Technically:</b> measure query shapes, key distribution, value size and read/write ratio before choosing a store.</div>
+<ul><li><b>Here:</b> every query is "get by user" or "save by user". A row is about 64 bytes. The top 1% of users hold
+53.67% of writes (synthetic).</li>
+<li><b>Why:</b> no joins and no ranges means relational features go unused. A key-value store fits.</li></ul>
+
+<h3>2. Wide-column store and partition key</h3>
+<div class="analogy"><b>Analogy.</b> A coat check. Your ticket number says exactly which rack holds your coat.<br>
+<b>Technically:</b> the partition key is hashed to pick the nodes that hold the row. A query by that key goes straight there.</div>
+<ul><li><b>Here:</b> ScyllaDB, one row per user, partition key = user ID. No clustering column.</li>
+<li><b>Why:</b> one small row per key can never grow without bound. The hash spreads users across nodes.</li></ul>
+
+<h3>3. Hot partition</h3>
+<div class="analogy"><b>Analogy.</b> One checkout lane with a queue, while the others are empty.<br>
+<b>Technically:</b> one key gets far more traffic than average. It always lands on the same replicas.</div>
+<ul><li><b>Here:</b> the most active synthetic user had about a million writes. The skew is on purpose.</li>
+<li><b>Why it matters:</b> hashing spreads many users, not one busy user. The cache in front absorbs that user's reads.</li></ul>
+
+<h3>4. Replication factor and consistency level</h3>
+<div class="analogy"><b>Analogy.</b> Three people each keep a copy of the guest list. Ask two of them and at least one has the latest.<br>
+<b>Technically:</b> with 3 copies, reading 2 and writing 2 always overlap (2 + 2 &gt; 3). That is quorum.</div>
+<ul><li><b>Here:</b> quorum in the local data centre, for reads and writes. On a real 3-node test, reading one copy
+returned a stale value. A quorum read returned the new one.</li>
+<li><b>Why:</b> a stale entitlement is a wrong discount. Quorum still works with one node down.</li></ul>
+
+<h3>5. Last write wins, with the version as the write time</h3>
+<div class="analogy"><b>Analogy.</b> Two notes on the fridge. You keep the one with the later date, whatever order they came in.<br>
+<b>Technically:</b> each cell keeps the value with the highest write timestamp. We set that timestamp to the version.</div>
+<ul><li><b>Here:</b> every write to ScyllaDB uses the version as its write time.</li>
+<li><b>Why:</b> "save only if newer" becomes one write, with no read and no lock. Replays, late events and old copies
+lose automatically. The cost: every writer must follow the rule.</li></ul>
+
+<h3>6. Tombstones and TTLs</h3>
+<div class="analogy"><b>Analogy.</b> Crossing a name off a list instead of tearing the page out.<br>
+<b>Technically:</b> a delete writes a marker (a tombstone) that hides older data. A background clean-up removes it after a grace period (10 days by default).</div>
+<ul><li><b>Here:</b> nothing deletes or expires an entitlement. There is no TTL.</li>
+<li><b>Why:</b> an expiry would turn a repeat buyer into a "first order" buyer. And a late old copy written after the marker is
+purged would bring a deleted row back.</li></ul>
+
+<h3>7. Proof-of-concept benchmark</h3>
+<div class="analogy"><b>Analogy.</b> A test drive of three cars on the same road, same load, same day.<br>
+<b>Technically:</b> run each candidate alone on the same cores and data, with an open-model load, twice.</div>
+<ul><li><b>Here:</b> PostgreSQL, Cassandra and ScyllaDB, 2 cores and 2 GB each, 5 million synthetic users.</li>
+<li><b>Why:</b> a decision needs evidence. The honest result: PostgreSQL won at low load. ScyllaDB kept its tail at high load.</li></ul>
+
+<p class="part">Part B. Moving the data</p>
+<h3>8. Expand and contract</h3>
+<div class="analogy"><b>Analogy.</b> Building a new bridge next to the old one. Traffic moves lane by lane. The old bridge goes last.<br>
+<b>Technically:</b> add the new thing beside the old (expand), move traffic in reversible steps, remove the old (contract).</div>
+<ul><li><b>Here:</b> backfill, dual writes, parity checks, read cutover, flip, decommission.</li>
+<li><b>Why:</b> a big-bang cutover has no way back. One mistake means downtime or lost data.</li></ul>
+
+<h3>9. Backfill with checkpoints</h3>
+<div class="analogy"><b>Analogy.</b> Moving books shelf by shelf, with a bookmark after each shelf.<br>
+<b>Technically:</b> copy in key-ordered pages ("after the last key"), save progress after each page, resume from it.</div>
+<ul><li><b>Here:</b> pages of 1,000 rows. The checkpoint is saved only after every write in the page is acknowledged.</li>
+<li><b>Why:</b> a crash replays at most one page. Writes are idempotent, so a replay is harmless.</li></ul>
+
+<h3>10. Rate limiting with a token bucket</h3>
+<div class="analogy"><b>Analogy.</b> A tap that fills a bucket at a fixed speed. You can only pour what is in the bucket.<br>
+<b>Technically:</b> permits refill at a fixed rate up to a cap. A caller waits when none are left.</div>
+<ul><li><b>Here:</b> the backfill reads at most 20,000 rows a second by default.</li>
+<li><b>Why:</b> the old store still serves live traffic. Measured: the limit left live p99 unchanged. Unlimited copying roughly doubled it.</li></ul>
+
+<h3>11. Fencing</h3>
+<div class="analogy"><b>Analogy.</b> A relay baton. Only the runner holding it may run.<br>
+<b>Technically:</b> each progress save says "only if I am still the owner" (a compare-and-set). A second job takes over. The first one's saves then fail.</div>
+<ul><li><b>Here:</b> the backfill's checkpoint row.</li>
+<li><b>Why:</b> two copies of the job must never fight over the same progress.</li></ul>
+
+<h3>12. Acknowledged is not durable</h3>
+<div class="analogy"><b>Analogy.</b> A waiter says "got it", but has not written the order down yet.<br>
+<b>Technically:</b> a store can confirm a write before it reaches disk. Here its write log was flushed to disk every 10 seconds.</div>
+<ul><li><b>Here:</b> a hard stop of the single ScyllaDB node lost 225 confirmed writes once, and 46 in a drill.</li>
+<li><b>Why it matters:</b> the backfill now resumes from a "safe point" at least 15 seconds old. In production, 3 replicas cover this.</li></ul>
+
+<p class="part">Part C. Keeping both stores current</p>
+<h3>13. Dual writes and the source of truth</h3>
+<div class="analogy"><b>Analogy.</b> Writing in two diaries while you switch from the old one to the new one. One of them is "the real one".<br>
+<b>Technically:</b> every change goes to both stores. One store decides what is current.</div>
+<ul><li><b>Here:</b> four modes, set by one database row: old only, dual (old is primary), dual (new is primary), new only.</li>
+<li><b>Why:</b> the new store must be complete and current before anyone reads it.</li></ul>
+
+<h3>14. Partial failure and the transactional outbox</h3>
+<div class="analogy"><b>Analogy.</b> You pay a bill and, in the same receipt, note "still owe the gas company". The note cannot get lost.<br>
+<b>Technically:</b> save the change and a record of the write you owe in one database transaction. A relay delivers it later.</div>
+<ul><li><b>Here:</b> while PostgreSQL is primary, every change also writes an outbox row. A relay retries until ScyllaDB confirms.</li>
+<li><b>Why:</b> ScyllaDB being down must not fail the event. It must not be forgotten either.</li></ul>
+
+<h3>15. Reconciliation sweep</h3>
+<div class="analogy"><b>Analogy.</b> At the end of the day, you compare the till with the receipts and fix the difference.<br>
+<b>Technically:</b> walk both stores, find rows that differ, repair them in the allowed direction.</div>
+<ul><li><b>Here:</b> repairs follow the write mode. While PostgreSQL is primary, nothing is copied back into it.</li>
+<li><b>Why:</b> the outbox cannot see a write that was confirmed and then lost. "Higher version wins" once copied a corrupted row into the source of truth.</li></ul>
+
+<p class="part">Part D. Proving the stores match</p>
+<h3>16. Parity checking: sample and full scan</h3>
+<div class="analogy"><b>Analogy.</b> A spot check of random bags at the door, and a full stock-take before an audit.<br>
+<b>Technically:</b> a sampler compares random keys all the time and reports a rate. A full scan compares every key both ways.</div>
+<ul><li><b>Here:</b> the sampler checks 100 keys a second. The full scan is the gate before each step.</li>
+<li><b>Why both:</b> a sample shows a rate but can never prove zero. In a drill it missed 12 rare bad rows. The scan found exactly those 12.</li></ul>
+
+<h3>17. Recheck before alarm</h3>
+<div class="analogy"><b>Analogy.</b> Two clocks disagree by a second. Look again later before calling a repairman.<br>
+<b>Technically:</b> a difference is a suspect. Read both stores again after 10 seconds. Still different means a real mismatch.</div>
+<ul><li><b>Here:</b> the scan, the sampler and the shadow reads all recheck.</li>
+<li><b>Why:</b> during dual writes, a write can land between the two reads. Counting it would page someone for nothing.</li></ul>
+
+<p class="part">Part E. Moving reads safely</p>
+<h3>18. Route before the cache</h3>
+<div class="analogy"><b>Analogy.</b> Two shelves, labelled "old supplier" and "new supplier". You never mix their boxes.<br>
+<b>Technically:</b> decide the store first. Then look up that store's own set of cache keys.</div>
+<ul><li><b>Here:</b> each store has its own set of keys in the cache.</li>
+<li><b>Why:</b> with one shared key, a rollback kept serving the new store's cached answer for the cache lifetime (10 minutes).</li></ul>
+
+<h3>19. Rules enforced by the database</h3>
+<div class="analogy"><b>Analogy.</b> A lock on the door, not a sign saying "please do not enter".<br>
+<b>Technically:</b> triggers (small programs that run inside the database on every change) check the switch rows. They refuse unsafe changes from any client.</div>
+<ul><li><b>Here:</b> no reads from a store nobody writes. No raise without a recent passing scan. Steps in order.</li>
+<li><b>Why:</b> anyone with a database prompt could skip a check that lives in one tool.</li></ul>
+
+<h3>20. Write skew</h3>
+<div class="analogy"><b>Analogy.</b> Two doctors each see the other is on call, so both go home. Nobody is on call.<br>
+<b>Technically:</b> two changes each check a rule against the other's old value. Both commit. Together they break the rule.</div>
+<ul><li><b>Here:</b> "stop writing the old store" and "send half the reads back to it", at the same moment.</li>
+<li><b>Why it matters:</b> each guard locks the other switch row while it checks. The second change waits, re-checks, and is refused.</li></ul>
+
+<h3>21. A switch is not instant</h3>
+<div class="analogy"><b>Analogy.</b> A memo to all staff. Some read it at once, some after lunch.<br>
+<b>Technically:</b> each instance caches the switch for about 5 seconds. For a moment, instances disagree.</div>
+<ul><li><b>Here:</b> a drill caught one event applied under the old mode 7 seconds after the switch.</li>
+<li><b>Why it matters:</b> anything that must start "after the switch" now waits a 30-second margin.</li></ul>
+
+<p class="part">Part F. Finishing the migration</p>
+<h3>22. The flip and the safety window</h3>
+<div class="analogy"><b>Analogy.</b> A new manager takes over, but the old one stays a day to answer questions.<br>
+<b>Technically:</b> the new store becomes the source of truth, while the old one still gets every write for a set time.</div>
+<ul><li><b>Here:</b> the window is 24 hours, and a passing full scan must happen during it.</li>
+<li><b>Why:</b> a rollback inside the window loses nothing. After it, the old store starts missing writes.</li></ul>
+
+<h3>23. Decommission with a verified snapshot</h3>
+<div class="analogy"><b>Analogy.</b> Before you throw out old files, you scan them, and check the scans open.<br>
+<b>Technically:</b> export the table to a file, load the file back, prove it equals the table. Only then delete.</div>
+<ul><li><b>Here:</b> the snapshot is kept 30 days. Restore is the way back until it is purged.</li>
+<li><b>Why:</b> deleting is the only step with no undo. So it needs proof, not hope.</li></ul>
+
+<p class="part">Part G. Swapping the cache</p>
+<h3>24. Replica warm-up</h3>
+<div class="analogy"><b>Analogy.</b> A new cashier shadows the old one for a week, so they know the regulars on day one.<br>
+<b>Technically:</b> the new cache server copies all keys from the live one, then follows every change.</div>
+<ul><li><b>Here:</b> Dragonfly as a replica of Redis. 1,000,998 keys compared equal.</li>
+<li><b>Why:</b> an empty cache means a wave of misses on the database: the cold-cache outage the plan forbids.</li></ul>
+
+<h3>25. Dual cache writes, because replication is one-way</h3>
+<div class="analogy"><b>Analogy.</b> A one-way street. You cannot drive back on it.<br>
+<b>Technically:</b> Redis cannot follow a Dragonfly master. So while both are live, the service fills and clears both itself.</div>
+<ul><li><b>Here:</b> reads move by user hash. Rollback sends them back to a Redis that stayed current.</li>
+<li><b>Why:</b> without it, a rollback would land on a cache that missed every change.</li></ul>
+
+<p class="part">Part H. Resilience</p>
+<h3>26. A short timeout with a fallback</h3>
+<div class="analogy"><b>Analogy.</b> If the new shop does not answer in a minute, you walk to the old one.<br>
+<b>Technically:</b> reads from the new store give up after 50 ms and use the old store, while the old store is still written.</div>
+<ul><li><b>Why:</b> with a 1-second limit, a slow ScyllaDB collapsed the service in a drill. With 50 ms it held full load.</li></ul>
+
+<h3>27. Failure drills</h3>
+<div class="analogy"><b>Analogy.</b> A fire drill. You find the blocked exit before the real fire.<br>
+<b>Technically:</b> break the running system on purpose (kill, cut, slow, corrupt) and check what the design promised.</div>
+<ul><li><b>Here:</b> a network proxy cut or slowed one link. Stores were killed. Rows were corrupted by hand.</li>
+<li><b>Why:</b> every defect found was in code that had tests. The tests checked the design's own assumptions.</li></ul>

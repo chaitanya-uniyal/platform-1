@@ -1,0 +1,32 @@
+<h1 id="c10">9. Numbers worth knowing</h1>
+<p>All measured on one Apple M4 laptop (10 cores, 16 GB) with Docker Desktop. All data and traffic are synthetic. Quote
+them as "on my laptop, synthetic data".</p>
+<table class="compact">
+<thead><tr><th style="width:42%">Number</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td><b>5,000,000</b> synthetic users; <b>5,599,962</b> rows moved</td><td>The size of the migration ("several million", as the plan asks)</td></tr>
+<tr><td>Top <b>1%</b> of users hold <b>53.67%</b> of writes</td><td>The data is skewed on purpose, so hot keys exist</td></tr>
+<tr><td>Seed of 5 million users in <b>18.9 s</b></td><td>Bulk load with COPY, in one transaction</td></tr>
+<tr><td>Read p99 at 5,000/s: PostgreSQL <b>190-195 µs</b></td><td>At low load PostgreSQL was the fastest of the three</td></tr>
+<tr><td>Read p99 at 20,000/s: PostgreSQL once <b>313.6 ms</b>; ScyllaDB <b>1.4-1.5 ms</b></td><td>Where PostgreSQL's tail broke and ScyllaDB's did not (2 cores each)</td></tr>
+<tr><td>Bytes per row: ScyllaDB <b>32.0</b>, Cassandra <b>39.5</b>, PostgreSQL <b>99.6</b></td><td>Storage cost per row, index included for PostgreSQL</td></tr>
+<tr><td>A conditional write cost <b>3-4x</b> at the median</td><td>Why the version is the write time instead</td></tr>
+<tr><td>Backfill: <b>19,995</b> rows/s against a <b>20,000</b> limit; <b>118,653</b> unlimited</td><td>The limiter holds its rate</td></tr>
+<tr><td>Live p99 during the copy: <b>3.37</b> ms none, <b>3.10</b> ms limited, <b>8.18</b> ms unlimited</td><td>The limit protects live traffic (k6, 1,000 requests a second)</td></tr>
+<tr><td><b>225</b> confirmed writes lost in a hard stop; <b>46</b> in drill 1</td><td>Acknowledged is not durable on one node</td></tr>
+<tr><td>Full parity scan of 5.6 million keys both ways: <b>108-127 s</b></td><td>The gate costs about 2 minutes here</td></tr>
+<tr><td>Rare case: <b>12</b> bad rows. Sampler found 0; the scan found all <b>12</b></td><td>A sample shows a rate, never proves zero</td></tr>
+<tr><td>Page sampling measured <b>0.037%</b> against <b>0.0891%</b> injected</td><td>The sampling bug; hash-order sampling fixed it</td></tr>
+<tr><td>Read ramp: 0, 1, 10, 50, 100% with <b>0</b> confirmed mismatches; rollback took <b>3.8 s</b></td><td>The cutover, live, at 300 requests a second</td></tr>
+<tr><td>Memory per million keys: Redis <b>252.5</b> MiB, Dragonfly <b>201.0</b> MiB</td><td>Dragonfly used 20% less memory per key</td></tr>
+<tr><td>Client p99 at 2,000/s: Redis <b>3.546</b> ms, Dragonfly <b>3.428</b> ms</td><td>Within noise: "not slower", not "faster"</td></tr>
+<tr><td>Link cut for <b>180</b> s with <b>30,000</b> events: <b>0</b> server errors; alert after <b>33</b> s</td><td>The outbox and the alerting work under a real fault</td></tr>
+<tr><td>Slow ScyllaDB (+500 ms): p99 <b>18,922</b> ms before, <b>148.71</b> ms after the 50 ms timeout</td><td>Why a fallback needs its own short timeout</td></tr>
+<tr><td>Rollback delay at each step: <b>2.0-5.2 s</b></td><td>Bounded by the 5 s switch cache, not a hard limit</td></tr>
+<tr><td>Delete of the old table under load: <b>10.7 s</b>, <b>0</b> failed requests</td><td>The decommission, live, at 500 requests a second</td></tr>
+<tr><td><b>46</b> of <b>49</b> plan requirements verified, <b>3</b> partial</td><td>The completion audit</td></tr>
+<tr><td><b>264</b> unit + <b>215</b> integration tests, <b>0</b> failures</td><td>The final full build</td></tr>
+</tbody></table>
+<div class="trap"><b class="q">Trap: "So ScyllaDB is faster than PostgreSQL?"</b>
+Not in my test. Below 10,000 reads a second on 2 cores, PostgreSQL was faster. ScyllaDB kept its tail where PostgreSQL's
+broke. The scale-out argument is the plan's premise. I could not measure it on one laptop.</div>

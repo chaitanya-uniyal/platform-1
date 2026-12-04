@@ -1,0 +1,68 @@
+<h1 id="c11">10. Q&amp;A</h1>
+<p>Cover the answers. Say yours first. Then compare.</p>
+<h2>The plan's six questions</h2>
+<div class="say"><b class="q">1. Why not a big-bang migration?</b> A big bang stops writes, copies, switches and hopes. One mistake means downtime or lost data, with no way back. Expand and contract keeps both stores live. Every step is reversible. My drills found real defects, and each was caught before any user depended on the new store.</div>
+<div class="say"><b class="q">2. What happens if a dual write half-succeeds, and how is it repaired?</b> While the old store is primary, the change and an outbox row commit together. A relay retries until the new store confirms. While the new store is primary, it is written first. If the old store then fails, everything rolls back and Kafka redelivers. Anything left over is found and repaired by the sweep.</div>
+<div class="say"><b class="q">3. How do you know the data matches, and what could your checker have missed?</b> A sampler compares random keys all the time. A full scan compares every key both ways before each step. A difference must survive a 10-second recheck. What it can miss: a sample never proves zero; the scan is not a snapshot; and both use one comparison, so a bug there hides the same rows.</div>
+<div class="say"><b class="q">4. How did you choose the partition key, and what is a hot partition?</b> Every query is by user ID, so that is the key. One small row per user can never grow without bound. A hot partition is one key with far more traffic than others. Hashing spreads users, not one busy user, so the cache absorbs that user's reads.</div>
+<div class="say"><b class="q">5. How are deletes and TTLs handled across the two stores?</b> Nothing deletes or expires an entitlement. A TTL would turn a repeat buyer back into a first-time buyer. In ScyllaDB a delete writes a tombstone with its own timestamp. A careless delete can hide later writes forever, and my own test script once did exactly that.</div>
+<div class="say"><b class="q">6. Which differences between Redis and Dragonfly could break an application?</b> Some admin commands differ: Dragonfly has no command to read the eviction policy, and no server ID. Both broke a safety check in the budget code. Lua scripts must declare their keys. Replication is one-way. I found the first two by running the whole test suite on Dragonfly.</div>
+
+<h2>Design</h2>
+<div class="say"><b class="q">7. Why ScyllaDB, if PostgreSQL was faster?</b> At today's size it was. The plan's premise is growth beyond one primary. In my benchmark PostgreSQL's tail broke at 20,000 reads a second and ScyllaDB's did not. ScyllaDB also stored a row in a third of the bytes.</div>
+<div class="say"><b class="q">8. Why not Cassandra?</b> Same query language, same model. On the same cores it used more CPU per request and had a worse tail at 40,000 a second. It also took much longer to start.</div>
+<div class="say"><b class="q">9. Why is the version used as the write time?</b> The store keeps the highest write time per cell. So "save if newer" needs no read and no lock. Order, duplicates and replays stop mattering. The cost is a rule every writer must keep.</div>
+<div class="say"><b class="q">10. Why four write modes?</b> Each step needs its own: old only, dual with the old as truth, dual with the new as truth, new only. Each mode is reversible to the one before.</div>
+<div class="say"><b class="q">11. Why is the switch a database row?</b> The plan says no redeploy. A row changes in seconds. Every instance reads it every 5 seconds. A failed read keeps the last value, so a blip never moves writes.</div>
+<div class="say"><b class="q">12. Why do reads move by user hash?</b> The same user always reads the same store. Their discount does not flip between page views. Raising the share only adds users. Zero is the rollback.</div>
+<div class="say"><b class="q">13. Why route before the cache?</b> With one shared cache key, a rollback kept serving the new store's cached answer for 10 minutes. With separate keys per store, the rollback is seen at the next read.</div>
+<div class="say"><b class="q">14. Why put the rules in database triggers?</b> The switch is a row, so anything that can change a row must meet the rules. A check in one tool can be skipped from a database prompt. A trigger cannot.</div>
+
+<h2>Data and consistency</h2>
+<div class="say"><b class="q">15. Why quorum reads?</b> Reads and writes then overlap on at least one copy. On a real 3-node test, a single-copy read returned stale data. A stale entitlement is a wrong discount.</div>
+<div class="say"><b class="q">16. Where does the event dedupe live?</b> Still in PostgreSQL. ScyllaDB has no transaction across tables. The event's database transaction keeps the dedupe record and rolls back on any failure.</div>
+<div class="say"><b class="q">17. What is write skew?</b> Two changes each check a rule against the other's old value. Both commit and together break the rule. Each guard locks the other switch row, so the second change waits and is refused.</div>
+<div class="say"><b class="q">18. Is the system eventually consistent?</b> The second store lags by milliseconds, longer during an outage. The source of truth is always exact. Nothing moves reads until a full scan passes.</div>
+
+<h2>Failure</h2>
+<div class="say"><b class="q">19. What if the backfill dies?</b> It resumes from its checkpoint. The checkpoint is saved only after the page's writes are confirmed. Since a drill, it resumes from a safe point 15 seconds old, because confirmed writes can be lost.</div>
+<div class="say"><b class="q">20. What surprised you most?</b> Confirmed writes were lost. One ScyllaDB node syncs its log every 10 seconds. A hard stop lost what was not on disk yet. Production uses three copies. I added a safe resume point and the sweep.</div>
+<div class="say"><b class="q">21. What if ScyllaDB is slow?</b> Reads give up after 50 ms and use the old store. With the old 1-second limit, a +500 ms ScyllaDB collapsed the service in a drill. With 50 ms it held full load.</div>
+<div class="say"><b class="q">22. Can you roll back after "new only"?</b> Yes, but not with one flag. The old store missed every write since. Write it again, reconcile, pass a full scan that started after every instance switched. The database enforces that order.</div>
+<div class="say"><b class="q">23. Why wait 30 seconds after a switch?</b> Each instance refreshes the switch about every 5 seconds, not at a fixed moment. A drill caught one event applied under the old mode 7 seconds later. The margin covers that.</div>
+<div class="say"><b class="q">24. How do you know the snapshot is good?</b> The file itself is loaded back and compared with the table. Before the delete, its hash is checked and the comparison runs again under a lock. An edit after the snapshot refuses the delete.</div>
+
+<h2>Scale</h2>
+<div class="say"><b class="q">25. What changes at billions of rows?</b> The copy and the scan split the key space into ranges, each with its own checkpoint, run in parallel. The rate adapts to the source's load. A rebuild takes hours, not a minute.</div>
+<div class="say"><b class="q">26. Did Dragonfly prove faster?</b> No. At 2,000 requests a second either server used little CPU. My test shows "not slower" and 20% less memory per key. Its multi-thread advantage was not measured.</div>
+<div class="say"><b class="q">27. What would one more instance change?</b> Each instance converges on a switch by itself. The 30-second margin assumes none is stuck. The dashboard shows each instance's mode.</div>
+
+<h2>Testing</h2>
+<div class="say"><b class="q">28. How did you make the parity test adversarial?</b> I injected stale rows, rows only in the new store, a write in flight and a store outage. I also predicted a rare case the sampler would miss. It missed it. The full scan found all 12 rows.</div>
+<div class="say"><b class="q">29. Why failure drills, if you had tests?</b> Every defect the drills found was in tested code. The tests checked the design's own beliefs: confirmed means durable, a retry repairs, the higher version is right. Only breaking the real system showed they were wrong.</div>
+<div class="say"><b class="q">30. How do you know a fix is real?</b> The drill runs before and after on a named commit. Where I could, a test failed first and passed after the fix.</div>
+
+<h2>Why not X</h2>
+<div class="say"><b class="q">31. Why not change data capture?</b> It is the production way to catch changes behind a backfill. The plan asks for dual writes, so I built those, with an outbox for safety.</div>
+<div class="say"><b class="q">32. Why not two-phase commit?</b> ScyllaDB does not support it. The outbox gives "written, or owed" with no coordinator.</div>
+<div class="say"><b class="q">33. Why not just flush the cache at rollback?</b> A flush empties it for everyone, so the old store takes the full load at the worst moment. Separate keys per store avoid that.</div>
+<div class="say"><b class="q">34. Why not keep Dragonfly as a replica and switch?</b> After promotion, Redis cannot follow Dragonfly. A rollback would land on a cache that missed every change.</div>
+
+<h2>Linking the two initiatives</h2>
+<div class="say"><b class="q">35. Why was this not in Initiative 1?</b> Initiative 1 solved a read problem with one store. A migration matters only when the store itself becomes the problem: growth, cost, tail latency.</div>
+<div class="say"><b class="q">36. What did you change in the old design?</b> The event consumer now writes through one switch. The cache gained separate keys per store, and a cache server per user. Errors gained a 503 for "new only" with ScyllaDB down.</div>
+<div class="say"><b class="q">37. What did Initiative 1 give you for free?</b> The version check became the write time. Feature flags and hashing became the read ramp. Shadow mode became shadow reads. The load harness measured the cache swap.</div>
+<div class="say"><b class="q">38. Was any of this in production?</b> No. It is a simulation of a production design: one laptop, synthetic data, one node per store. I say that first, then what production adds.</div>
+<h2>What production adds (say this after "it was a simulation")</h2>
+<table class="compact">
+<thead><tr><th style="width:20%">Area</th><th style="width:38%">Here</th><th>Production</th></tr></thead>
+<tbody>
+<tr><td>Copies of the data</td><td>One ScyllaDB node; one copy</td><td>Three copies with quorum; one node's crash loses no confirmed write</td></tr>
+<tr><td>Data and traffic</td><td>Synthetic users; read/write ratio unknown</td><td>A copy of real data and real query logs, profiled first</td></tr>
+<tr><td>Choosing the store</td><td>One node per store, two runs per point, cost judged by bytes and CPU</td><td>Clusters, long runs, priced instances, the team's skills</td></tr>
+<tr><td>Size of the jobs</td><td>One copy job, one scan: minutes for 5.6 million rows</td><td>Key ranges in parallel, each with a checkpoint; hours for billions</td></tr>
+<tr><td>Instances</td><td>One service instance</td><td>Many; each picks up a switch on its own</td></tr>
+<tr><td>Steps and approvals</td><td>SQL rows, guarded and audited</td><td>A rollout tool with approvals; the same rules underneath</td></tr>
+<tr><td>Alerts and access</td><td>Alerts visible on a dashboard only; anyone can write the table</td><td>Alerts to an on-call pager; only the migration may write the table</td></tr>
+<tr><td>The last step</td><td>The delete was rehearsed, then rolled back</td><td>Stay deleted, purge after 30 days, remove the old code</td></tr>
+</tbody></table>

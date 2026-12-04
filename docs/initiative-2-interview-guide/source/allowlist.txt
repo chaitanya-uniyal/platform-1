@@ -1,0 +1,50 @@
+# Initiative 2 interview guide checker allow-list (read by check.py). Started from the Initiative 1 guide's list.
+# [terms]: technology and concept names the guide may use even if a code-like token looks similar.
+# [numbers]: numbers that are part of the guide's own structure, not facts (study days, timings), with the reason.
+
+[terms]
+Kafka
+Redis
+PostgreSQL
+Spring Boot
+Caffeine
+k6
+Prometheus
+Grafana
+Docker
+Docker Desktop
+Testcontainers
+BigDecimal
+Murmur3
+JaCoCo
+GitHub
+Java
+JVM
+Lua
+JSON
+SQL
+ORM
+CQRS
+SRM
+A/B
+CI
+CPU
+HTTP
+API
+Zipf
+Apple M4
+Java Flight Recorder
+ScyllaDB
+Cassandra
+Dragonfly
+CQL
+Toxiproxy
+COPY
+CDC
+Merkle
+TTL
+LWT
+k6
+
+[numbers]
+2.5   the 15-day plan's daily study time ("about 1.5-2.5 hours a day"), not a project fact
