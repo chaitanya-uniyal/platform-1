@@ -4726,6 +4726,10 @@ ranking of 4, 8 and 16.
 > WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
 
 **Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
+1. First module run: `WorkerIT.aWorkerTooSlowForItsLeaseIsFencedOutAndTheTakeoverRedoesTheShard:103 expected: 2000L
+   but was: 1900L`. The expected change, caught by the Phase 3 test: worker B now resumes after A's checkpoint (A's
+   committed first batch of 100 users) instead of redoing the whole shard. The test now expects 100 rows written by A
+   and 1,900 by B.
 
 ---
 

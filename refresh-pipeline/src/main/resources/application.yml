@@ -75,3 +75,5 @@ work:
   workers: 8
   lease-ttl: 10s                # a lease not renewed by progress (a write batch) for this long can be taken over
   poll-interval: 500ms          # an idle worker asks again while others hold the remaining shards
+  max-failures: 3               # a shard that failed this many times is FAILED (out of the cycle until retry-failed)
+  retry-failed: false           # true: FAILED shards of the cycle back to PENDING before starting

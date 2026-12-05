@@ -76,6 +76,9 @@ class RangeProcessorIT {
         assertThat(processor.process(null, "usr-0001").users()).isZero();
         assertThat(processor.process("usr-2000", null).users()).isEqualTo(1);
         assertThat(processor.process(null, null).users()).isEqualTo(2_000);
+        // a resume reads strictly after the checkpoint
+        assertThat(processor.process("usr-0001", "usr-0002", "usr-0004", BatchGuard.NONE).users()).isEqualTo(1);
+        assertThat(processor.process(null, "usr-1990", null, BatchGuard.NONE).users()).isEqualTo(10);
     }
 
     @Test
@@ -90,9 +93,11 @@ class RangeProcessorIT {
 
     @Test
     void theReadStatementHasOneShapePerBound() {
-        assertThat(RangeProcessor.readSql(null, null)).doesNotContain("WHERE");
-        assertThat(RangeProcessor.readSql("a", null)).contains("WHERE user_id >= ?").doesNotContain("<");
-        assertThat(RangeProcessor.readSql(null, "b")).contains("WHERE user_id < ?").doesNotContain(">=");
-        assertThat(RangeProcessor.readSql("a", "b")).contains("WHERE user_id >= ? AND user_id < ?");
+        assertThat(RangeProcessor.readSql(null, null, null)).doesNotContain("WHERE");
+        assertThat(RangeProcessor.readSql("a", null, null)).contains("WHERE user_id >= ?").doesNotContain("<");
+        assertThat(RangeProcessor.readSql(null, null, "b")).contains("WHERE user_id < ?").doesNotContain(">=");
+        assertThat(RangeProcessor.readSql("a", null, "b")).contains("WHERE user_id >= ? AND user_id < ?");
+        assertThat(RangeProcessor.readSql("a", "c", "b")).contains("WHERE user_id > ? AND user_id < ?");
+        assertThat(RangeProcessor.readSql(null, "c", null)).contains("WHERE user_id > ?").doesNotContain("<");
     }
 }

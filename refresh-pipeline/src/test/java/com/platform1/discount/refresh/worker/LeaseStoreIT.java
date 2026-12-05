@@ -68,18 +68,18 @@ class LeaseStoreIT {
         ShardLease lease = store.claim(cycle, "a").orElseThrow();
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
-            store.renew(c, lease);                                     // held: extended
+            store.renew(c, lease, null);                               // held: extended
             c.commit();
             Thread.sleep(400);                                         // expired, nobody took it
-            assertThatThrownBy(() -> store.renew(c, lease)).isInstanceOf(LeaseLostException.class);
+            assertThatThrownBy(() -> store.renew(c, lease, null)).isInstanceOf(LeaseLostException.class);
             c.rollback();
         }
         ShardLease next = store.claim(cycle, "b").orElseThrow();
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
-            assertThatThrownBy(() -> store.renew(c, lease)).isInstanceOf(LeaseLostException.class)
+            assertThatThrownBy(() -> store.renew(c, lease, null)).isInstanceOf(LeaseLostException.class)
                     .hasMessageContaining("epoch 1");                  // taken over: the old epoch is refused
-            store.renew(c, next);
+            store.renew(c, next, null);
             c.commit();
         }
     }
@@ -125,7 +125,7 @@ class LeaseStoreIT {
         store.release(one);
         ShardLease again = store.claim(cycle, "b").orElseThrow();
         assertThat(again.shardNo()).isEqualTo(one.shardNo());
-        assertThat(store.progress(cycle)).isEqualTo(new LeaseStore.Progress(2, 0, 2));
+        assertThat(store.progress(cycle)).isEqualTo(new LeaseStore.Progress(2, 0, 2, 0, 0));
 
         assertThat(store.complete(again, 1, 1, 1)).isTrue();
         assertThat(store.finish(cycle)).isFalse();                     // shard two is still open
@@ -137,15 +137,29 @@ class LeaseStoreIT {
         assertThatThrownBy(() -> new LeaseStore(dataSource, Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void aFailureIsRecordedOnlyByTheHolderAndLongOrMissingMessagesAreKeptShort() throws SQLException {
+        long cycle = plan(1, i -> 1.0);
+        LeaseStore store = new LeaseStore(dataSource, Duration.ofMinutes(5));
+        ShardLease first = store.claim(cycle, "a").orElseThrow();
+        assertThat(store.fail(first, null, 3)).contains("PENDING");
+        ShardLease second = store.claim(cycle, "b").orElseThrow();
+        assertThat(store.fail(first, "late", 3)).isEmpty();            // not held any more
+        assertThat(store.fail(second, "x".repeat(5_000), 2)).contains("FAILED");
+        assertThat(TestPopulation.count(dataSource, "SELECT length(last_error) FROM refresh.shards WHERE cycle_id = "
+                + cycle)).isEqualTo(2_000);
+    }
+
     /** A database that cannot be reached gives a clear error naming the operation, never a silent "no shard". */
     @Test
     void anUnreachableDatabaseFailsEveryOperationWithAClearError() {
         org.postgresql.ds.PGSimpleDataSource down = new org.postgresql.ds.PGSimpleDataSource();
         down.setUrl("jdbc:postgresql://127.0.0.1:1/none?connectTimeout=1");
         LeaseStore store = new LeaseStore(down, Duration.ofSeconds(1));
-        ShardLease lease = new ShardLease(1, 1, null, null, 1, "a");
+        ShardLease lease = new ShardLease(1, 1, null, null, null, 1, "a");
         for (Runnable r : List.<Runnable>of(() -> store.claim(1, "a"), () -> store.complete(lease, 1, 1, 1),
-                () -> store.release(lease), () -> store.progress(1), () -> store.status(1), () -> store.start(1))) {
+                () -> store.release(lease), () -> store.progress(1), () -> store.status(1), () -> store.start(1),
+                () -> store.fail(lease, "x", 3), () -> store.failedShards(1), () -> store.retryFailed(1))) {
             assertThatThrownBy(r::run).isInstanceOf(IllegalStateException.class).hasMessageContaining("failed");
         }
     }

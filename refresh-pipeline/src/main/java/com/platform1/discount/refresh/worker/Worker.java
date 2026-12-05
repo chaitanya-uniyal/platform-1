@@ -11,17 +11,18 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
 /**
- * One worker: claim a shard, process it (every write batch renews the lease first), complete it, repeat. When nothing
- * is claimable it waits while other workers hold the remaining shards (one of them may die: its lease then expires and
- * this worker takes the shard over) and stops when every shard is completed.
+ * One worker: claim a shard, process it from its checkpoint (every write batch renews the lease and moves the
+ * checkpoint first), complete it, repeat. When nothing is claimable it waits while other workers hold the remaining
+ * shards (one of them may die: its lease then expires and this worker takes the shard over, from the checkpoint) and
+ * stops when no shard is left that it could ever take: all DONE, or the rest FAILED.
  *
  * <ul>
  *   <li>Lease lost mid-shard (it was too slow): its uncommitted batch rolled back; it drops the shard (the new owner
- *       redoes it, the writes are idempotent) and claims another.</li>
- *   <li>Write strategy no longer OLD_ONLY: it gives the lease back and stops; so will every other worker.</li>
- *   <li>Anything else: it gives the lease back (another worker retries the shard at once) and stops, so a broken
- *       worker does not keep failing shards. Bounded retries and a "failed" state come with the checkpoint table
- *       (Phase 4).</li>
+ *       continues from the checkpoint) and claims another.</li>
+ *   <li>Write strategy no longer OLD_ONLY: it releases the lease (not a failure of the shard) and stops; so will every
+ *       other worker.</li>
+ *   <li>Anything else: the attempt is recorded as a failure of the shard (PENDING again, or FAILED after
+ *       {@code maxFailures}), and this worker stops, so a broken worker does not keep failing shards.</li>
  * </ul>
  */
 public final class Worker implements Callable<Worker.Report> {
@@ -37,13 +38,15 @@ public final class Worker implements Callable<Worker.Report> {
     private final LeaseStore leases;
     private final RangeWork work;
     private final Duration pollInterval;
+    private final int maxFailures;
 
-    public Worker(String owner, long cycleId, LeaseStore leases, RangeWork work, Duration pollInterval) {
+    public Worker(String owner, long cycleId, LeaseStore leases, RangeWork work, Duration pollInterval, int maxFailures) {
         this.owner = owner;
         this.cycleId = cycleId;
         this.leases = leases;
         this.work = work;
         this.pollInterval = pollInterval;
+        this.maxFailures = maxFailures;
     }
 
     @Override
@@ -57,15 +60,24 @@ public final class Worker implements Callable<Worker.Report> {
             while (true) {
                 Optional<ShardLease> claimed = leases.claim(cycleId, owner);
                 if (claimed.isEmpty()) {
-                    if (leases.progress(cycleId).done()) {
-                        return new Report(owner, completed, lost, users, orders, "all shards completed");
+                    LeaseStore.Progress p = leases.progress(cycleId);
+                    if (p.claimable() == 0 && p.leased() == 0) {   // nothing left that anyone could take
+                        return new Report(owner, completed, lost, users, orders,
+                                p.done() ? "all shards completed" : "only FAILED shards left");
                     }
-                    Thread.sleep(pollInterval.toMillis());   // others hold the rest; wait for them or for an expiry
+                    if (p.claimable() == 0) {
+                        Thread.sleep(pollInterval.toMillis());   // others hold the rest; wait for them or an expiry
+                    }
                     continue;
                 }
                 ShardLease lease = claimed.get();
+                if (lease.lastKey() != null) {
+                    log.info("shard {} resumes after its checkpoint {} (attempt by epoch {})", lease.shardNo(),
+                            lease.lastKey(), lease.epoch());
+                }
                 try {
-                    RangeResult r = work.process(lease.startKey(), lease.endKey(), c -> leases.renew(c, lease));
+                    RangeResult r = work.process(lease.startKey(), lease.lastKey(), lease.endKey(),
+                            (c, lastKey) -> leases.renew(c, lease, lastKey));
                     if (leases.complete(lease, r.totalNanos() / 1_000_000, r.users(), r.orders())) {
                         completed++;
                         users += r.users();
@@ -84,8 +96,8 @@ public final class Worker implements Callable<Worker.Report> {
                     log.error("stopping: {}", e.getMessage());
                     return new Report(owner, completed, lost, users, orders, "refused: " + e.getMessage());
                 } catch (RuntimeException e) {
-                    leases.release(lease);
-                    log.error("stopping after a failure on shard {} (lease released for another worker)", lease.shardNo(), e);
+                    String state = leases.fail(lease, String.valueOf(e.getMessage()), maxFailures).orElse("lease lost");
+                    log.error("stopping after a failure on shard {} (now {})", lease.shardNo(), state, e);
                     return new Report(owner, completed, lost, users, orders, "failed: " + e.getMessage());
                 }
             }

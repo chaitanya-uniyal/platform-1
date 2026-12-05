@@ -14,6 +14,7 @@ import com.platform1.discount.refresh.plan.ShardPlanner;
 import com.platform1.discount.refresh.plan.UserCostReader;
 import com.platform1.discount.refresh.process.ProcessProperties;
 import com.platform1.discount.refresh.process.RangeProcessor;
+import com.platform1.discount.refresh.process.RangeResult;
 import com.platform1.discount.refresh.process.RangeWork;
 import java.sql.SQLException;
 import java.time.Clock;
@@ -55,7 +56,7 @@ class WorkerIT {
         ExecutorService pool = Executors.newFixedThreadPool(4);
         List<Future<Worker.Report>> futures = new ArrayList<>();
         for (int i = 1; i <= 4; i++) {
-            futures.add(pool.submit(new Worker("w" + i, cycle, leases, processor, Duration.ofMillis(50))));
+            futures.add(pool.submit(new Worker("w" + i, cycle, leases, processor, Duration.ofMillis(50), 3)));
         }
         List<Worker.Report> reports = new ArrayList<>();
         for (Future<Worker.Report> f : futures) {
@@ -74,7 +75,8 @@ class WorkerIT {
 
     /**
      * Slow but not dead: worker A stalls before its second batch for longer than its lease. Worker B takes the shard
-     * over and completes it. When A wakes, its batch finds the lease gone and rolls back; nothing A wrote survives.
+     * over and completes it from A's checkpoint. When A wakes, its batch finds the lease gone and rolls back: only what
+     * A committed while it held the lease (its first batch) remains.
      */
     @Test
     void aWorkerTooSlowForItsLeaseIsFencedOutAndTheTakeoverRedoesTheShard() throws Exception {
@@ -86,28 +88,56 @@ class WorkerIT {
         Worker.Report[] b = new Worker.Report[1];
         AtomicInteger aBatches = new AtomicInteger();
 
-        RangeWork slowA = (start, end, guard) -> aProcessor.process(start, end, c -> {
+        RangeWork slowA = (start, resume, end, guard) -> aProcessor.process(start, resume, end, (c, lastKey) -> {
             if (aBatches.incrementAndGet() == 2) {
                 try {
                     Thread.sleep(1_500);                               // A stalls: its lease expires
-                    b[0] = new Worker("B", cycle, oneSecond, bProcessor, Duration.ofMillis(50)).call();
+                    b[0] = new Worker("B", cycle, oneSecond, bProcessor, Duration.ofMillis(50), 3).call();
                 } catch (InterruptedException e) {
                     throw new IllegalStateException(e);
                 }
             }
-            guard.check(c);                                            // the lease check of A's 2nd batch
+            guard.check(c, lastKey);                                   // the lease check of A's 2nd batch
         });
-        Worker.Report a = new Worker("A", cycle, oneSecond, slowA, Duration.ofMillis(50)).call();
+        Worker.Report a = new Worker("A", cycle, oneSecond, slowA, Duration.ofMillis(50), 3).call();
 
         assertThat(b[0].completed()).isEqualTo(1);
-        assertThat(b[0].users()).isEqualTo(2_000);
+        assertThat(b[0].users()).isEqualTo(1_900);                    // since Phase 4: after A's checkpoint (batch 1)
         assertThat(a.completed()).isZero();
         assertThat(a.leasesLost()).isEqualTo(1);
         assertThat(a.stoppedBy()).isEqualTo("all shards completed");
         assertThat(TestPopulation.count(dataSource, "SELECT lease_epoch FROM refresh.shards WHERE cycle_id = " + cycle
                 + " AND completed_by = 'B' AND attempts = 2")).isEqualTo(2);
-        assertThat(writtenAt(A_TIME)).isZero();                       // A's first batch was rewritten by B
-        assertThat(writtenAt(B_TIME)).isEqualTo(2_000);
+        // A's committed first batch stays (B resumed after A's checkpoint); A's second batch never committed.
+        assertThat(writtenAt(A_TIME)).isEqualTo(100);
+        assertThat(writtenAt(B_TIME)).isEqualTo(1_900);
+    }
+
+    /** A worker that finishes its shard only after its lease expired must not complete it; the next claim does. */
+    @Test
+    void aShardFinishedAfterTheLeaseExpiredIsNotCompletedByTheLateWorker() throws Exception {
+        long cycle = plan(1);
+        LeaseStore leases = new LeaseStore(dataSource, Duration.ofMillis(300));
+        assertThat(leases.start(cycle)).isTrue();
+        RangeProcessor processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC));
+        AtomicInteger calls = new AtomicInteger();
+        RangeWork lateFirstTime = (start, resume, end, guard) -> {
+            RangeResult r = processor.process(start, resume, end, guard);
+            if (calls.incrementAndGet() == 1) {
+                try {
+                    Thread.sleep(400);                                 // done, but too late to complete
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            return r;
+        };
+        Worker.Report r = new Worker("late", cycle, leases, lateFirstTime, Duration.ofMillis(20), 3).call();
+
+        assertThat(r.leasesLost()).isEqualTo(1);                       // the first completion was refused
+        assertThat(r.completed()).isEqualTo(1);                        // its own second claim (epoch 2) completed
+        assertThat(TestPopulation.count(dataSource, "SELECT lease_epoch FROM refresh.shards WHERE cycle_id = " + cycle
+                + " AND state = 'DONE' AND measured_users = 0")).isEqualTo(2);   // resumed after the end: nothing left
     }
 
     @Test
@@ -119,7 +149,7 @@ class WorkerIT {
 
         long started = System.nanoTime();
         RangeWork processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC));
-        Worker.Report survivor = new Worker("survivor", cycle, leases, processor, Duration.ofMillis(50)).call();
+        Worker.Report survivor = new Worker("survivor", cycle, leases, processor, Duration.ofMillis(50), 3).call();
         long waitedMs = (System.nanoTime() - started) / 1_000_000;
 
         assertThat(survivor.completed()).isEqualTo(1);
@@ -137,10 +167,10 @@ class WorkerIT {
         TestPopulation.execute(dataSource, "UPDATE migration_settings SET setting_value = 'DUAL_OLD_PRIMARY' "
                 + "WHERE setting_key = 'entitlement-write-strategy'");
         RangeWork processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC));
-        Worker.Report r = new Worker("w", cycle, leases, processor, Duration.ofMillis(50)).call();
+        Worker.Report r = new Worker("w", cycle, leases, processor, Duration.ofMillis(50), 3).call();
 
         assertThat(r.stoppedBy()).startsWith("refused");
-        assertThat(leases.progress(cycle)).isEqualTo(new LeaseStore.Progress(4, 0, 0));   // released, nothing held
+        assertThat(leases.progress(cycle)).isEqualTo(new LeaseStore.Progress(4, 0, 0, 0, 4));   // released, nothing held
         TestPopulation.execute(dataSource, "UPDATE migration_settings SET setting_value = 'OLD_ONLY' "
                 + "WHERE setting_key = 'entitlement-write-strategy'");
     }
@@ -150,12 +180,12 @@ class WorkerIT {
         long cycle = plan(2);
         LeaseStore leases = new LeaseStore(dataSource, Duration.ofSeconds(30));
         assertThat(leases.start(cycle)).isTrue();
-        RangeWork broken = (start, end, guard) -> {
+        RangeWork broken = (start, resume, end, guard) -> {
             throw new IllegalStateException("disk on fire");
         };
-        Worker.Report r = new Worker("w", cycle, leases, broken, Duration.ofMillis(50)).call();
+        Worker.Report r = new Worker("w", cycle, leases, broken, Duration.ofMillis(50), 3).call();
         assertThat(r.stoppedBy()).isEqualTo("failed: disk on fire");
-        assertThat(leases.progress(cycle).leased()).isZero();
+        assertThat(leases.progress(cycle)).isEqualTo(new LeaseStore.Progress(2, 0, 0, 0, 2));   // one failure: PENDING
     }
 
     private long plan(int shards) {

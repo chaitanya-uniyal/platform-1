@@ -54,8 +54,9 @@ public class WorkCommand implements PipelineCommand {
     @Override
     public int run() {
         if (work.workers() < 1 || work.leaseTtl() == null || work.leaseTtl().isZero() || work.leaseTtl().isNegative()
-                || work.pollInterval() == null || work.pollInterval().isNegative()) {
-            log.error("work.workers must be >= 1, work.lease-ttl > 0 and work.poll-interval >= 0; got {}", work);
+                || work.pollInterval() == null || work.pollInterval().isNegative() || work.maxFailures() < 1) {
+            log.error("work.workers and work.max-failures must be >= 1, work.lease-ttl > 0 and work.poll-interval >= 0;"
+                    + " got {}", work);
             return USAGE;
         }
         // Each worker holds two connections while it processes a shard (the streaming read and the write batches) and
@@ -71,13 +72,18 @@ public class WorkCommand implements PipelineCommand {
                     leases.status(work.cycleId()).orElse("none"));
             return USAGE;
         }
+        if (work.retryFailed()) {
+            log.info("retry-failed: {} FAILED shards of cycle {} back to PENDING", leases.retryFailed(work.cycleId()),
+                    work.cycleId());
+        }
         RangeProcessor processor = new RangeProcessor(dataSource, process, clock);
         String processName = processId();
         long started = System.nanoTime();
         ExecutorService pool = Executors.newFixedThreadPool(work.workers(), r -> new Thread(r, "refresh-worker"));
         List<Future<Worker.Report>> futures = new ArrayList<>();
         for (int i = 1; i <= work.workers(); i++) {
-            futures.add(pool.submit(new Worker(processName + ":w" + i, work.cycleId(), leases, processor, work.pollInterval())));
+            futures.add(pool.submit(new Worker(processName + ":w" + i, work.cycleId(), leases, processor, work.pollInterval(),
+                    work.maxFailures())));
         }
         List<Worker.Report> reports = new ArrayList<>();
         try {
@@ -100,11 +106,16 @@ public class WorkCommand implements PipelineCommand {
         }
         boolean done = leases.finish(work.cycleId());
         LeaseStore.Progress p = leases.progress(work.cycleId());
+        for (LeaseStore.FailedShard f : leases.failedShards(work.cycleId())) {
+            log.error("shard {} is FAILED after {} failures: {} (fix the cause, then work --work.retry-failed=true)",
+                    f.shardNo(), f.failures(), f.lastError());
+        }
         log.info("RESULT work cycle_id={} workers={} shards_by_this_process={} users_by_this_process={} "
-                        + "leases_lost={} wall_ms={} cycle_done={} cycle_completed={}/{}",
+                        + "leases_lost={} wall_ms={} cycle_done={} cycle_completed={}/{} failed_shards={}",
                 work.cycleId(), work.workers(), reports.stream().mapToInt(Worker.Report::completed).sum(),
                 reports.stream().mapToLong(Worker.Report::users).sum(),
-                reports.stream().mapToInt(Worker.Report::leasesLost).sum(), millis, done, p.completed(), p.total());
+                reports.stream().mapToInt(Worker.Report::leasesLost).sum(), millis, done, p.completed(), p.total(),
+                p.failed());
         boolean refused = reports.stream().anyMatch(r -> r.stoppedBy().startsWith("refused"));
         return done ? OK : refused ? REFUSED : FAILED;
     }

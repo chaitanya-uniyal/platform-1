@@ -5,14 +5,15 @@ import java.sql.SQLException;
 
 /**
  * Runs first inside every write-batch transaction of a range, before the upserts, and throws to stop the range: the
- * batch is then rolled back. The worker's lease check is one (Phase 3): a batch commits only while its worker still
- * holds the shard's lease, so a worker that lost the lease cannot commit anything after the takeover.
+ * batch is then rolled back. The worker's guard renews its lease and writes the checkpoint (Phases 3 and 4): a batch
+ * commits only while its worker holds the shard, and the checkpoint commits with exactly the batch it describes.
  */
 @FunctionalInterface
 public interface BatchGuard {
 
     /** No extra check (calibration, measure-plan). */
-    BatchGuard NONE = c -> { };
+    BatchGuard NONE = (c, lastKey) -> { };
 
-    void check(Connection c) throws SQLException;
+    /** @param lastKey the last (highest) user of this batch: once it commits, the range is written up to here */
+    void check(Connection c, String lastKey) throws SQLException;
 }

@@ -40,6 +40,25 @@ class WorkCommandIT {
         assertThat(run("work", "--work.cycle-id=" + (cycle + 1))).isEqualTo(PipelineCommand.USAGE);
     }
 
+    /** The operator's path: a FAILED shard makes the run exit 1 (the rest completes); retry-failed then finishes it. */
+    @Test
+    void aFailedShardFailsTheRunAndRetryFailedFinishesTheCycle() throws SQLException {
+        long cycle = TestPopulation.count(dataSource, "SELECT max(cycle_id) FROM refresh.cycles");
+        TestPopulation.execute(dataSource, "UPDATE refresh.shards SET state = 'FAILED', failures = 3, failed_at = now(), "
+                + "last_error = 'poison row' WHERE cycle_id = " + cycle + " AND shard_no = 5");
+
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=2")).isEqualTo(PipelineCommand.FAILED);
+        assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.shards WHERE cycle_id = " + cycle
+                + " AND state = 'DONE'")).isEqualTo(TestPopulation.count(dataSource,
+                "SELECT count(*) - 1 FROM refresh.shards WHERE cycle_id = " + cycle));
+
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=2", "--work.retry-failed=true"))
+                .isEqualTo(PipelineCommand.OK);
+        assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.cycles WHERE cycle_id = " + cycle
+                + " AND status = 'DONE'")).isEqualTo(1);
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.max-failures=0")).isEqualTo(PipelineCommand.USAGE);
+    }
+
     @Test
     void badSettingsAreUsageErrorsAndADualStrategyIsRefused() throws SQLException {
         long cycle = TestPopulation.count(dataSource, "SELECT max(cycle_id) FROM refresh.cycles");

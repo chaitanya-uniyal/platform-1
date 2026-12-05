@@ -40,7 +40,7 @@ class CostCalibratorIT {
     @Test
     void recoversTheCostFormulaFromSampledRangesAndStoresIt() {
         List<String[]> processed = new ArrayList<>();
-        RangeWork exact = (start, end, guard) -> {
+        RangeWork exact = (start, resumeAfter, end, guard) -> {
             processed.add(new String[] {start, end});
             long[] uo = count(start, end);
             long micros = 800 + 25 * uo[0] + 3 * uo[1];
@@ -65,7 +65,7 @@ class CostCalibratorIT {
 
     @Test
     void aFitWithANonPositiveCoefficientIsRejectedAndNotStored() {
-        RangeWork noise = (start, end, guard) -> {
+        RangeWork noise = (start, resumeAfter, end, guard) -> {
             long[] uo = count(start, end);
             return new RangeResult(uo[0], uo[1], uo[0], 0, 0, (5_000_000 - 10 * uo[1]) * 1_000);
         };

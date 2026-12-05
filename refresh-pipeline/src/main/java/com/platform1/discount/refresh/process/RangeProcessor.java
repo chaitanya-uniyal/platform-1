@@ -46,11 +46,13 @@ public final class RangeProcessor implements RangeWork {
     }
 
     /**
-     * @param guard runs first in every write-batch transaction (the worker's lease check), before the strategy check
+     * @param resumeAfter the checkpoint: users up to and including it are already written (null = from startKey)
+     * @param guard       runs first in every write-batch transaction (the worker's lease and checkpoint), before the
+     *                    strategy check
      * @throws RefreshRefusedException if the write strategy is (or becomes) anything but OLD_ONLY
      */
     @Override
-    public RangeResult process(String startKey, String endKey, BatchGuard guard) {
+    public RangeResult process(String startKey, String resumeAfter, String endKey, BatchGuard guard) {
         long start = System.nanoTime();
         try (Connection read = dataSource.getConnection(); Connection write = dataSource.getConnection()) {
             write.setAutoCommit(false);
@@ -59,10 +61,11 @@ public final class RangeProcessor implements RangeWork {
             Batch batch = new Batch(write, guard);
             long users = 0;
             long orders = 0;
-            try (PreparedStatement q = read.prepareStatement(readSql(startKey, endKey))) {
+            String lower = resumeAfter != null ? resumeAfter : startKey;
+            try (PreparedStatement q = read.prepareStatement(readSql(startKey, resumeAfter, endKey))) {
                 int i = 1;
-                if (startKey != null) {
-                    q.setString(i++, startKey);
+                if (lower != null) {
+                    q.setString(i++, lower);
                 }
                 if (endKey != null) {
                     q.setString(i, endKey);
@@ -96,12 +99,15 @@ public final class RangeProcessor implements RangeWork {
         }
     }
 
-    /** Four fixed statements (no "? IS NULL OR" predicates, which can hide the index from a generic plan). */
-    static String readSql(String startKey, String endKey) {
-        String where = startKey == null && endKey == null ? ""
-                : startKey == null ? " WHERE user_id < ?"
-                : endKey == null ? " WHERE user_id >= ?"
-                : " WHERE user_id >= ? AND user_id < ?";
+    /**
+     * Fixed statements, one per shape of bounds (no "? IS NULL OR" predicates, which can hide the index from a generic
+     * plan). A resume reads strictly after the checkpoint ({@code >}); a fresh range from its start ({@code >=}).
+     */
+    static String readSql(String startKey, String resumeAfter, String endKey) {
+        String lower = resumeAfter != null ? "user_id > ?" : startKey != null ? "user_id >= ?" : null;
+        String upper = endKey != null ? "user_id < ?" : null;
+        String where = lower == null && upper == null ? ""
+                : " WHERE " + (lower == null ? upper : upper == null ? lower : lower + " AND " + upper);
         return "SELECT user_id, status, state_version FROM refresh.order_history" + where + " ORDER BY user_id, order_seq";
     }
 
@@ -111,6 +117,7 @@ public final class RangeProcessor implements RangeWork {
         private final BatchGuard guard;
         private final PreparedStatement upsert;
         private int pending;
+        private String lastKey;
         long written;
         long skipped;
         long nanos;
@@ -128,6 +135,7 @@ public final class RangeProcessor implements RangeWork {
             upsert.setLong(4, e.version());
             upsert.setTimestamp(5, Timestamp.from(clock.instant().truncatedTo(ChronoUnit.MICROS)));
             upsert.addBatch();
+            lastKey = e.userId();
             if (++pending >= properties.batchSize()) {
                 flush();
             }
@@ -139,7 +147,7 @@ public final class RangeProcessor implements RangeWork {
             }
             long t = System.nanoTime();
             try {
-                guard.check(c);
+                guard.check(c, lastKey);
             } catch (SQLException | RuntimeException e) {
                 c.rollback();
                 throw e;
