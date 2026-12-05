@@ -4148,6 +4148,10 @@ G = code or document read today; C = CI on GitHub.
 1. `mvn -B -pl refresh-pipeline -am verify ...` (first build of the new module): `OrderHistorySeederIT.java:[97,25]
    unreported exception java.sql.SQLException; must be caught or declared to be thrown`. A test method called the
    `count` helper without `throws SQLException`. Fixed in the test.
+2. Measuring the WAL written by the live seed: `PSQL="docker compose ... psql ..."; L0=$($PSQL -c ...)` printed
+   `(eval):1: no such file or directory: docker compose -f infra/docker-compose.yml exec -T postgres psql ...`. zsh
+   does not split an unquoted variable into words (bash does), so the whole string was taken as one command name. The
+   seed itself ran (exit 0); its WAL volume was not measured. Later commands use a shell function instead.
 
 ---
 

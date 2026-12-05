@@ -1,0 +1,94 @@
+# Initiative 3a, Phase 1: the SYNTHETIC order history (seed) and its profile
+# Date: 2026-12-05, seed started 10:19:02 IST, profile right after. Code: 4df220b (jar built in a clean git worktree)
+#   + refresh-pipeline/sql/order-history-profile.sql (committed with this file).
+# Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop (8 GB VM); postgres:16-alpine (16.16). ON BATTERY (46%),
+#   Low Power Mode off (pmset lowpowermode 0).
+# Population: the Initiative 2 seed in known_users (5,000,000 usr- users; s=1.0, 4 orders per user, 10% cancelled,
+#   730 days, random seed 20261130, as-of 2026-11-30T00:00:00Z). All data SYNTHETIC.
+#
+# Guards first, on the same database (refresh-pipeline-0.1.0-SNAPSHOT.jar, --spring.profiles.active=local):
+#   seed-orders                                   -> exit 2 "seed.as-of is required"; Flyway created schema refresh, V1
+#   seed-orders --seed.as-of=2026-12-01T00:00:00Z -> exit 3 "known_users is not this population: usr-3305345
+#                                                    registered at 2025-07-21T14:19:35.642Z, the model says ..."
+# Seed: /usr/bin/time -p java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar seed-orders \
+#         --spring.profiles.active=local --seed.as-of=2026-11-30T00:00:00Z
+#   order_history: 2007135 rows copied (522011 rows/s)
+#   order_history: 4000037 rows copied (527918 rows/s)
+#   order_history: 6000001 rows copied (521467 rows/s)
+#   order_history: 8000000 rows copied (535582 rows/s)
+#   order_history: 10000104 rows copied (548371 rows/s)
+#   order_history: 12000412 rows copied (562791 rows/s)
+#   order_history: 14007154 rows copied (559994 rows/s)
+#   order_history: 16000085 rows copied (550493 rows/s)
+#   order_history: 18028711 rows copied (532401 rows/s)
+#   order_history: 20000000 rows copied (536696 rows/s)
+#   order_history: COPY done, 20000300 rows
+#   RESULT seed-orders users=5000000 orders=20000300 replaced=0 copy_ms=37739 rows_per_s=529963 vacuum_ms=1901
+#   real 40.62
+#   user 10.87
+#   sys 0.39
+#   (exit code 0; WAL written by the seed was not measured: the psql call was wrong, see HANDBOOK I3a Phase 1 log)
+#
+# Profile: docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -f - \
+#            < refresh-pipeline/sql/order-history-profile.sql      (40.6 s wall)
+#
+Timing is off.
+== 1. Size: rows, users, storage
+ order_rows |  users  | orders_per_user 
+------------+---------+-----------------
+   20000300 | 5000000 |            4.00
+
+  heap   | indexes |  total  | total_bytes_per_row 
+---------+---------+---------+---------------------
+ 1323 MB | 602 MB  | 1925 MB |               100.9
+
+== 2. Orders per user (the work of one user in a refresh is reading these rows)
+SELECT 5000000
+ p50 | p90 | p99 | p999 |  max   
+-----+-----+-----+------+--------
+   2 |   3 |  20 |  188 | 937375
+
+  status   |   rows   |  pct  
+-----------+----------+-------
+ CANCELLED |  1999215 | 10.00
+ PLACED    | 18001085 | 90.00
+
+== 3. Concentration: share of all order rows held by the users with the most orders
+ top_pct_of_users | pct_of_order_rows 
+------------------+-------------------
+            0.001 |             21.09
+             0.01 |             31.84
+              0.1 |             42.65
+              1.0 |             53.67
+             10.0 |             66.72
+             50.0 |             87.46
+
+== 4. The five heaviest users
+   user_id   | orders | pct_of_all_rows 
+-------------+--------+-----------------
+ usr-0000001 | 937375 |            4.69
+ usr-3090172 | 468687 |            2.34
+ usr-1180343 | 312458 |            1.56
+ usr-4270514 | 234344 |            1.17
+ usr-2360685 | 187476 |            0.94
+
+== 5. Equal user counts are not equal work: users split by user_id into N ranges of equal user count
+   (rows per range: the smallest, the median, the largest, and largest / median)
+ ranges | min_rows | median_rows | max_rows | max_over_median 
+--------+----------+-------------+----------+-----------------
+     16 |  1087161 |     1169207 |  2031257 |            1.74
+    100 |   152405 |      169520 |  1093568 |            6.45
+   1000 |    12908 |       14863 |   951886 |           64.04
+
+== 6. Does the history reproduce entitlements? (history-implied eligibility, tier, version vs the stored row)
+   Tier thresholds as RepeatTiers (migration-core): NONE 0, BRONZE 1-2, SILVER 3-9, GOLD 10+.
+              comparison              |  users  
+--------------------------------------+---------
+ equal                                | 4948945
+ stored row is NEWER than the history |   51055
+
+   Entitlement rows with no order history (not usr- users: other seeds and drill rows):
+ prefix |  rows  
+--------+--------
+ lt     | 599962
+
