@@ -11,10 +11,14 @@ import org.slf4j.LoggerFactory;
  * <pre>
  *   every window (adjust-every) with at least min-sample-rows rows written:
  *     latency = time the store took for the window's upserts and commits / rows written   (µs per row)
- *     latency &gt; target  →  rate = max(floor, rate × decrease-factor)      slow down fast
- *     otherwise          →  rate = min(cap,   rate + increase-rows-per-second)   speed up slowly
- *   fewer rows: no decision (too little evidence)
+ *     latency &gt; target in cut-after-windows windows in a row  →  rate = max(floor, rate × decrease-factor)
+ *     latency &gt; target, fewer windows in a row so far        →  hold
+ *     otherwise                                                →  rate = min(cap, rate + increase-rows-per-second)
+ *   fewer rows: no decision (too little evidence), and the run of slow windows is not broken
  * </pre>
+ * The run of windows matters (Phase 6, first experiment): on a healthy store single one-second windows reach 3x the
+ * target (a commit that waits on a flush) without readers noticing; cutting on each of them made a cycle 19% longer
+ * for nothing.
  * The rate starts at the cap: the cap is what the operator accepts on a healthy store, and the first window
  * (adjust-every) cuts it if the store is not healthy. One instance per process, shared by its workers.
  *
@@ -38,6 +42,7 @@ public final class AdaptiveThrottle implements WriteThrottle {
     private double rate;
     private double lowest;
     private int decreases;
+    private int slowWindows;
     private long waitedNanos;
     private long windowStart;
     private long windowRows;
@@ -89,18 +94,27 @@ public final class AdaptiveThrottle implements WriteThrottle {
     private void decide() {
         statusRows += windowRows;
         statusWriteNanos += windowWriteNanos;
+        if (windowRows > 0 && log.isDebugEnabled()) {
+            log.debug("throttle window: rate {} rows/s, {} rows written at {} us/row", (int) rate, windowRows,
+                    String.format("%.1f", windowWriteNanos / 1_000.0 / windowRows));
+        }
         if (properties.adaptive() && windowRows >= properties.minSampleRows()) {
             double micros = windowWriteNanos / 1_000.0 / windowRows;
-            if (micros > properties.targetMicrosPerRow()) {
+            if (micros <= properties.targetMicrosPerRow()) {
+                slowWindows = 0;
+                if (rate < properties.maxRowsPerSecond()) {
+                    setRate(Math.min(properties.maxRowsPerSecond(), rate + properties.increaseRowsPerSecond()));
+                }
+            } else if (++slowWindows >= properties.cutAfterWindows()) {
+                slowWindows = 0;
                 double cut = Math.max(properties.minRowsPerSecond(), rate * properties.decreaseFactor());
                 if (cut < rate) {
-                    log.info("throttle cut {} -> {} rows/s: {} rows written at {} us/row (target {})", (int) rate,
-                            (int) cut, windowRows, String.format("%.1f", micros), properties.targetMicrosPerRow());
+                    log.info("throttle cut {} -> {} rows/s: {} windows in a row above {} us/row, the last {} rows at "
+                                    + "{} us/row", (int) rate, (int) cut, properties.cutAfterWindows(),
+                            properties.targetMicrosPerRow(), windowRows, String.format("%.1f", micros));
                     setRate(cut);
                     decreases++;
                 }
-            } else if (rate < properties.maxRowsPerSecond()) {
-                setRate(Math.min(properties.maxRowsPerSecond(), rate + properties.increaseRowsPerSecond()));
             }
         }
         if (++windows % WINDOWS_PER_STATUS == 0) {

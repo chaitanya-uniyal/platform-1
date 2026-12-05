@@ -16,11 +16,13 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param increaseRowsPerSecond added to the rate after a window at or below the target, up to the cap
  * @param adjustEvery           the length of a window: one decision per window
  * @param minSampleRows         a window with fewer rows written decides nothing (too little evidence)
+ * @param cutAfterWindows       consecutive windows above the target before a cut: a SUSTAINED rise, not one slow
+ *                              second (counting starts again after each cut)
  */
 @ConfigurationProperties("throttle")
 public record ThrottleProperties(int maxRowsPerSecond, int minRowsPerSecond, boolean adaptive, double targetMicrosPerRow,
                                  double decreaseFactor, int increaseRowsPerSecond, Duration adjustEvery,
-                                 int minSampleRows) {
+                                 int minSampleRows, int cutAfterWindows) {
 
     public ThrottleProperties {
         if (minRowsPerSecond < 1 || maxRowsPerSecond < minRowsPerSecond) {
@@ -33,8 +35,9 @@ public record ThrottleProperties(int maxRowsPerSecond, int minRowsPerSecond, boo
         if (!(decreaseFactor > 0 && decreaseFactor < 1)) {
             throw new IllegalArgumentException("throttle.decrease-factor must be between 0 and 1, was " + decreaseFactor);
         }
-        if (increaseRowsPerSecond < 1 || minSampleRows < 1) {
-            throw new IllegalArgumentException("throttle.increase-rows-per-second and throttle.min-sample-rows must be >= 1");
+        if (increaseRowsPerSecond < 1 || minSampleRows < 1 || cutAfterWindows < 1) {
+            throw new IllegalArgumentException("throttle.increase-rows-per-second, throttle.min-sample-rows and "
+                    + "throttle.cut-after-windows must be >= 1");
         }
         if (adjustEvery == null || adjustEvery.isZero() || adjustEvery.isNegative()) {
             throw new IllegalArgumentException("throttle.adjust-every must be > 0, was " + adjustEvery);

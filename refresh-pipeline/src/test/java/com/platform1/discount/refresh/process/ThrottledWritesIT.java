@@ -85,7 +85,7 @@ class ThrottledWritesIT {
     void aFixedRateHoldsTheRangeToThatRate() throws SQLException {
         TestPopulation.seed(dataSource, POPULATION, false);
         AdaptiveThrottle throttle = new AdaptiveThrottle(
-                new ThrottleProperties(4_000, 4_000, false, 200, 0.5, 1_000, Duration.ofSeconds(1), 500));
+                new ThrottleProperties(4_000, 4_000, false, 200, 0.5, 1_000, Duration.ofSeconds(1), 500, 1));
 
         long t0 = System.nanoTime();
         RangeResult r = processor(throttle, 9).process(null, null);

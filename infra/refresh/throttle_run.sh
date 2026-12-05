@@ -5,7 +5,8 @@
 # 20 s (the idle window), runs the cycle with <workers> workers and the extra work args (for example
 # --throttle.max-rows-per-second=20000), and reports read latency before / during / after the cycle and per 10 s
 # during it, with the cycle's RESULT line, WAL and the throttle's rate changes. <probe-seconds> must cover 20 s + the
-# cycle; the script says so if it did not. Output: infra/refresh/results/ (git-ignored).
+# cycle; the script says so if it did not. SLOW_STORE="<delay-s> <duration-s> <cpus>" limits the postgres container's
+# CPUs during the cycle (slow_store.sh). Output: infra/refresh/results/ (git-ignored).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd); out=$here/results; mkdir -p "$out"
 JAR=${JAR:-$root/refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar}
@@ -25,9 +26,16 @@ probe=$!
 sleep 20
 B=$(stats); echo "BEFORE lsn|ins|upd|hot_upd|dead = $B"
 t0=$(now_)
+slow=
+if [ -n "${SLOW_STORE:-}" ]; then   # SLOW_STORE="<delay-s> <duration-s> <cpus>": a degraded store during the cycle
+  # shellcheck disable=SC2086
+  "$here/slow_store.sh" $SLOW_STORE > "$out/throttle_${name}_slow.log" 2>&1 &
+  slow=$!
+fi
 "$JAVA_HOME/bin/java" -jar "$JAR" work --work.cycle-id="$cycle" --work.workers="$workers" --spring.profiles.active=local "$@" \
   > "$out/throttle_${name}_work.log" 2>&1; echo "exit=$?"
 t1=$(now_)
+[ -n "$slow" ] && { wait "$slow"; cat "$out/throttle_${name}_slow.log"; }
 A=$(stats); echo "AFTER  lsn|ins|upd|hot_upd|dead = $A"
 wait $probe
 grep -h 'RESULT' "$out/throttle_${name}_work.log" | sed -E 's/^.*RESULT/RESULT/'
@@ -36,13 +44,18 @@ psql_ "SELECT 'rows stamped with cycle $cycle: ' || count(*) FROM entitlements W
 psql_ "SELECT 'cycle ' || status || ' in ' || round(extract(epoch FROM finished_at - started_at)::numeric, 1) || ' s' FROM refresh.cycles WHERE cycle_id = $cycle"
 grep -h -E 'throttle' "$out/throttle_${name}_work.log" | sed -E 's/^[^ ]* //' | head -60
 docker exec $C sh -c "cat /tmp/thr_$name*" > "$out/throttle_${name}_probe.log"
-python3 - "$out/throttle_${name}_probe.log" "$t0" "$t1" "$name" <<'PY'
-import sys
+python3 - "$out/throttle_${name}_probe.log" "$t0" "$t1" "$name" "$out/throttle_${name}_slow.log" <<'PY'
+import os, re, sys
 rows = []
 for line in open(sys.argv[1]):
     f = line.split()
     rows.append((int(f[4]) + int(f[5]) / 1e6, int(f[2]) / 1000.0))   # completion time (s), latency (ms)
 t0, t1, name = float(sys.argv[2]), float(sys.argv[3]), sys.argv[4]
+if os.path.exists(sys.argv[5]) and os.path.getmtime(sys.argv[5]) >= t0 - 5:
+    for line in open(sys.argv[5]):
+        m = re.match(r"SLOW_STORE (.*) at ([0-9.]+)", line)
+        if m:
+            print("SLOW_STORE %s at %.1f s into the cycle" % (m.group(1), float(m.group(2)) - t0))
 def show(label, lat):
     if not lat:
         print("PROBE %s %-8s reads=0" % (name, label)); return

@@ -16,7 +16,12 @@ class AdaptiveThrottleTest {
     private final AtomicLong slept = new AtomicLong();
 
     private AdaptiveThrottle throttle(boolean adaptive) {
-        ThrottleProperties p = new ThrottleProperties(10_000, 1_000, adaptive, 200, 0.5, 1_000, Duration.ofSeconds(1), 500);
+        return throttle(adaptive, 1);
+    }
+
+    private AdaptiveThrottle throttle(boolean adaptive, int cutAfterWindows) {
+        ThrottleProperties p = new ThrottleProperties(10_000, 1_000, adaptive, 200, 0.5, 1_000, Duration.ofSeconds(1), 500,
+                cutAfterWindows);
         return new AdaptiveThrottle(p, new TokenBucket(1, now::get, slept::addAndGet), now::get);
     }
 
@@ -89,6 +94,30 @@ class AdaptiveThrottleTest {
         now.addAndGet(SECOND);
         t.record(1_000, 1_000 * 900_000L);
         assertThat(t.rate()).isEqualTo(5_000);
+    }
+
+    /** Phase 6: one slow second on a healthy store is not a reason to slow down; a sustained rise is. */
+    @Test
+    void withCutAfterTwoOnlyTwoSlowWindowsInARowCut() {
+        AdaptiveThrottle t = throttle(true, 2);
+
+        window(t, 5_000, 600);
+        assertThat(t.rate()).isEqualTo(10_000);                      // one slow window: hold
+        window(t, 5_000, 100);
+        window(t, 5_000, 600);
+        assertThat(t.rate()).isEqualTo(10_000);                      // the healthy window in between reset the run
+        window(t, 100, 100);                                         // too few rows: decides nothing, breaks nothing
+        window(t, 5_000, 600);
+        assertThat(t.rate()).isEqualTo(5_000);                       // two slow windows in a row: cut
+        window(t, 5_000, 600);
+        assertThat(t.rate()).isEqualTo(5_000);                       // the count starts again after a cut
+        window(t, 5_000, 600);
+        assertThat(t.rate()).isEqualTo(2_500);
+
+        window(t, 5_000, 600);
+        window(t, 5_000, 100);
+        assertThat(t.rate()).isEqualTo(3_500);                       // a slow window that cut nothing does not stop
+        assertThat(t.summary().decreases()).isEqualTo(2);            // the increase after a healthy one
     }
 
     @Test
