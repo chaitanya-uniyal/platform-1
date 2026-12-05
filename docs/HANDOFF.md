@@ -1,12 +1,9 @@
 # Handoff
 
-**Status (2026-12-05, 21:15 IST):** Initiatives 1 and 2 are done (with their audits, study books and interview guides).
-**Initiative 3a, Phases 1-7 are done** (order histories and the old job; the cost-based shard planner; the worker
-pool with leases; the checkpoint table; idempotent writes stamped with `cycle_id`; the write throttle with backpressure;
-failure testing with a no-gaps/no-duplicates verifier, all measured). **Waiting for the user's "go"** before Phase 8
-(capacity model: throughput at real scale, extrapolated to 100 million users, labelled as an extrapolation, the first
-bottleneck). Phase 8 is the last of 3a: it closes Initiative 3a (retrospective). Ask before the stretch modules 3b and
-3c. Initiative 4 comes after 3a.
+**Status (2026-12-06, 00:45 IST):** Initiatives 1, 2 and **3a are done** (3a Phases 1-8 and its retrospective in
+`docs/HANDBOOK.md`). **Waiting for the user** before anything else: the stretch modules 3b (repeat-buyer scoring) and
+3c (Kafka-to-lake ingestion) need the user's explicit yes; otherwise Initiative 4 comes next (also after the user's
+"go"). Do not start either without it.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
@@ -14,7 +11,8 @@ the "Initiative 1 completion audit"; Initiative 3a sections after the "Initiativ
 issues last). Data: `docs/data/` (`i3a-phase-7-*` for the latest phase).
 Study books: `docs/initiative-1-notes/` and `docs/initiative-2-notes/` (each rebuilt by its `build.sh`).
 Interview guides: `docs/initiative-1-interview-guide/` and `docs/initiative-2-interview-guide/` (each rebuilt and
-checked by its `build.sh`; no code names, every number traceable).
+checked by its `build.sh`; no code names, every number traceable). Initiative 3a has no study book or interview guide
+yet (the earlier ones were made at the user's request after each initiative; ask).
 
 **Initiative 3a so far** (HANDBOOK section "Initiative 3a, Phase 1", its narrative-to-phase map, data files
 `docs/data/i3a-phase-1-*`):
@@ -49,13 +47,24 @@ checked by its `build.sh`; no code names, every number traceable).
   `pg_stat_user_tables` also counts rolled-back writes); `worker/SessionTimeoutDataSource` (every work session:
   `idle_in_transaction_session_timeout` = lease ttl, the fix for a worker frozen inside its batch); `Worker` treats an
   error after the lease is gone as a lost lease. `FailureIT` (audit trigger, 4 tests). Local DB: cycles 37-45 DONE.
-- Open items: no cache eviction (decided: TTL-bounded); the read-side ceiling at about 2 workers, reads not paced (an
-  unchanged cycle raises read p99 2.0 -> 11.2 ms) and planning time at scale (Phase 8); alerting on FAILED shards
-  (Phase 8); throttle cap per process; postgres `/dev/shm` 64 MB (manual VACUUM: `SET
+- Phase 8: `metrics/` (`MetricsEndpoint` on 9466, `WorkMetrics`, `WorkTelemetry`, `CycleOutcome` +
+  `OutcomePusher` to a Pushgateway at every work exit), `worker/WorkerEvents`; refresh Flyway V6 (`cycles.mode`
+  WRITE|DRY_RUN, `cycles.from_key/to_key`, `shards.changed_rows` added by the lease renewal in each batch);
+  `plan --plan.dry-run=true`, `--plan.from-key/--plan.to-key` (`plan/KeyRange`); `work.workers` default 2 (was 8).
+  infra: `pushgateway` service (profile load), Prometheus jobs `refresh-work` (9466/9467) and `pushgateway`, alerts
+  `RefreshShardsFailed`/`RefreshCycleNearInterval`/`RefreshCycleOverdue` (+ promtool tests), dashboard
+  `refresh-pipeline.json`. Scripts `rollout_run.sh`, `capacity_run.sh` (`IN_DOCKER=1`, `STORE_CPUSET=`),
+  `alert_drill.sh`, `verify_sample.sql`, `extrapolate.py`. Data `docs/data/i3a-phase-8-*`. KEY FINDING: the postgres
+  container is pinned to `cpuset 1-2` (2 cores) by `infra/docker-compose.yml` since I1 Phase 8; that, not page
+  writes, was the "2 workers" ceiling. Compose was left unchanged on purpose (comparability); `docker update
+  --cpuset-cpus` is used per series and restored.
+- Open items: no cache eviction (decided: TTL-bounded); readers' harm during an unchanged cycle (cause [UNVERIFIED];
+  more store cores did not help); planning time at scale; the extrapolation assumes data in memory; the throttle cap
+  was tuned on the 2-core store and is per process; postgres `/dev/shm` 64 MB (manual VACUUM: `SET
   max_parallel_maintenance_workers = 0`).
 
-**State of the code** (last full `mvn -B clean verify` at e7c5ce7 in a clean worktree, 2026-12-03: 0 failures; see the
-HANDBOOK status line for counts and coverage):
+**State of the code** (last full `mvn -B clean verify` at e0091cf in a clean worktree, 2026-12-06 00:31 IST, 9 min 17 s:
+0 failures; refresh-pipeline 67 / 71, 96.12% / 93.97%; see the HANDBOOK status line for every module):
 - `migration-core`: `EntitlementRow` (IllegalArgumentException for every invalid row), `RowComparison` (6 classes incl.
   `INVALID_IN_NEW`), `ScyllaEntitlementStore` (`find(userId, timeout)`), CQL V1-V3 (V3: backfill safe point), the
   migrator (idempotent `ALTER TABLE ks.t ADD (...)`).
@@ -77,19 +86,17 @@ HANDBOOK status line for counts and coverage):
 <new-run-name>` (never edit a script while bash runs it; a run name must be new: event IDs are deduplicated). Drills
 start from and return to the baseline switches and restore them on failure (drills 2, 4 and 5).
 
-**Local stack** (2026-12-05): postgres (5,599,962 SYNTHETIC entitlement rows, Flyway V15; schema `refresh` V1 with
-20,000,300 SYNTHETIC orders and V2 plan tables; `entitlements` bloated by the old-job, calibrate and measure-plan
-runs (all rewrite `updated_at`), autovacuum handles it; event
-versions up to 93,017,004: later events use `max(version) + 1`; snapshot 1 recorded by drill 5, kept until
-2027-01-02, backs no deletion), ScyllaDB (CQL V3; equal to PostgreSQL EXCEPT `updated_at` on about 4.9 million rows
-the refresh runs rewrote under OLD_ONLY: run a backfill or reconcile before any I2 drill or parity scan), redis,
-dragonfly, kafka, prometheus, grafana running; app and toxiproxy stopped. The postgres container carries
-`--cpus 10` (= all 10 CPUs of the Docker VM) since the I3a Phase 6 experiments: `docker update --cpus 0` cannot remove a
-limit; only recreating the container (`docker compose -f infra/docker-compose.yml up -d --force-recreate postgres`, data
-kept in the volume) returns it to "no limit". The I3a Phase 6 runs made about 39.6 million entitlement row updates (13 rule changes and their repairing cycles; the cycles set updated_at), so ScyllaDB is further behind (still OLD_ONLY). Baseline switches: OLD_ONLY,
-new-store-reads 0% shadow off, cache-writes REDIS_ONLY. Tombstones exist for stray IDs `drill-*`,
-`drill8-*-stray-*` (never reuse). Never `down -v`. Do not commit the user's `.vscode/settings.json`. The laptop ran
-on battery for the I3a Phase 1 measurements (recorded in the data files).
+**Local stack** (2026-12-06): postgres (5,599,962 SYNTHETIC entitlement rows, Flyway V16; schema `refresh` V6 with
+20,000,300 SYNTHETIC orders; cycles 1-95, all DONE; entitlements equal the history again except the 50,999 rows newer
+than it, after cycle 95; event versions up to 93,017,004: later events use `max(version) + 1`; snapshot 1 recorded by
+drill 5, kept until 2027-01-02, backs no deletion), ScyllaDB (CQL V3; far behind PostgreSQL in `updated_at` after the
+refresh runs under OLD_ONLY: run a backfill or reconcile before any I2 drill or parity scan), redis, dragonfly, kafka,
+prometheus (reloaded with the refresh jobs and rules), grafana, pushgateway running; app and toxiproxy stopped.
+Postgres is `cpuset 1-2` (restored after every Phase 8 series) with `--cpus 10` (a quota only); `docker update --cpus 0`
+cannot remove a quota: only recreating the container (`docker compose -f infra/docker-compose.yml up -d
+--force-recreate postgres`, data kept in the volume) does. Baseline switches: OLD_ONLY, new-store-reads 0% shadow off,
+cache-writes REDIS_ONLY. Tombstones exist for stray IDs `drill-*`, `drill8-*-stray-*` (never reuse). Never `down -v`.
+Do not commit the user's `.vscode/settings.json`. Phase 8 ran on battery (recorded in the data files).
 
 **Rebuilding a book:** `build.sh` re-stamps the PDF, so its bytes change on every run; if nothing else changed,
 restore it with `git checkout -- <pdf>`. Never `pgrep -f` for a drill from a loop whose own command line contains the
@@ -99,37 +106,13 @@ same text (it matches itself and never ends).
 drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
 while a drill runs (8 GB Docker VM).
 
-**Next action:** the user said "go" for Phase 8 on 2026-12-05; the session handed off at the context limit before
-starting it (no Phase 8 code or HANDBOOK section yet). Start Phase 8 of 3a directly (no new "go" needed): add its
-HANDBOOK section with a `> WORK IN PROGRESS` marker (before "## Glossary", as for Phases 5-7) and follow the loop.
-Scope (`docs/PLAN.md` step 8 plus what earlier phases deferred, HANDBOOK narrative-to-phase map and Open issues):
-1. **Metrics and dashboard.** A `/metrics` endpoint for `work` (copy the pattern of migration-toolkit's
-   `metrics/MetricsEndpoint`: JDK HttpServer, Micrometer Prometheus registry, port 9466 so it does not clash with the
-   toolkit's 9464/9465; a new dependency set needs a decisions-table row): shards by state, users and rows written,
-   throttle rate, cuts, waits, leases lost. Prometheus job (`infra/prometheus/prometheus.yml`, host.docker.internal),
-   an alert on FAILED shards (`infra/prometheus/rules.yml` + `rules_test.yml`, promtool), a Grafana dashboard
-   (`infra/grafana/dashboards/`). The runtime TREND across cycles lives in `refresh.cycles` (started_at, finished_at):
-   only a Prometheus datasource is provisioned today; either add a PostgreSQL datasource for that panel or record the
-   last cycle's duration in a metric while `work` runs (decide, record why).
-2. **Dry run** (`work --work.dry-run=true` or a `dry-run` command: compute, compare with the current rows, write
-   nothing but the leases/checkpoints and a per-shard "would change" count). Compare with the old job: run `old-job`
-   (about 140 s, rewrites every row's updated_at, 3.3 GB WAL), then a dry run must find 0 rows to change. A small
-   slice before everyone (plan bounds such as `--plan.from-key/--plan.to-key`; `verify_cycle.sql`'s tiling check
-   assumes a full key space). The old job stays as the fallback (runbook).
-3. **Capacity model.** Measure at real scale (5,000,000 users, 20,000,300 orders): planning time (Phase 2: 15.7-16.3 s
-   for the counts, about 5 min at 100 million), an unchanged cycle and a 25% rule-change cycle vs workers (1/2/4/8)
-   and vs the throttle; where the time goes (`wait_sample.sh`, postgres CPU, JVM CPU) to settle the [UNVERIFIED]
-   read-side ceiling at about 2 workers; read harm per worker count (`throttle_run.sh`, the unchanged cycle raised read
-   p99 2.0 -> 11.2 ms with 8 workers). Extrapolate to 100 million users (x20), LABELLED AS AN EXTRAPOLATION every time,
-   name the first bottleneck (candidates: the store's write rate under the throttle cap; the read side; planning time;
-   the full output check). Record every assumption.
-4. **Runbook** as a HANDBOOK subsection (only the four doc files may exist): start a cycle, watch it, a FAILED shard
-   (`--work.retry-failed=true`), a stuck shard, fall back to the old job, verify (`verify_cycle.sql`, sampled at scale).
-5. Close Phase 8 (all fixed subheadings), then the **Initiative 3a retrospective** at the end of its phases (CLAUDE.md),
-   then STOP and ask the user before the stretch modules 3b and 3c (or Initiative 4).
-Experiment set-up that works: a 25% SYNTHETIC rule change (`rule_change.sql`, about 30-96 s) + `VACUUM` with
-`SET max_parallel_maintenance_workers = 0`; jars built in a clean git worktree; scripts run from a scratchpad copy
-(never edit a script bash is running); no Testcontainers while an experiment runs.
+**Next action:** none until the user answers. Initiative 3a closed at 5fb0286 (+ this handoff); the user was asked
+whether to build the stretch modules 3b and 3c or go to Initiative 4. For 3b/3c, read their sections in `docs/PLAN.md`
+(Initiative 3) and follow CLAUDE.md's loop with a new HANDBOOK section per phase. For Initiative 4, read its section
+(scenarios a-g) the same way.
+Experiment practice that worked in 3a: jars built in a clean git worktree; scripts run from a scratchpad copy (never
+edit a script bash is running); no Testcontainers while an experiment runs; separate each resource when explaining a
+plateau (`capacity_run.sh IN_DOCKER=1`, `STORE_CPUSET=`).
 
 **Run and test.**
 ```
