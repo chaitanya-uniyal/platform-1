@@ -1,6 +1,6 @@
 # Handoff
 
-**Status (2026-12-05, evening):** Initiatives 1 and 2 are done (with their audits, study books and interview guides).
+**Status (2026-12-05, 21:15 IST):** Initiatives 1 and 2 are done (with their audits, study books and interview guides).
 **Initiative 3a, Phases 1-7 are done** (order histories and the old job; the cost-based shard planner; the worker
 pool with leases; the checkpoint table; idempotent writes stamped with `cycle_id`; the write throttle with backpressure;
 failure testing with a no-gaps/no-duplicates verifier, all measured). **Waiting for the user's "go"** before Phase 8
@@ -99,13 +99,37 @@ same text (it matches itself and never ends).
 drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
 while a drill runs (8 GB Docker VM).
 
-**Next action:** wait for "go". On "go": Phase 8 of 3a (`docs/PLAN.md` "What you build" step 8: measure throughput
-at real scale, extrapolate to 100 million users, label it as an extrapolation, name the first bottleneck). Also owed
-to Phase 8 by earlier phases (HANDBOOK narrative-to-phase map and Open issues): the dry-run mode compared with the old
-job's output, a small slice then everyone, the runbook, the runtime-trend dashboard (the pipeline's metrics endpoint),
-alerting on FAILED shards, planning time at scale, the read-side ceiling at about 2 workers (reads not paced), and a
-sampled output check instead of the full `verify_cycle.sql` at scale. Then close Initiative 3a with its retrospective
-(and ask before 3b / 3c). Add the Phase 8 HANDBOOK section with a `> WORK IN PROGRESS` marker and follow the loop.
+**Next action:** the user said "go" for Phase 8 on 2026-12-05; the session handed off at the context limit before
+starting it (no Phase 8 code or HANDBOOK section yet). Start Phase 8 of 3a directly (no new "go" needed): add its
+HANDBOOK section with a `> WORK IN PROGRESS` marker (before "## Glossary", as for Phases 5-7) and follow the loop.
+Scope (`docs/PLAN.md` step 8 plus what earlier phases deferred, HANDBOOK narrative-to-phase map and Open issues):
+1. **Metrics and dashboard.** A `/metrics` endpoint for `work` (copy the pattern of migration-toolkit's
+   `metrics/MetricsEndpoint`: JDK HttpServer, Micrometer Prometheus registry, port 9466 so it does not clash with the
+   toolkit's 9464/9465; a new dependency set needs a decisions-table row): shards by state, users and rows written,
+   throttle rate, cuts, waits, leases lost. Prometheus job (`infra/prometheus/prometheus.yml`, host.docker.internal),
+   an alert on FAILED shards (`infra/prometheus/rules.yml` + `rules_test.yml`, promtool), a Grafana dashboard
+   (`infra/grafana/dashboards/`). The runtime TREND across cycles lives in `refresh.cycles` (started_at, finished_at):
+   only a Prometheus datasource is provisioned today; either add a PostgreSQL datasource for that panel or record the
+   last cycle's duration in a metric while `work` runs (decide, record why).
+2. **Dry run** (`work --work.dry-run=true` or a `dry-run` command: compute, compare with the current rows, write
+   nothing but the leases/checkpoints and a per-shard "would change" count). Compare with the old job: run `old-job`
+   (about 140 s, rewrites every row's updated_at, 3.3 GB WAL), then a dry run must find 0 rows to change. A small
+   slice before everyone (plan bounds such as `--plan.from-key/--plan.to-key`; `verify_cycle.sql`'s tiling check
+   assumes a full key space). The old job stays as the fallback (runbook).
+3. **Capacity model.** Measure at real scale (5,000,000 users, 20,000,300 orders): planning time (Phase 2: 15.7-16.3 s
+   for the counts, about 5 min at 100 million), an unchanged cycle and a 25% rule-change cycle vs workers (1/2/4/8)
+   and vs the throttle; where the time goes (`wait_sample.sh`, postgres CPU, JVM CPU) to settle the [UNVERIFIED]
+   read-side ceiling at about 2 workers; read harm per worker count (`throttle_run.sh`, the unchanged cycle raised read
+   p99 2.0 -> 11.2 ms with 8 workers). Extrapolate to 100 million users (x20), LABELLED AS AN EXTRAPOLATION every time,
+   name the first bottleneck (candidates: the store's write rate under the throttle cap; the read side; planning time;
+   the full output check). Record every assumption.
+4. **Runbook** as a HANDBOOK subsection (only the four doc files may exist): start a cycle, watch it, a FAILED shard
+   (`--work.retry-failed=true`), a stuck shard, fall back to the old job, verify (`verify_cycle.sql`, sampled at scale).
+5. Close Phase 8 (all fixed subheadings), then the **Initiative 3a retrospective** at the end of its phases (CLAUDE.md),
+   then STOP and ask the user before the stretch modules 3b and 3c (or Initiative 4).
+Experiment set-up that works: a 25% SYNTHETIC rule change (`rule_change.sql`, about 30-96 s) + `VACUUM` with
+`SET max_parallel_maintenance_workers = 0`; jars built in a clean git worktree; scripts run from a scratchpad copy
+(never edit a script bash is running); no Testcontainers while an experiment runs.
 
 **Run and test.**
 ```
