@@ -69,6 +69,7 @@ public final class RangeProcessor implements RangeWork {
     private final Clock clock;
     private final long cycleId;
     private final WriteThrottle throttle;
+    private final boolean dryRun;
 
     /** Unpaced ({@link WriteThrottle#NONE}): calibration and measure-plan measure the store's full-speed cost. */
     public RangeProcessor(DataSource dataSource, ProcessProperties properties, Clock clock, long cycleId) {
@@ -81,6 +82,17 @@ public final class RangeProcessor implements RangeWork {
      */
     public RangeProcessor(DataSource dataSource, ProcessProperties properties, Clock clock, long cycleId,
                           WriteThrottle throttle) {
+        this(dataSource, properties, clock, cycleId, throttle, false);
+    }
+
+    /**
+     * @param dryRun compute and compare every user, write none (I3a Phase 8): a batch still runs the guard (lease and
+     *               checkpoint, so a dry run resumes and is fenced like a real one) but takes no throttle permit, does
+     *               not check the write strategy (it writes nothing) and sends no upsert; {@link RangeResult#written()}
+     *               counts the rows that WOULD change
+     */
+    public RangeProcessor(DataSource dataSource, ProcessProperties properties, Clock clock, long cycleId,
+                          WriteThrottle throttle, boolean dryRun) {
         if (cycleId < 0) {
             throw new IllegalArgumentException("cycleId must be >= 0, was " + cycleId);
         }
@@ -89,6 +101,7 @@ public final class RangeProcessor implements RangeWork {
         this.clock = clock;
         this.cycleId = cycleId;
         this.throttle = throttle;
+        this.dryRun = dryRun;
     }
 
     /**
@@ -203,14 +216,22 @@ public final class RangeProcessor implements RangeWork {
                     changing.add(e);
                 }
             }
-            if (!changing.isEmpty()) {
+            if (!changing.isEmpty() && !dryRun) {
                 throttleNanos += throttle.acquire(changing.size());
             }
             try {
-                guard.check(c, pending.get(pending.size() - 1).userId());
+                guard.check(c, pending.get(pending.size() - 1).userId(), changing.size());
             } catch (SQLException | RuntimeException e) {
                 c.rollback();
                 throw e;
+            }
+            if (dryRun) {
+                c.commit();   // the guard's lease renewal and checkpoint; no entitlement is touched
+                written += changing.size();
+                skipped += pending.size() - changing.size();
+                pending.clear();
+                nanos += System.nanoTime() - t;
+                return;
             }
             try (PreparedStatement s = c.prepareStatement(STRATEGY_SQL); ResultSet rs = s.executeQuery()) {
                 String strategy = rs.next() ? rs.getString(1) : null;

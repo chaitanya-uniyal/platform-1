@@ -16,4 +16,12 @@ public interface BatchGuard {
 
     /** @param lastKey the last (highest) user of this batch: once it commits, the range is written up to here */
     void check(Connection c, String lastKey) throws SQLException;
+
+    /**
+     * What a batch calls (I3a Phase 8): also tells the guard how many rows the batch changes (in a dry run: would
+     * change), so a worker can count them in the same transaction as its checkpoint. By default the count is ignored.
+     */
+    default void check(Connection c, String lastKey, long changedRows) throws SQLException {
+        check(c, lastKey);
+    }
 }

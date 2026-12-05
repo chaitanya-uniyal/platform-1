@@ -33,6 +33,33 @@ class MakespanAndContiguityTest {
         assertRefused(List.of(shard(1, null, "b"), shard(2, null, null)));            // a second unbounded start
     }
 
+    /** I3a Phase 8: a slice's plan starts at its from-key and ends at its to-key, exactly. */
+    @Test
+    void aSlicesPlanCoversExactlyTheSlice() {
+        KeyRange slice = new KeyRange("c", "p");
+        PlanStore.requireContiguous(List.of(shard(1, "c", "h"), shard(2, "h", "p")), slice);
+        PlanStore.requireContiguous(List.of(shard(1, null, "h"), shard(2, "h", "p")), new KeyRange(" ", "p"));
+        PlanStore.requireContiguous(List.of(shard(1, "c", null)), new KeyRange("c", null));
+
+        assertThatThrownBy(() -> PlanStore.requireContiguous(List.of(shard(1, null, "h"), shard(2, "h", "p")), slice))
+                .isInstanceOf(IllegalArgumentException.class);                    // starts below the slice
+        assertThatThrownBy(() -> PlanStore.requireContiguous(List.of(shard(1, "c", "h"), shard(2, "h", null)), slice))
+                .isInstanceOf(IllegalArgumentException.class);                    // runs past its end
+    }
+
+    @Test
+    void aKeyRangeWritesItsOwnConditions() {
+        assertThat(KeyRange.ALL.isAll()).isTrue();
+        assertThat(KeyRange.ALL.where()).isEmpty();
+        assertThat(new KeyRange("", null)).isEqualTo(KeyRange.ALL);
+        assertThat(new KeyRange("a", null).where()).isEqualTo(" WHERE user_id >= ?");
+        assertThat(new KeyRange(null, "b").where()).isEqualTo(" WHERE user_id < ?");
+        assertThat(new KeyRange("a", "b").where()).isEqualTo(" WHERE user_id >= ? AND user_id < ?");
+        assertThat(new KeyRange("a", "b").isAll()).isFalse();
+        assertThat(new KeyRange("a", null)).hasToString("[a, +inf)");
+        assertThat(KeyRange.ALL).hasToString("[-inf, +inf)");
+    }
+
     private static void assertRefused(List<ShardSpec> shards) {
         assertThatThrownBy(() -> PlanStore.requireContiguous(shards)).isInstanceOf(IllegalArgumentException.class);
     }

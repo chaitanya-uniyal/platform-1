@@ -27,11 +27,22 @@ public final class ShardPlanner {
      * @param target the largest weight a shard may reach: microseconds (COST) or users (EQUAL_USERS)
      */
     public static List<ShardSpec> plan(Iterator<UserCost> users, CostModel model, PlanStrategy strategy, double target) {
+        return plan(users, model, strategy, target, KeyRange.ALL);
+    }
+
+    /**
+     * A plan of one slice (I3a Phase 8): the first shard starts at {@code range.from()} and the last ends at
+     * {@code range.to()} (null = unbounded, as for the whole key space), so the shards tile exactly the slice.
+     *
+     * @param users the users of the slice, in key order
+     */
+    public static List<ShardSpec> plan(Iterator<UserCost> users, CostModel model, PlanStrategy strategy, double target,
+                                       KeyRange range) {
         if (!(target > 0) || Double.isInfinite(target)) {
             throw new IllegalArgumentException("target must be positive and finite, was " + target);
         }
         List<ShardSpec> shards = new ArrayList<>();
-        String start = null;
+        String start = range.from();
         long shardUsers = 0;
         long shardOrders = 0;
         double weight = 0;
@@ -50,8 +61,9 @@ public final class ShardPlanner {
             shardOrders += u.orders();
             weight += w;
         }
-        // The last shard ends above every key; with no users at all it is the one shard covering everything.
-        shards.add(new ShardSpec(shards.size() + 1, start, null, shardUsers, shardOrders,
+        // The last shard ends at the range's end (above every key for the whole key space); with no users at all it is
+        // the one shard covering the whole range.
+        shards.add(new ShardSpec(shards.size() + 1, start, range.to(), shardUsers, shardOrders,
                 model.rangeCost(shardUsers, shardOrders)));
         return List.copyOf(shards);
     }

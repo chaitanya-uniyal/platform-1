@@ -19,7 +19,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *       aggregate with max, never sum.</li>
  *   <li>THIS process's work: {@code refresh_shards_completed_total}, {@code refresh_users_processed_total},
  *       {@code refresh_orders_processed_total} (per completed shard), {@code refresh_leases_lost_total},
- *       {@code refresh_shard_failures_total{state}}.</li>
+ *       {@code refresh_shard_failures_total{state}}, {@code refresh_rows_changed_total} (per completed shard: rows
+ *       it changed, or in a dry run would change).</li>
  *   <li>Writes, per committed batch: {@code refresh_rows_written_total} (rows sent to the store) and
  *       {@code refresh_store_write_seconds_total} (what the store took for them: the upserts and the commit). Their
  *       rates' ratio is the throttle's own signal, the store's write latency per row.</li>
@@ -36,6 +37,7 @@ public final class WorkMetrics implements WorkerEvents {
     private final Counter leasesLost;
     private final MeterRegistry registry;
     private final Counter rowsWritten;
+    private final Counter rowsChanged;
     private final Counter storeWriteSeconds;
     private final AtomicLong done = new AtomicLong();
     private final AtomicLong leased = new AtomicLong();
@@ -54,6 +56,8 @@ public final class WorkMetrics implements WorkerEvents {
                 .register(registry);
         rowsWritten = Counter.builder("refresh.rows.written").description("entitlement rows sent in committed batches")
                 .register(registry);
+        rowsChanged = Counter.builder("refresh.rows.changed")
+                .description("rows the completed shards changed (in a dry run: would change)").register(registry);
         storeWriteSeconds = Counter.builder("refresh.store.write.seconds")
                 .description("time the store took for the committed batches' upserts and commits").register(registry);
         shardGauge("done", done);
@@ -107,6 +111,7 @@ public final class WorkMetrics implements WorkerEvents {
         completed.increment();
         users.increment(result.users());
         orders.increment(result.orders());
+        rowsChanged.increment(result.written());
     }
 
     @Override

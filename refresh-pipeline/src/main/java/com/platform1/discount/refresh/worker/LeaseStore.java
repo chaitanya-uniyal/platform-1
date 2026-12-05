@@ -50,7 +50,8 @@ public final class LeaseStore {
     private static final String HELD = " WHERE cycle_id = ? AND shard_no = ? AND lease_owner = ? AND lease_epoch = ?"
             + " AND lease_expires_at > clock_timestamp() AND state = 'RUNNING'";
     static final String RENEW_SQL = "UPDATE refresh.shards SET lease_expires_at = clock_timestamp() + "
-            + "make_interval(secs => ?), heartbeat_at = clock_timestamp(), last_key = coalesce(?, last_key)" + HELD;
+            + "make_interval(secs => ?), heartbeat_at = clock_timestamp(), last_key = coalesce(?, last_key), "
+            + "changed_rows = coalesce(changed_rows, 0) + ?" + HELD;
     static final String COMPLETE_SQL = "UPDATE refresh.shards SET state = 'DONE', completed_at = clock_timestamp(), "
             + "completed_by = ?, heartbeat_at = clock_timestamp(), lease_expires_at = NULL, measured_ms = ?, "
             + "measured_users = ?, measured_orders = ?" + HELD;
@@ -119,10 +120,21 @@ public final class LeaseStore {
      * @throws LeaseLostException if the lease expired or moved to another epoch
      */
     public void renew(Connection batchTransaction, ShardLease lease, String lastKey) throws SQLException {
+        renew(batchTransaction, lease, lastKey, 0);
+    }
+
+    /**
+     * @param changedRows the batch's changed (dry run: would-change) rows, added to the shard's count in the batch's
+     *                    own transaction (I3a Phase 8): like the checkpoint, the count is exactly the committed work,
+     *                    whoever completes the shard and however often it is taken over
+     */
+    public void renew(Connection batchTransaction, ShardLease lease, String lastKey, long changedRows)
+            throws SQLException {
         try (PreparedStatement s = batchTransaction.prepareStatement(RENEW_SQL)) {
             s.setDouble(1, ttlSeconds);
             s.setString(2, lastKey);
-            bindHeld(s, 3, lease);
+            s.setLong(3, changedRows);
+            bindHeld(s, 4, lease);
             if (s.executeUpdate() != 1) {
                 throw new LeaseLostException(lease);
             }
@@ -247,6 +259,33 @@ public final class LeaseStore {
                 + "WHERE cycle_id = ? AND status = 'RUNNING' AND NOT EXISTS (SELECT 1 FROM refresh.shards "
                 + "WHERE shards.cycle_id = cycles.cycle_id AND state <> 'DONE')");
         return status(cycleId).filter("DONE"::equals).isPresent();
+    }
+
+    /** A DRY_RUN cycle writes no entitlement (refresh V6); empty if the cycle does not exist. */
+    public Optional<Boolean> dryRun(long cycleId) {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement s = c.prepareStatement("SELECT mode = 'DRY_RUN' FROM refresh.cycles WHERE cycle_id = ?")) {
+            s.setLong(1, cycleId);
+            try (ResultSet rs = s.executeQuery()) {
+                return rs.next() ? Optional.of(rs.getBoolean(1)) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("reading cycle " + cycleId + " failed: " + e.getMessage(), e);
+        }
+    }
+
+    /** The rows the cycle's committed batches changed (or would change), counted with their checkpoints. */
+    public long changedRows(long cycleId) {
+        try (Connection c = dataSource.getConnection(); PreparedStatement s = c.prepareStatement(
+                "SELECT coalesce(sum(changed_rows), 0) FROM refresh.shards WHERE cycle_id = ?")) {
+            s.setLong(1, cycleId);
+            try (ResultSet rs = s.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("reading cycle " + cycleId + " failed: " + e.getMessage(), e);
+        }
     }
 
     public Optional<String> status(long cycleId) {

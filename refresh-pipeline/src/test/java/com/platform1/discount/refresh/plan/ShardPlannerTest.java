@@ -103,6 +103,17 @@ class ShardPlannerTest {
                 .hasSize(3).contains(population.user(1).ordersPlaced());
     }
 
+    /** I3a Phase 8: a slice's shards start at its from-key and end at its to-key, not at the unbounded ends. */
+    @Test
+    void aSlicesShardsStartAtItsStartAndEndAtItsEnd() {
+        List<ShardSpec> shards = ShardPlanner.plan(users(1, 1, 1, 1).iterator(), MODEL, PlanStrategy.EQUAL_USERS, 2,
+                new KeyRange("u00", "u10"));
+        assertThat(shards).extracting(ShardSpec::startKey).containsExactly("u00", "u02");
+        assertThat(shards).extracting(ShardSpec::endKey).containsExactly("u02", "u10");
+        assertThat(ShardPlanner.plan(users().iterator(), MODEL, PlanStrategy.COST, 2, new KeyRange("u50", "u60")))
+                .singleElement().satisfies(s -> assertThat(s.startKey() + s.endKey() + s.users()).isEqualTo("u50u600"));
+    }
+
     @Test
     void targetsAreTheTotalWeightOverTheShardCount() {
         assertThat(ShardPlanner.targetFor(PlanStrategy.EQUAL_USERS, MODEL, 1_000, 9_999, 10)).isEqualTo(100);

@@ -3,7 +3,7 @@ package com.platform1.discount.refresh.process;
 /**
  * What processing one key range did and cost.
  *
- * @param written       rows inserted or changed (and stamped with the cycle)
+ * @param written       rows inserted or changed (stamped with the cycle); in a dry run, those that would change
  * @param skipped       rows left as they were: already equal, newer than the history, or changed by a later cycle
  * @param writeNanos    time in the write batches: the current-row read, the throttle's wait, the guard, the strategy
  *                      check, the upserts and the commit

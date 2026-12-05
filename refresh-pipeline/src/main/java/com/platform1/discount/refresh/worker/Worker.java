@@ -1,8 +1,11 @@
 package com.platform1.discount.refresh.worker;
 
+import com.platform1.discount.refresh.process.BatchGuard;
 import com.platform1.discount.refresh.process.RangeResult;
 import com.platform1.discount.refresh.process.RangeWork;
 import com.platform1.discount.refresh.process.RefreshRefusedException;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.Callable;
@@ -60,6 +63,21 @@ public final class Worker implements Callable<Worker.Report> {
         this.events = events;
     }
 
+    /** Every batch renews the lease, moves the checkpoint and adds its changed rows, in the batch's transaction. */
+    private BatchGuard guard(ShardLease lease) {
+        return new BatchGuard() {
+            @Override
+            public void check(Connection c, String lastKey) throws SQLException {
+                leases.renew(c, lease, lastKey);
+            }
+
+            @Override
+            public void check(Connection c, String lastKey, long changedRows) throws SQLException {
+                leases.renew(c, lease, lastKey, changedRows);
+            }
+        };
+    }
+
     @Override
     public Report call() throws InterruptedException {
         MDC.put("worker", owner);
@@ -87,8 +105,7 @@ public final class Worker implements Callable<Worker.Report> {
                             lease.lastKey(), lease.epoch());
                 }
                 try {
-                    RangeResult r = work.process(lease.startKey(), lease.lastKey(), lease.endKey(),
-                            (c, lastKey) -> leases.renew(c, lease, lastKey));
+                    RangeResult r = work.process(lease.startKey(), lease.lastKey(), lease.endKey(), guard(lease));
                     if (leases.complete(lease, r.totalNanos() / 1_000_000, r.users(), r.orders())) {
                         completed++;
                         events.shardCompleted(r);

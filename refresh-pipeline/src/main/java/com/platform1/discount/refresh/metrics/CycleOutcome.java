@@ -11,8 +11,8 @@ import javax.sql.DataSource;
 
 /**
  * What a work process pushes when it ends (I3a Phase 8), read from the database, so it is the CYCLE's state, whichever
- * process pushes last: the shards of this cycle by state, and the latest DONE cycle of any id (its finish time and
- * duration). In Prometheus text format, the metrics of one Pushgateway group:
+ * process pushes last: the shards of this cycle by state, and the latest DONE full refresh: a WRITE cycle over the
+ * whole key space (a dry run or a slice refreshes nobody or only some users, so it is not a "success" for the alerts). In Prometheus text format, the metrics of one Pushgateway group:
  * <pre>
  *   refresh_cycle_shards{state="done|leased|claimable|failed"}   this cycle
  *   refresh_cycle_id                                              this cycle
@@ -26,7 +26,8 @@ public record CycleOutcome(long cycleId, LeaseStore.Progress shards, Long lastSu
 
     static final String LAST_DONE_SQL = "SELECT cycle_id, extract(epoch FROM finished_at), "
             + "extract(epoch FROM finished_at - started_at) FROM refresh.cycles "
-            + "WHERE status = 'DONE' AND finished_at IS NOT NULL AND started_at IS NOT NULL "
+            + "WHERE status = 'DONE' AND mode = 'WRITE' AND from_key IS NULL AND to_key IS NULL "
+            + "AND finished_at IS NOT NULL AND started_at IS NOT NULL "
             + "ORDER BY finished_at DESC, cycle_id DESC LIMIT 1";
 
     public static CycleOutcome read(DataSource dataSource, LeaseStore leases, long cycleId, Duration interval) {

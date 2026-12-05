@@ -21,23 +21,37 @@ public final class PlanStore {
         this.dataSource = dataSource;
     }
 
-    /** @return the new cycle_id */
+    /** A WRITE cycle over the whole key space. @return the new cycle_id */
     public long save(PlanStrategy strategy, double target, CostModel model, UserCostReader.Totals totals,
                      List<ShardSpec> shards) {
-        requireContiguous(shards);
+        return save(strategy, target, model, totals, shards, KeyRange.ALL, false);
+    }
+
+    /**
+     * @param range  the slice the shards tile ({@link KeyRange#ALL}: every key)
+     * @param dryRun a DRY_RUN cycle computes and compares but writes no entitlement (refresh V6)
+     * @return the new cycle_id
+     */
+    public long save(PlanStrategy strategy, double target, CostModel model, UserCostReader.Totals totals,
+                     List<ShardSpec> shards, KeyRange range, boolean dryRun) {
+        requireContiguous(shards, range);
         double estimate = shards.stream().mapToDouble(ShardSpec::estCostMicros).sum();
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
             try {
                 long cycleId;
                 try (PreparedStatement s = c.prepareStatement("INSERT INTO refresh.cycles (strategy, target, "
-                        + "cost_model_id, users, orders, est_cost_us) VALUES (?, ?, ?, ?, ?, ?) RETURNING cycle_id")) {
+                        + "cost_model_id, users, orders, est_cost_us, mode, from_key, to_key) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING cycle_id")) {
                     s.setString(1, strategy.name());
                     s.setDouble(2, target);
                     s.setLong(3, model.modelId());
                     s.setLong(4, totals.users());
                     s.setLong(5, totals.orders());
                     s.setDouble(6, estimate);
+                    s.setString(7, dryRun ? "DRY_RUN" : "WRITE");
+                    s.setString(8, range.from());
+                    s.setString(9, range.to());
                     try (ResultSet rs = s.executeQuery()) {
                         rs.next();
                         cycleId = rs.getLong(1);
@@ -57,7 +71,7 @@ public final class PlanStore {
                     }
                     s.executeBatch();
                 }
-                requireContiguousInDatabase(c, cycleId, shards.size());
+                requireContiguousInDatabase(c, cycleId, shards.size(), range);
                 c.commit();
                 return cycleId;
             } catch (SQLException | RuntimeException e) {
@@ -104,10 +118,15 @@ public final class PlanStore {
         }
     }
 
-    /** In Java, by equality only: the boundaries came from the database, so their ORDER is the database's business. */
     static void requireContiguous(List<ShardSpec> shards) {
-        if (shards.isEmpty() || shards.get(0).startKey() != null || shards.get(shards.size() - 1).endKey() != null) {
-            throw new IllegalArgumentException("a plan must start below every key and end above every key");
+        requireContiguous(shards, KeyRange.ALL);
+    }
+
+    /** In Java, by equality only: the boundaries came from the database, so their ORDER is the database's business. */
+    static void requireContiguous(List<ShardSpec> shards, KeyRange range) {
+        if (shards.isEmpty() || !Objects.equals(shards.get(0).startKey(), range.from())
+                || !Objects.equals(shards.get(shards.size() - 1).endKey(), range.to())) {
+            throw new IllegalArgumentException("a plan must start at the range's start and end at its end " + range);
         }
         for (int i = 0; i < shards.size(); i++) {
             ShardSpec s = shards.get(i);
@@ -121,7 +140,8 @@ public final class PlanStore {
     }
 
     /** In the database, in its collation: every shard ends where the next one starts, and each range is non-empty. */
-    private static void requireContiguousInDatabase(Connection c, long cycleId, int expected) throws SQLException {
+    private static void requireContiguousInDatabase(Connection c, long cycleId, int expected, KeyRange range)
+            throws SQLException {
         try (PreparedStatement s = c.prepareStatement("""
                 SELECT count(*),
                        count(*) FILTER (WHERE shard_no > 1 AND start_key IS DISTINCT FROM previous_end),
@@ -132,7 +152,7 @@ public final class PlanStore {
             s.setLong(1, cycleId);
             try (ResultSet rs = s.executeQuery()) {
                 rs.next();
-                if (rs.getLong(1) != expected || rs.getLong(2) != 0 || rs.getLong(3) != 1) {
+                if (rs.getLong(1) != expected || rs.getLong(2) != 0 || rs.getLong(3) != (range.to() == null ? 1 : 0)) {
                     throw new IllegalStateException("plan " + cycleId + " is not contiguous in the database: "
                             + rs.getLong(1) + " shards, " + rs.getLong(2) + " gaps, " + rs.getLong(3) + " open ends");
                 }

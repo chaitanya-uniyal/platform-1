@@ -112,6 +112,11 @@ public class WorkCommand implements PipelineCommand {
                     leases.status(work.cycleId()).orElse("none"));
             return USAGE;
         }
+        boolean dryRun = leases.dryRun(work.cycleId()).orElse(false);
+        if (dryRun) {
+            log.info("cycle {} is a DRY_RUN: every user is computed and compared, no entitlement is written",
+                    work.cycleId());
+        }
         if (work.retryFailed()) {
             log.info("retry-failed: {} FAILED shards of cycle {} back to PENDING", leases.retryFailed(work.cycleId()),
                     work.cycleId());
@@ -120,15 +125,15 @@ public class WorkCommand implements PipelineCommand {
         log.info("write throttle: {} rows/s per process (adaptive {}: floor {}, cut above {} us/row)",
                 throttle.maxRowsPerSecond(), throttle.adaptive(), throttle.minRowsPerSecond(), throttle.targetMicrosPerRow());
         try (WorkTelemetry.Session report = telemetry.open(sessions, leases, work.cycleId(), work.workers(), writeThrottle)) {
-            return runWorkers(sessions, leases, writeThrottle, report);
+            return runWorkers(sessions, leases, writeThrottle, report, dryRun);
         }
     }
 
     /** The workers until none can do more, then the cycle's end state and the RESULT line. */
     private int runWorkers(DataSource sessions, LeaseStore leases, AdaptiveThrottle writeThrottle,
-                           WorkTelemetry.Session report) {
+                           WorkTelemetry.Session report, boolean dryRun) {
         RangeProcessor processor = new RangeProcessor(sessions, process, clock, work.cycleId(),
-                report.metrics().meter(writeThrottle));
+                report.metrics().meter(writeThrottle), dryRun);
         String processName = processId();
         long started = System.nanoTime();
         ExecutorService pool = Executors.newFixedThreadPool(work.workers(), r -> new Thread(r, "refresh-worker"));
@@ -163,15 +168,15 @@ public class WorkCommand implements PipelineCommand {
                     f.shardNo(), f.failures(), f.lastError());
         }
         AdaptiveThrottle.Summary t = writeThrottle.summary();
-        log.info("RESULT work cycle_id={} workers={} shards_by_this_process={} users_by_this_process={} "
+        log.info("RESULT work cycle_id={} mode={} workers={} shards_by_this_process={} users_by_this_process={} "
                         + "leases_lost={} wall_ms={} cycle_done={} cycle_completed={}/{} failed_shards={} "
                         + "throttle_max={} throttle_final={} throttle_lowest={} throttle_cuts={} throttle_wait_ms={} "
-                        + "rows_written={}",
-                work.cycleId(), work.workers(), reports.stream().mapToInt(Worker.Report::completed).sum(),
+                        + "rows_written={} cycle_changed_rows={}",
+                work.cycleId(), dryRun ? "DRY_RUN" : "WRITE", work.workers(), reports.stream().mapToInt(Worker.Report::completed).sum(),
                 reports.stream().mapToLong(Worker.Report::users).sum(),
                 reports.stream().mapToInt(Worker.Report::leasesLost).sum(), millis, done, p.completed(), p.total(),
                 p.failed(), throttle.maxRowsPerSecond(), t.finalRowsPerSecond(), t.lowestRowsPerSecond(), t.decreases(),
-                t.waitedNanos() / 1_000_000, (long) report.metrics().rowsWritten());
+                t.waitedNanos() / 1_000_000, (long) report.metrics().rowsWritten(), leases.changedRows(work.cycleId()));
         boolean refused = reports.stream().anyMatch(r -> r.stoppedBy().startsWith("refused"));
         return done ? OK : refused ? REFUSED : FAILED;
     }
