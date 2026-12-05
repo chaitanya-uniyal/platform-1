@@ -170,3 +170,257 @@
 #   window 230-240 s reads=10013 p50_ms=0.233 p99_ms=1.962 max_ms=3.814
 #   window 240-250 s reads= 8971 p50_ms=0.230 p99_ms=1.879 max_ms=3.864
 #   us/row per 10 s: 55.7, 31.9, 35.1, 177.5, 30.0, 32.3, 55.5, 39.5, 31.5, 59.6, 30.2, 33.1, 45.8, 51.3, 38.9, 95.9, 34.3, 29.9, 32.4, 44.6, 31.3, 30.8, 37.8, 30.8
+#
+# == 3. Adaptive throttle, first version: cut after ONE window above 60 us/row (jar 16b51f5, clean worktree).
+#   25% rule change (1,237,207 rows) before each run; 8 workers; defaults (cap 10,000, floor 2,000). SLOW_STORE="30 40 1"
+#   = postgres limited to 1 CPU from 30 to 70 s into the cycle (slow_store.sh). Status lines omitted (in the run logs).
+# -- adaptive-healthy (16:14:51)
+#   rule change: UPDATE 1237207 in 29.4 s, then VACUUM
+#   START 2026-12-05 16:15:53 IST cycle=30 workers=8 args=[] 24%; discharging
+#   RESULT work cycle_id=30 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=147793 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=5000 throttle_lowest=2500 throttle_cuts=14 throttle_wait_ms=1052113
+#   WAL 1055 MB
+#   rows stamped with cycle 30: 1237207
+#   cycle DONE in 147.8 s
+#   throttle cut 10000 -> 5000 rows/s: 10576 rows written at 190.6 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 9349 rows written at 122.8 us/row (target 60.0)
+#   throttle cut 5000 -> 2500 rows/s: 6092 rows written at 79.4 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 9498 rows written at 145.0 us/row (target 60.0)
+#   throttle cut 5000 -> 2500 rows/s: 5943 rows written at 70.8 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 9956 rows written at 138.8 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 10025 rows written at 88.6 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 9461 rows written at 72.0 us/row (target 60.0)
+#   throttle cut 5000 -> 2500 rows/s: 5869 rows written at 73.8 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 8861 rows written at 76.6 us/row (target 60.0)
+#   throttle cut 5000 -> 2500 rows/s: 6517 rows written at 153.2 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 9346 rows written at 118.6 us/row (target 60.0)
+#   throttle cut 5000 -> 2500 rows/s: 5796 rows written at 63.2 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 10072 rows written at 70.3 us/row (target 60.0)
+#   PROBE adaptive-healthy before   reads= 19330 p50_ms=0.544 p99_ms=2.383 p999_ms=4.114 max_ms=9.833
+#   PROBE adaptive-healthy during   reads=149825 p50_ms=0.240 p99_ms=3.026 p999_ms=7.513 max_ms=67.676
+#   PROBE adaptive-healthy after    reads= 72021 p50_ms=0.450 p99_ms=1.632 p999_ms=7.332 max_ms=39.129
+#   window   0- 10 s reads=10142 p50_ms=0.338 p99_ms=4.143 max_ms=8.832
+#   window  10- 20 s reads=10042 p50_ms=0.292 p99_ms=3.130 max_ms=5.831
+#   window  20- 30 s reads=10295 p50_ms=0.293 p99_ms=3.308 max_ms=16.189
+#   window  30- 40 s reads= 9843 p50_ms=0.272 p99_ms=3.061 max_ms=8.046
+#   window  40- 50 s reads=10198 p50_ms=0.291 p99_ms=3.440 max_ms=24.340
+#   window  50- 60 s reads= 9997 p50_ms=0.258 p99_ms=3.446 max_ms=67.676
+#   window  60- 70 s reads=10109 p50_ms=0.207 p99_ms=1.957 max_ms=4.531
+#   window  70- 80 s reads=10143 p50_ms=0.209 p99_ms=2.171 max_ms=18.961
+#   window  80- 90 s reads= 9948 p50_ms=0.220 p99_ms=2.185 max_ms=11.700
+#   window  90-100 s reads= 9963 p50_ms=0.215 p99_ms=2.658 max_ms=6.365
+#   window 100-110 s reads=10073 p50_ms=0.233 p99_ms=2.165 max_ms=6.250
+#   window 110-120 s reads=10038 p50_ms=0.211 p99_ms=2.678 max_ms=5.665
+#   window 120-130 s reads= 9988 p50_ms=0.231 p99_ms=3.293 max_ms=36.077
+#   window 130-140 s reads=10057 p50_ms=0.212 p99_ms=3.058 max_ms=12.753
+#   window 140-150 s reads= 8989 p50_ms=0.211 p99_ms=2.716 max_ms=5.842
+# -- fixed-slow (16:19:55)
+#   rule change: UPDATE 1237207 in 45.4 s, then VACUUM
+#   START 2026-12-05 16:21:13 IST cycle=31 workers=8 args=[--throttle.adaptive=false] 22%; discharging
+#   RESULT work cycle_id=31 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=124214 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=10000 throttle_cuts=0 throttle_wait_ms=868845
+#   WAL 905 MB
+#   rows stamped with cycle 31: 1237207
+#   cycle DONE in 124.2 s
+#   SLOW_STORE limited to 1 CPUs at 30.0 s into the cycle
+#   SLOW_STORE restored 10 CPUs at 70.0 s into the cycle
+#   PROBE fixed-slow before   reads= 19815 p50_ms=0.497 p99_ms=1.584 p999_ms=2.557 max_ms=5.714
+#   PROBE fixed-slow during   reads=125026 p50_ms=0.236 p99_ms=3.134 p999_ms=14.247 max_ms=47.656
+#   PROBE fixed-slow after    reads= 95030 p50_ms=0.506 p99_ms=2.281 p999_ms=4.148 max_ms=34.619
+#   window   0- 10 s reads=10008 p50_ms=0.242 p99_ms=3.778 max_ms=11.955
+#   window  10- 20 s reads= 9883 p50_ms=0.217 p99_ms=3.313 max_ms=21.925
+#   window  20- 30 s reads= 9934 p50_ms=0.219 p99_ms=2.983 max_ms=10.442
+#   window  30- 40 s reads= 9873 p50_ms=0.216 p99_ms=3.386 max_ms=36.083
+#   window  40- 50 s reads=10202 p50_ms=0.210 p99_ms=2.713 max_ms=6.589
+#   window  50- 60 s reads=10077 p50_ms=0.209 p99_ms=5.089 max_ms=47.656
+#   window  60- 70 s reads=10034 p50_ms=0.236 p99_ms=3.580 max_ms=20.648
+#   window  70- 80 s reads=10059 p50_ms=0.255 p99_ms=2.995 max_ms=24.751
+#   window  80- 90 s reads= 9881 p50_ms=0.263 p99_ms=2.699 max_ms=6.790
+#   window  90-100 s reads=10060 p50_ms=0.263 p99_ms=2.963 max_ms=8.532
+#   window 100-110 s reads=10017 p50_ms=0.257 p99_ms=2.834 max_ms=6.122
+#   window 110-120 s reads= 9939 p50_ms=0.260 p99_ms=2.631 max_ms=11.259
+#   window 120-130 s reads= 5059 p50_ms=0.255 p99_ms=2.098 max_ms=3.740
+# -- adaptive-slow (16:25:15)
+#   rule change: UPDATE 1237207 in 36.4 s, then VACUUM
+#   START 2026-12-05 16:26:27 IST cycle=32 workers=8 args=[] 20%; discharging
+#   RESULT work cycle_id=32 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=143161 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=2500 throttle_cuts=11 throttle_wait_ms=1006734
+#   WAL 932 MB
+#   rows stamped with cycle 32: 1237207
+#   cycle DONE in 143.2 s
+#   throttle cut 10000 -> 5000 rows/s: 10083 rows written at 67.3 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 9606 rows written at 91.4 us/row (target 60.0)
+#   throttle cut 5000 -> 2500 rows/s: 5875 rows written at 139.6 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 10084 rows written at 174.0 us/row (target 60.0)
+#   throttle cut 6000 -> 3000 rows/s: 6063 rows written at 60.6 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 9649 rows written at 129.0 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 10818 rows written at 184.7 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 9517 rows written at 87.8 us/row (target 60.0)
+#   throttle cut 5000 -> 2500 rows/s: 6018 rows written at 108.2 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 10360 rows written at 107.3 us/row (target 60.0)
+#   throttle cut 10000 -> 5000 rows/s: 9937 rows written at 129.9 us/row (target 60.0)
+#   SLOW_STORE limited to 1 CPUs at 30.0 s into the cycle
+#   SLOW_STORE restored 10 CPUs at 70.0 s into the cycle
+#   PROBE adaptive-slow before   reads= 19438 p50_ms=0.550 p99_ms=2.312 p999_ms=3.420 max_ms=5.714
+#   PROBE adaptive-slow during   reads=143902 p50_ms=0.279 p99_ms=3.681 p999_ms=47.668 max_ms=119.338
+#   PROBE adaptive-slow after    reads= 96113 p50_ms=0.493 p99_ms=2.270 p999_ms=4.065 max_ms=35.405
+#   window   0- 10 s reads=10168 p50_ms=0.338 p99_ms=3.669 max_ms=13.164
+#   window  10- 20 s reads= 9982 p50_ms=0.297 p99_ms=3.040 max_ms=6.952
+#   window  20- 30 s reads= 9883 p50_ms=0.274 p99_ms=3.061 max_ms=6.226
+#   window  30- 40 s reads=10200 p50_ms=0.275 p99_ms=3.445 max_ms=30.973
+#   window  40- 50 s reads= 9912 p50_ms=0.287 p99_ms=3.036 max_ms=20.364
+#   window  50- 60 s reads= 9920 p50_ms=0.260 p99_ms=2.912 max_ms=17.302
+#   window  60- 70 s reads= 9888 p50_ms=0.300 p99_ms=56.149 max_ms=119.338
+#   window  70- 80 s reads=10035 p50_ms=0.271 p99_ms=3.141 max_ms=29.703
+#   window  80- 90 s reads= 9917 p50_ms=0.264 p99_ms=2.827 max_ms=6.510
+#   window  90-100 s reads=10003 p50_ms=0.269 p99_ms=2.849 max_ms=5.756
+#   window 100-110 s reads=10070 p50_ms=0.295 p99_ms=2.894 max_ms=10.885
+#   window 110-120 s reads= 9959 p50_ms=0.272 p99_ms=2.972 max_ms=8.755
+#   window 120-130 s reads= 9987 p50_ms=0.261 p99_ms=3.001 max_ms=6.037
+#   window 130-140 s reads=10013 p50_ms=0.274 p99_ms=3.126 max_ms=20.645
+#   window 140-150 s reads= 3965 p50_ms=0.259 p99_ms=2.441 max_ms=4.761
+#   Reading: on a healthy store 14 cuts and 147.8 s (fixed 10,000/s: 0 cuts, 124.2 s, sweep cycle 28) with read p99
+#   no better (3.03 vs 2.61 ms); 1 CPU did not slow the store at 10,000/s (write latency 25-42 us/row throughout).
+#
+# == 4. One-second windows under a store that really slows down (jar = the code of 72b0a34 built from the working
+#   tree with the provisional cut-after-windows 2 / target 60; --logging.level...throttle=DEBUG prints every window).
+#   SLOW_STORE="30 40 0.4": postgres limited to 0.4 CPU from 30 to 70 s. NOTE: the probe (pgbench) runs INSIDE the
+#   postgres container, so it shares the 0.4 CPU: its seconds of latency during the fault are partly the probe's own
+#   starvation. Both runs had it; compare them with each other, not with the other sections.
+# -- fixed-slow04 (16:43:05)
+#   rule change: UPDATE 1237207 in 25.9 s, then VACUUM
+#   START 2026-12-05 16:44:06 IST cycle=33 workers=8 args=[--throttle.adaptive=false --logging.level.com.platform1.discount.refresh.throttle=DEBUG] 19%; charging
+#   RESULT work cycle_id=33 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=150197 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=10000 throttle_cuts=0 throttle_wait_ms=768511
+#   WAL 836 MB
+#   rows stamped with cycle 33: 1237207
+#   cycle DONE in 150.2 s
+#   SLOW_STORE limited to 0.4 CPUs at 31.0 s into the cycle
+#   SLOW_STORE restored 10 CPUs at 71.0 s into the cycle
+#   PROBE fixed-slow04 before   reads= 19658 p50_ms=0.512 p99_ms=1.612 p999_ms=3.624 max_ms=10.924
+#   PROBE fixed-slow04 during   reads=150734 p50_ms=0.322 p99_ms=8761.210 p999_ms=9230.181 max_ms=9305.077
+#   PROBE fixed-slow04 after    reads= 89607 p50_ms=0.493 p99_ms=3.868 p999_ms=36.823 max_ms=75.536
+#   window   0- 10 s reads= 9896 p50_ms=0.280 p99_ms=7.156 max_ms=31.056
+#   window  10- 20 s reads= 9859 p50_ms=0.230 p99_ms=3.256 max_ms=9.664
+#   window  20- 30 s reads=10054 p50_ms=0.239 p99_ms=3.648 max_ms=18.786
+#   window  30- 40 s reads= 6985 p50_ms=1286.741 p99_ms=3459.780 max_ms=3546.767
+#   window  40- 50 s reads= 7218 p50_ms=4309.420 p99_ms=6003.919 max_ms=6071.856
+#   window  50- 60 s reads= 9412 p50_ms=6176.689 p99_ms=6830.303 max_ms=6891.117
+#   window  60- 70 s reads= 8032 p50_ms=7218.789 p99_ms=9056.614 max_ms=9145.398
+#   window  70- 80 s reads=18486 p50_ms=1089.465 p99_ms=9220.475 max_ms=9305.077
+#   window  80- 90 s reads=10144 p50_ms=0.215 p99_ms=2.737 max_ms=9.230
+#   window  90-100 s reads= 9865 p50_ms=0.214 p99_ms=2.972 max_ms=4.714
+#   window 100-110 s reads= 9891 p50_ms=0.216 p99_ms=3.110 max_ms=18.943
+#   window 110-120 s reads= 9929 p50_ms=0.213 p99_ms=3.091 max_ms=19.278
+#   window 120-130 s reads=10121 p50_ms=0.206 p99_ms=3.011 max_ms=6.172
+#   window 130-140 s reads= 9869 p50_ms=0.215 p99_ms=3.079 max_ms=14.531
+#   window 140-150 s reads=10055 p50_ms=0.211 p99_ms=2.995 max_ms=8.229
+#   window 150-160 s reads=  918 p50_ms=0.221 p99_ms=2.882 max_ms=3.611
+# -- adaptive-slow04 (16:48:27)
+#   rule change: UPDATE 1237207 in 30.8 s, then VACUUM
+#   START 2026-12-05 16:49:33 IST cycle=34 workers=8 args=[--logging.level.com.platform1.discount.refresh.throttle=DEBUG] 22%; charging
+#   RESULT work cycle_id=34 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=159200 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=2000 throttle_cuts=7 throttle_wait_ms=949770
+#   WAL 827 MB
+#   rows stamped with cycle 34: 1237207
+#   cycle DONE in 159.2 s
+#   throttle cut 10000 -> 5000 rows/s: 2 windows in a row above 60.0 us/row, the last 3248 rows at 1052.9 us/row
+#   throttle cut 5000 -> 2500 rows/s: 2 windows in a row above 60.0 us/row, the last 2774 rows at 798.8 us/row
+#   throttle cut 2500 -> 2000 rows/s: 2 windows in a row above 60.0 us/row, the last 4024 rows at 898.4 us/row
+#   throttle cut 4000 -> 2000 rows/s: 2 windows in a row above 60.0 us/row, the last 1948 rows at 809.8 us/row
+#   SLOW_STORE limited to 0.4 CPUs at 30.0 s into the cycle
+#   SLOW_STORE restored 10 CPUs at 70.0 s into the cycle
+#   PROBE adaptive-slow04 before   reads= 19970 p50_ms=0.480 p99_ms=1.779 p999_ms=7.995 max_ms=13.064
+#   PROBE adaptive-slow04 during   reads=160030 p50_ms=0.303 p99_ms=3639.749 p999_ms=3876.980 max_ms=4007.564
+#   PROBE adaptive-slow04 after    reads=100071 p50_ms=0.452 p99_ms=1.789 p999_ms=15.677 max_ms=81.602
+#   window   0- 10 s reads=10130 p50_ms=0.260 p99_ms=3.839 max_ms=12.223
+#   window  10- 20 s reads= 9964 p50_ms=0.219 p99_ms=3.202 max_ms=5.421
+#   window  20- 30 s reads= 9979 p50_ms=0.229 p99_ms=3.509 max_ms=16.669
+#   window  30- 40 s reads= 6602 p50_ms=2324.229 p99_ms=3907.496 max_ms=4007.564
+#   window  40- 50 s reads=11774 p50_ms=807.058 p99_ms=3379.421 max_ms=3532.516
+#   window  50- 60 s reads=11760 p50_ms=2026.194 p99_ms=3667.932 max_ms=3745.699
+#   window  60- 70 s reads= 9845 p50_ms=26.642 p99_ms=593.147 max_ms=666.446
+#   window  70- 80 s reads= 9961 p50_ms=0.237 p99_ms=3.047 max_ms=7.647
+#   window  80- 90 s reads=10064 p50_ms=0.314 p99_ms=72.512 max_ms=116.205
+#   window  90-100 s reads= 9981 p50_ms=0.226 p99_ms=3.704 max_ms=34.897
+#   window 100-110 s reads=10079 p50_ms=0.229 p99_ms=5.065 max_ms=29.079
+#   window 110-120 s reads= 9940 p50_ms=0.236 p99_ms=7.602 max_ms=54.788
+#   window 120-130 s reads= 9910 p50_ms=0.216 p99_ms=2.657 max_ms=6.533
+#   window 130-140 s reads= 9969 p50_ms=0.248 p99_ms=4.465 max_ms=32.373
+#   window 140-150 s reads= 9966 p50_ms=0.240 p99_ms=3.853 max_ms=57.087
+#   window 150-160 s reads=10106 p50_ms=0.250 p99_ms=6.451 max_ms=53.088
+#   One-second windows (write latency in us per row written, windows with >= 500 rows; analysis of the DEBUG lines):
+#     fixed-slow04     healthy (t < 30 or t > 75 s) n=103 p50 24.7 p90 41.2 p99 139.1 max 148.9; >60: 8, >100: 4
+#                      fault (32-70 s)              n=35  p50 802.1 p90 1145.0 max 1602.7; all > 150
+#     adaptive-slow04  healthy                      n=111 p50 26.6 p90 43.4 p99 111.3 max 178.6; >60: 8, >100: 4
+#                      fault                        n=35  p50 484.6 p90 1128.7 max 1434.9 (at the floor, some < 60)
+#     runs of consecutive healthy windows above 60: [1,1,1,1,1,1,2] and [1,1,1,1,1,3] (one false cut each with 2);
+#     above 100: [1,1,1,1] and [1,1,1,1] (none); first two fault windows: 1030, 817 and 1053, 1033 us/row.
+#   -> defaults target-micros-per-row 100, cut-after-windows 2 (commit 72b0a34).
+#
+# == 5. Final defaults (cap 10,000, floor 2,000, cut x0.5 after 2 windows in a row above 100 us/row, +1,000 per
+#   healthy window), jar 72b0a34 built in a clean git worktree. Same preparation as section 4 (25% rule change +
+#   VACUUM), DEBUG window lines on. Same probe confound as section 4 for the 0.4 CPU run.
+# -- final-healthy (16:57:13)
+#   rule change: UPDATE 1237207 in 25.2 s, then VACUUM
+#   START 2026-12-05 16:58:11 IST cycle=35 workers=8 args=[--logging.level.com.platform1.discount.refresh.throttle=DEBUG] 26%; charging
+#   RESULT work cycle_id=35 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=125756 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=5000 throttle_cuts=1 throttle_wait_ms=884959
+#   WAL 844 MB
+#   rows stamped with cycle 35: 1237207
+#   cycle DONE in 125.8 s
+#   PROBE final-healthy before   reads= 19507 p50_ms=0.477 p99_ms=1.447 p999_ms=3.302 max_ms=9.054
+#   PROBE final-healthy during   reads=126757 p50_ms=0.222 p99_ms=3.453 p999_ms=17.450 max_ms=58.130
+#   PROBE final-healthy after    reads= 93520 p50_ms=0.461 p99_ms=1.882 p999_ms=39.117 max_ms=92.430
+#   window   0- 10 s reads= 9990 p50_ms=0.264 p99_ms=3.872 max_ms=23.171
+#   window  10- 20 s reads= 9730 p50_ms=0.226 p99_ms=3.227 max_ms=8.580
+#   window  20- 30 s reads=10224 p50_ms=0.216 p99_ms=2.961 max_ms=4.639
+#   window  30- 40 s reads= 9873 p50_ms=0.216 p99_ms=3.220 max_ms=12.504
+#   window  40- 50 s reads=10091 p50_ms=0.229 p99_ms=3.470 max_ms=25.823
+#   window  50- 60 s reads= 9925 p50_ms=0.226 p99_ms=3.215 max_ms=9.770
+#   window  60- 70 s reads=10024 p50_ms=0.250 p99_ms=19.450 max_ms=58.130
+#   window  70- 80 s reads= 9945 p50_ms=0.215 p99_ms=3.179 max_ms=8.651
+#   window  80- 90 s reads=10009 p50_ms=0.211 p99_ms=3.012 max_ms=8.630
+#   window  90-100 s reads= 9990 p50_ms=0.214 p99_ms=2.997 max_ms=5.639
+#   window 100-110 s reads=10015 p50_ms=0.212 p99_ms=2.871 max_ms=7.219
+#   window 110-120 s reads=10022 p50_ms=0.207 p99_ms=2.971 max_ms=27.106
+#   window 120-130 s reads= 6919 p50_ms=0.209 p99_ms=3.010 max_ms=7.426
+# -- final-slow04 (17:02:12)
+#   rule change: UPDATE 1237207 in 25.5 s, then VACUUM
+#   START 2026-12-05 17:03:10 IST cycle=36 workers=8 args=[--logging.level.com.platform1.discount.refresh.throttle=DEBUG] 29%; charging
+#   RESULT work cycle_id=36 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=151888 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=2000 throttle_cuts=9 throttle_wait_ms=966016
+#   WAL 983 MB
+#   rows stamped with cycle 36: 1237207
+#   cycle DONE in 151.9 s
+#   SLOW_STORE limited to 0.4 CPUs at 30.0 s into the cycle
+#   SLOW_STORE restored 10 CPUs at 70.0 s into the cycle
+#   PROBE final-slow04 before   reads= 19747 p50_ms=0.468 p99_ms=1.487 p999_ms=2.270 max_ms=4.269
+#   PROBE final-slow04 during   reads=152473 p50_ms=0.257 p99_ms=1127.236 p999_ms=1538.313 max_ms=1619.401
+#   PROBE final-slow04 after    reads=107380 p50_ms=0.489 p99_ms=2.393 p999_ms=41.132 max_ms=82.724
+#   window   0- 10 s reads= 9927 p50_ms=0.254 p99_ms=3.436 max_ms=8.311
+#   window  10- 20 s reads= 9774 p50_ms=0.219 p99_ms=3.107 max_ms=8.589
+#   window  20- 30 s reads= 9717 p50_ms=0.226 p99_ms=3.312 max_ms=14.906
+#   window  30- 40 s reads= 9921 p50_ms=120.009 p99_ms=1253.703 max_ms=1306.552
+#   window  40- 50 s reads=10010 p50_ms=29.273 p99_ms=1553.066 max_ms=1619.401
+#   window  50- 60 s reads= 9833 p50_ms=38.526 p99_ms=405.011 max_ms=502.066
+#   window  60- 70 s reads= 9756 p50_ms=0.424 p99_ms=121.895 max_ms=312.244
+#   window  70- 80 s reads=10254 p50_ms=0.251 p99_ms=401.591 max_ms=504.861
+#   window  80- 90 s reads=10064 p50_ms=0.212 p99_ms=3.056 max_ms=8.239
+#   window  90-100 s reads=10070 p50_ms=0.218 p99_ms=4.120 max_ms=86.547
+#   window 100-110 s reads= 9931 p50_ms=0.217 p99_ms=3.082 max_ms=8.017
+#   window 110-120 s reads=10069 p50_ms=0.206 p99_ms=2.815 max_ms=8.307
+#   window 120-130 s reads=10049 p50_ms=0.197 p99_ms=2.230 max_ms=5.858
+#   window 130-140 s reads=10062 p50_ms=0.212 p99_ms=2.992 max_ms=5.160
+#   window 140-150 s reads=10035 p50_ms=0.217 p99_ms=3.084 max_ms=6.467
+#   window 150-160 s reads= 3001 p50_ms=0.211 p99_ms=2.617 max_ms=6.955
+#   Cuts (seconds after the work command's start-up line; the cycle starts about 0.6 s before it):
+#     final-healthy: 1 cut, 10000 -> 5000 at 37.4 s ("2 windows in a row above 100.0 us/row, the last 10714 rows at
+#       145.5 us/row"), back at the cap within 5 s.
+#     final-slow04 (fault 30-70 s): 9 cuts at 31.5, 33.7, 35.8, 42.2, 44.2, 52.4, 54.7, 60.1, 69.4 s; the first
+#       "10000 -> 5000 rows/s: 2 windows in a row above 100.0 us/row, the last 3523 rows at 815.1 us/row".
+#
+# == Summary (25% rule change = 1,237,207 rows, 8 workers; single runs)
+#   run                                   cuts  cycle    read p99 during  max
+#   unthrottled (sweep, cycle 25)          -     40.1 s   11.404 ms        63.9 ms
+#   fixed 10,000/s (sweep, cycle 28)       -    124.2 s    2.607 ms        36.2 ms
+#   adaptive v1 healthy (cycle 30)        14    147.8 s    3.026 ms        67.7 ms
+#   adaptive final healthy (cycle 35)      1    125.8 s    3.453 ms        58.1 ms
+#   fixed 10,000/s, 0.4 CPU (cycle 33)     -    150.2 s    8761 ms        9305 ms
+#   adaptive (60, 2) 0.4 CPU (cycle 34)    7    159.2 s    3640 ms        4008 ms
+#   adaptive final 0.4 CPU (cycle 36)      9    151.9 s    1127 ms        1619 ms
+# After the experiments: postgres cpu.max "1000000 100000" (10 CPUs, the whole VM); entitlements equal the history
+#   (the last cycle repaired the last rule change).
