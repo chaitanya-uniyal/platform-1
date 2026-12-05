@@ -97,7 +97,11 @@ Initiative 3a (in progress): refresh-pipeline (command line; its own schema `ref
   checkpoints (refresh.shards): state PENDING/RUNNING/DONE/FAILED, last_key + heartbeat written by the lease renewal
     in each batch's own transaction; a claim resumes after last_key; FAILED after 3 failures (--work.retry-failed);
     measured: killed at 80%, the restart did only the open 20% in 19 s (the old job: 137 s from user 1)
-  next: Phase 5 (idempotent writes stamped with cycle_id)
+  writes (Phase 5): a row only if the refresh CHANGES it (missing, history newer, or same version with other content
+    and no later cycle's stamp), stamped entitlements.refresh_cycle_id (discount-service V16); unchanged rows left out
+    before the upsert (an upsert that skips still locks); one RUNNING cycle (V5); measured: an unchanged cycle 13.6 s,
+    2.2 MB WAL (Phase 3: 80 s, 3.3 GB); drift of 14,943 rows repaired and stamped exactly
+  next: Phase 6 (token bucket; slow down when the store's latency rises)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -211,13 +215,15 @@ $JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT
 $JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar work --spring.profiles.active=local --work.cycle-id=N --work.workers=4
 infra/refresh/work_scaling.sh 1000 1 2 4 8     # infra/refresh/work_kill.sh 1000; infra/refresh/wait_sample.sh 30 <file>
 infra/refresh/work_restart.sh <cycle_id> 2      # Phase 4: kill at 80%, restart, report what resumed; a FAILED shard: work ... --work.retry-failed=true
+infra/refresh/cycle_run.sh 4 <name>            # Phase 5: a fresh cycle with WAL/tuple counters; drift: psql -v action=corrupt|check -f infra/refresh/drift.sql
+# Phase 5 needs discount-service's Flyway V16 (entitlements.refresh_cycle_id): start discount-service once, as for V9
 ```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
 first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 MODE=steady RATE=1000 WARMUP=10s
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-12-05 14:07 IST, `mvn -B clean verify` at 133f046 in a clean git worktree, 8 min 13 s, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-12-05 14:48 IST, `mvn -B clean verify` at 6acf70e in a clean git worktree, 8 min 17 s, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -243,7 +249,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I3a P2 Shard planner sized by measured cost | done: calibration measured about 27 µs per user and 0.35 µs per order (the write dominates; R² 0.93-0.94; a full pass predicted within 9%); cost-based plans covering every key; at 1,000 shards the worst shard fell from 680 ms (equal user counts, 5.44x median) to 444 ms (the heaviest user alone, the floor); default 1,000 shards | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 29, 94.42% / 93.07% |
 | I3a P3 Worker pool with leases | done: claim by one UPDATE over FOR UPDATE SKIP LOCKED (16 racing claimers, each of 200 shards handed out once); renewal by progress inside every write batch with a fencing epoch (a too-slow worker's batch rolls back); a killed process's 4 shards taken over one ttl (about 10.1 s) later, cycle complete; 2 workers 1.8x faster than 1, flat beyond (the store's page writes) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 41, 94.35% / 92.24% |
 | I3a P4 Checkpoint table | done: state PENDING/RUNNING/DONE/FAILED, `last_key` and heartbeat written by the lease renewal inside each batch's own transaction (exactly the committed work); resume strictly after the key; FAILED after 3 failures, `--work.retry-failed`; killed at 80%, the restart did only the open 20% in 19 s (the old job: 137 s from user 1), no user written twice | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 48, 94.88% / 92.90% |
-| I3a P5-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
+| I3a P5 Idempotent writes stamped with cycle_id | done: write only what a cycle changes, stamped `refresh_cycle_id` (discount-service V16); unchanged rows left out before the upsert (an upsert that skips still locks: 616 MB of WAL found and fixed); one RUNNING cycle (V5); an unchanged cycle 13.6 s and 2.2 MB WAL (Phase 3: 80 s, 3.3 GB); 14,943 drifted rows repaired and stamped exactly | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 38 / 54, 95.03% / 93.46% |
+| I3a P6-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -4859,18 +4866,141 @@ lease ttl for its shards to be taken over.
 
 ## Initiative 3a, Phase 5: Idempotent writes stamped with cycle_id
 
-> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+A refresh now writes only what it changes, stamps what it changes with its cycle, and can be replayed any number of
+times. Files:
+- discount-service Flyway V16: `entitlements.refresh_cycle_id` (nullable, no foreign key; the event path does not
+  touch it): the refresh cycle that last CHANGED the row.
+- refresh Flyway V5: a partial unique index that allows one RUNNING cycle at a time.
+- `process/RangeProcessor`: a stamp per processor (the cycle), the write rule in the upsert's WHERE, and each batch
+  leaving out unchanged rows before it sends anything; `process/WriteRule`: the same rule in Java.
+- `worker/WorkCommand`: refuses without V16 and while another cycle runs (`AnotherCycleRunningException`).
+- `infra/refresh/cycle_run.sh` (a cycle with WAL and tuple counters) and `infra/refresh/drift.sql` (SYNTHETIC drift
+  and its expected repair).
 
-**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
-1. First build: `WorkCommand.java:[97,14] variable started is already defined`: my new `boolean started` (did the
-   cycle start) clashed with the existing `long started` (the run's start time). Renamed to `cycleStarted`.
-2. Wrong assumption: "an upsert whose `ON CONFLICT ... DO UPDATE ... WHERE` rejects the update writes nothing". The
-   first unchanged cycle (cycle 17, 2 workers, `infra/refresh/cycle_run.sh 2 unchanged`, jar 3329398) updated 0 rows
-   (`n_tup_upd` 114,574,234 before and after, 0 dead rows) but still wrote 616 MB of WAL. `SELECT xmax FROM
-   entitlements WHERE user_id LIKE 'usr-00001%'`: 100 of 100 rows had a non-zero `xmax` with their old `xmin`: the
-   upsert LOCKS every conflicting row even when the WHERE then skips it, and a row lock is written into the row's
-   header (a dirty page, a WAL record). Fix: each batch first reads its users' current rows (a plain SELECT, no lock)
-   and sends only the rows that would change; the SQL WHERE stays as the authority for a concurrent change.
+### Why it exists
+The plan: "Stamp every write with a `cycle_id`. Replaying a shard overwrites its own earlier output and never
+duplicates it." Phases 3 and 4 made replays normal: a takeover, a resume, a retry and a rerun all process some users
+again. Phase 1 also left two open items here: every run rewrote 4.9 million unchanged rows (3.3 GB of WAL, 4.9 million
+dead rows), and the refresh does not evict the cache.
+
+### How it works
+**The write rule.** A refresh of cycle C writes a user's row only if it CHANGES it:
+```
+write if  no row yet
+      or  row.version < history.version                          (a missed order event: the history is newer)
+      or  row.version = history.version AND content differs       (new rules)
+          AND (row.refresh_cycle_id is NULL or <= C)               (no LATER cycle changed it)
+otherwise leave it: equal, made newer by an order event, or changed by a later cycle
+a written row gets refresh_cycle_id = C (and updated_at = now)
+```
+What that gives:
+- **Replay is harmless.** Processing the same users again finds nothing to change: no write at all. That is
+  "never duplicates": the row is keyed by user, so there is nothing to duplicate, and an equal row is not even touched.
+- **A cycle overwrites its own output.** A row stamped C with other content is rewritten by a replay of C.
+- **Cycles cannot go backwards.** A late writer of cycle 8 cannot set back what cycle 9 changed. Belt and braces: only
+  one cycle may be RUNNING (V5), and a finished cycle's shards hold no leases, so its zombies are fenced anyway.
+- **Order events win.** A row an event made newer than the history is never touched.
+
+**Leave unchanged rows out BEFORE the upsert.** My first version put the rule only in the upsert's WHERE. An unchanged
+cycle then updated 0 rows but still wrote 616 MB of WAL: `INSERT ... ON CONFLICT DO UPDATE ... WHERE <false>` still
+LOCKS the conflicting row, and a row lock is written into the row's header (a dirty page and a WAL record). Now each
+batch transaction first reads its 1,000 users' current rows (a plain SELECT, no lock), applies the same rule in Java
+(`WriteRule`) and sends only the rows that change. The SQL WHERE stays the authority: if an order event changes a row
+between the read and the upsert, the database decides with the current row.
+
+**Why idempotent writes matter more than exactly-once processing** (the plan's question). Exactly-once processing
+would need the read, the computation, the write and the record of progress to be one atomic step across every failure:
+worker crashes, lease takeovers, network errors, retries. This pipeline instead processes users AT LEAST once and makes
+the effect of each processing idempotent, so processing twice equals processing once. The result is exactly-once
+EFFECTS, which is what anyone reading an entitlement cares about, and it is easy to prove (a replay changes 0 rows).
+
+### Decisions and alternatives we rejected
+| Decision | Why | Rejected |
+|---|---|---|
+| Stamp only rows the cycle CHANGES | The stamp is then free: a cycle that changes nothing writes nothing. Coverage ("every user processed") is proven by the checkpoint table (every shard DONE with its users), not by stamps | Stamping every row (a write per user per cycle: Phase 1's 3.3 GB of WAL and 4.9 million dead rows, every cycle) |
+| The stamp in `entitlements` (V16 in discount-service) | It must sit on the row it describes, to guard that row; discount-service owns the table, so the migration is its | A per-cycle output table keyed (cycle_id, user_id) (a second write of every user, then a copy into the serving table) |
+| No foreign key to `refresh.cycles` | discount-service must not depend on the pipeline's schema | A cross-schema foreign key |
+| "No later cycle changed it" in the rule, plus one RUNNING cycle (V5) | Two independent guards against an older result overwriting a newer one | Only one of them |
+| Leave unchanged rows out in Java, keep the SQL WHERE | An upsert that skips still locks the row (measured: 616 MB of WAL, every row's `xmax` set); the WHERE keeps it correct under a concurrent event | The WHERE alone; `SELECT ... FOR UPDATE` first (locks every row too) |
+| No cache eviction by the pipeline | Evicting needs discount-service's key format and cache-tier switch inside the pipeline; a changed row is stale in the cache for at most the cache TTL (10 minutes, with jitter); a normal cycle changes no rows, the drift experiment 14,943 of 5,000,000 | Copying the key format into the pipeline (couples it to the service's cache internals); a Kafka message per changed user for the service to evict (a new consumer for a 10-minute window) |
+| Calibration stamps `NO_CYCLE` (0) | Its writes belong to no cycle; 0 is below every cycle id, so any cycle may overwrite them | A cycle id for calibration (calibration is not a cycle) |
+
+### Wrong assumptions and what actually happened
+- **"An upsert whose WHERE rejects the update writes nothing."** It locks the row. Cycle 17 (2 workers): `n_tup_upd`
+  unchanged, 0 dead rows, but 616 MB of WAL, and 100 of 100 sampled rows had `xmax` set with their old `xmin`.
+  After leaving unchanged rows out (cycle 18): 2.2 MB of WAL, 13.6 s instead of 55.3 s.
+- **"With the writes gone, more workers will scale."** Not much: 1 worker 20.9 s, 2 workers 13.6 s, 4 workers 12.9 s,
+  8 workers 12.5 s. The ceiling moved to the read side; that is Phase 8's capacity model.
+
+### Errors and problems faced
+1. First build: `WorkCommand.java:[97,14] variable started is already defined` (a new `boolean started` next to the
+   existing `long started`). Renamed to `cycleStarted`.
+2. The 616 MB of WAL (Wrong assumptions above).
+3. Existing tests counted written rows on a population whose rows already equal the history; with the new rule
+   nothing is written there, correctly. Those tests now seed without entitlement rows (every write is an insert), and
+   `IdempotentWritesIT` tests the rule on a population that has them.
+
+### Failure experiments
+**Unchanged rows rewritten every cycle (Phase 1's open item), before and after** (data file section 2). One cycle over
+5,000,000 users in which nothing changes:
+
+| | time (2 workers) | WAL | rows updated | dead rows |
+|---|---|---|---|---|
+| Phase 3, every row rewritten | 79.0 / 84.4 s | about 3.3 GB | 4,948,945 | about 4.9 million |
+| stamp, rule in the WHERE only | 55.3 s | 616 MB | 0 | 0 (but every row locked) |
+| stamp, unchanged rows left out | 13.6 s | 2.2 MB | 0 | 0 |
+
+**Drift repaired exactly** (`drift.sql`, cycle 22, 4 workers). 3 × 5,016 SYNTHETIC drifted rows: a wrong tier at the
+same version, a deleted row, a row one version behind. From the history, the rule must change 4,967 + 5,016 + 4,960 =
+14,943 rows (105 rows of the sets were already newer than the history from I2 drill events). The cycle stamped
+exactly 14,943 rows, none outside the three sets; afterwards every set equals the history and the 105 newer rows are
+untouched; `n_tup_ins` +5,016, `n_tup_upd` +9,927; 14.2 s and 20 MB of WAL.
+
+**Tested** (`IdempotentWritesIT`, `WriteRuleTest`): a replay of unchanged data writes 0 of 2,000 rows and locks none
+(`xmax` stays 0); drift repaired and stamped; a late writer of cycle 8 leaves cycle 9's change, a replay of cycle 9
+and cycle 10 overwrite it; a second cycle cannot start while one runs; work refuses without V16.
+
+### Measurements
+Apple M4, Docker Desktop VM (10 CPUs, 8 GB), postgres:16-alpine with default settings, ON BATTERY (58% to 54%), app
+stopped, 2026-12-05 14:30-14:41 IST, jars 3329398 and 4704cee. Data file:
+`docs/data/i3a-phase-5-idempotent-writes-2026-12-05.txt`.
+
+| What | Result |
+|---|---|
+| V16 on the live table (5.6 million rows) | 1.0 s (no rewrite: nullable, no default) |
+| Unchanged cycle, rule in the WHERE only (cycle 17) | 55.3 s, 616 MB WAL, 0 updated |
+| Unchanged cycle, unchanged rows left out (cycles 18-21) | 1 worker 20.9 s, 2: 13.6 s, 4: 12.9 s, 8: 12.5 s; WAL 2.1-3.1 MB |
+| The same work, old job (Phase 1) / Phase 3 workers | 135-145 s / 79-84 s, 3.2-3.4 GB WAL |
+| Drift repair (cycle 22, 4 workers) | 14,943 rows changed and stamped as predicted, 14.2 s, 20 MB WAL |
+
+### Where it differs from production
+- A changed row stays stale in the cache for up to the TTL (10 minutes); production would decide with the product
+  whether a recompute's changes must be visible sooner (then: an eviction message the service consumes).
+- The drift is SYNTHETIC and made in SQL; real drift comes from missed events and rule changes, in unknown amounts. A
+  rule change that alters many rows would bring back write volume in proportion (and, with it, Phase 3's ceiling).
+- The pipeline writes PostgreSQL only (OLD_ONLY). After the I2 migration the serving store is ScyllaDB; the same rule
+  would need a conditional write there (an LWT or a read-then-write with the version as timestamp).
+- One run per configuration, on battery.
+
+### Defend it
+- **What does the cycle_id stamp do?** It records which cycle last changed a row, and it guards the order of cycles:
+  a row changed by cycle 9 cannot be set back by a late writer of cycle 8. A replay of the same cycle may rewrite its
+  own output.
+- **What happens when a shard is processed twice?** Nothing: the second pass finds every row already right and writes
+  0 rows. Measured: a whole cycle over unchanged data changed 0 rows and wrote 2.2 MB of WAL.
+- **Why idempotent writes rather than exactly-once processing?** Exactly-once processing would need reading, computing,
+  writing and recording progress to be one atomic step across crashes, takeovers and retries. At-least-once processing
+  plus idempotent writes gives exactly-once effects, and that is checkable.
+- **Why don't you stamp every row?** Because the stamp would then cost a write per user per cycle: Phase 1 measured
+  that at 3.3 GB of WAL and 4.9 million dead rows per run. "Every user was processed" is proven by the checkpoint
+  table instead.
+- **What surprised you?** An upsert whose condition skips the update still locks the row, and the lock is a write.
+  Leaving unchanged rows out before the upsert took an unchanged cycle from 616 MB to 2.2 MB of WAL and from 55 s to
+  14 s.
+- **What about the cache?** A changed entitlement is served from the cache for at most its TTL (10 minutes). A normal
+  cycle changes nothing; the drift test changed 0.3% of users. I chose that bound over coupling the pipeline to the
+  service's cache internals, and wrote it down as an open issue.
 
 ---
 
@@ -5026,6 +5156,7 @@ lease ttl for its shards to be taken over.
 | TTL | Time to live: how long a cache entry is kept |
 | Two-proportion z-test | Compares two conversion rates using the normal approximation |
 | Unique constraint | A database rule that no two rows share a value; the last line of defence against duplicates |
+| Upsert (`INSERT ... ON CONFLICT DO UPDATE`) | Insert, or update the existing row with the same key. With a `WHERE` on the update, a row that fails it is not updated but IS locked, and the lock writes the row's header (I3a Phase 5: 616 MB of WAL for a cycle that changed nothing) |
 | Upsert / `ON CONFLICT` | Insert, or update if the key exists, in one statement |
 | Variant / arm | One version of the experience in an experiment (control is the unchanged one) |
 | Version guard | Apply a change only if its version is newer than the stored one |
@@ -5077,8 +5208,8 @@ lease ttl for its shards to be taken over.
 | Under +500 ms ScyllaDB latency the old read path collapsed far beyond the expected concurrency (k6 p99 18.9 s, 223/s); with the 50 ms timeout p99 is about 3x the timeout (149 ms) | Both causes [UNVERIFIED] (thread dumps under the fault would show where requests wait); a circuit breaker on ScyllaDB reads stays an option | I2 Phase 8 |
 | `entitlement_store_new_connected` means "has a session", not "can reach ScyllaDB" (it stayed 1 for a 120 s outage) | A dashboard reader can be misled; the failed-writes and outbox panels show an outage. A reachability probe would be clearer | I2 Phase 8 |
 | `backfill.durability-window` (15 s) is tied to ScyllaDB's `commitlog_sync_period_in_ms` (10 s) | A changed sync period needs a changed window; nothing checks the two together | I2 Phase 8 |
-| A refresh rewrites rows whose content did not change (old job: 4,948,945 equal rows per run, only `updated_at` new) | 3.2-3.4 GB of WAL per run, about 4.9 million dead rows, `entitlements` 532 MB -> 1,414 MB on the local stack; under a dual strategy every such row would also be a ScyllaDB write | I3a Phase 1 -> Phase 5 (idempotent writes) |
-| The old job does not evict the Redis entry of a row it changes | A changed entitlement is served stale from the cache until its TTL. No row changed content in the measured runs, so nothing was stale; the pipeline must evict (or decide why not) | I3a Phase 1 -> Phase 5 |
+| ~~A refresh rewrites rows whose content did not change~~ Resolved in I3a Phase 5 for the pipeline (an unchanged cycle: 0 rows, 2.2 MB WAL); the old job keeps its rule (old job: 4,948,945 equal rows per run, only `updated_at` new) | 3.2-3.4 GB of WAL per run, about 4.9 million dead rows, `entitlements` 532 MB -> 1,414 MB on the local stack; under a dual strategy every such row would also be a ScyllaDB write | I3a Phase 1 -> Phase 5 (idempotent writes) |
+| The refresh (old job and pipeline) does not evict the cache entry of a row it changes | Decided in I3a Phase 5: a changed entitlement is stale in the cache for at most the TTL (10 minutes); a normal cycle changes no rows, the drift test 0.3% of users. Evicting would couple the pipeline to the service's cache keys and tiers | I3a Phase 1 -> Phase 5 (decided, kept open) |
 | Local ScyllaDB differs from PostgreSQL in `updated_at` on about 4.9 million rows after the old-job runs | Expected under OLD_ONLY (ScyllaDB is not written). An I2 drill or a parity scan now needs a backfill or reconcile first | I3a Phase 1 (local stack) |
 | Why HOT updates stay rare (13-66 of 4.9 million per run) even after autovacuum ran | [UNVERIFIED]; the guess (full pages: fillfactor 100 after I2's VACUUM FULL) was not tested | I3a Phase 1 |
 | Read p50 was lower while the old job ran (about 0.23 ms against 0.44-0.50 ms idle, 3 pairs) | Cause [UNVERIFIED] (guess: a busy VM keeps its CPUs out of deep idle); does not change the p99 reading | I3a Phase 1 |
@@ -5091,3 +5222,5 @@ lease ttl for its shards to be taken over.
 | Lease ttl and poll interval are laptop values; no jitter on idle polling | Many idle workers would poll in step | I3a Phase 3 |
 | No metrics endpoint for the pipeline yet (the record is `refresh.shards`) | No live dashboard of a running cycle | I3a Phase 3 -> Phase 8 |
 | FAILED shards are reported only by `work`'s exit code and log | Nobody is paged; a cycle can sit RUNNING with FAILED shards | I3a Phase 4 -> Phase 8 (runbook, alerting) |
+| With no writes, the pipeline still stops scaling after about 2 workers (1: 20.9 s, 2: 13.6 s, 4: 12.9 s, 8: 12.5 s) | The ceiling moved to the read side (order-history reads, the per-batch SELECT); cause [UNVERIFIED] | I3a Phase 5 -> Phase 8 (capacity) |
+| A rule change that alters many rows brings back write volume in proportion | Phase 3's write ceiling returns for such a cycle; the rate limiter (Phase 6) is the protection | I3a Phase 5 -> Phase 6 |
