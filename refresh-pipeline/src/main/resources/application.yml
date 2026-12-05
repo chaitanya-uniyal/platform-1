@@ -46,3 +46,21 @@ old-job:
   batch-size: 1000              # upserts per write transaction
   fetch-size: 10000             # order rows per round trip of the single streaming read
   progress-every-users: 250000
+
+# Processing one key range (Initiative 3a, Phase 2+): calibrate, measure-plan, and the workers later.
+process:
+  batch-size: 1000              # upserts per write transaction
+  fetch-size: 10000             # order rows per round trip of the range's streaming read
+
+# Cost calibration (Initiative 3a, Phase 2): `calibrate`. Processes about 52 ranges of about 5,000 users for real.
+calibrate:
+  candidate-ranges: 1000        # equal-user-count ranges the samples are drawn from
+  sample-ranges: 48             # evenly spaced over the key space
+  heavy-ranges: 4               # plus the 4 candidates with the most orders
+  warmup-ranges: 3              # processed first, timing discarded
+
+# Shard plan (Initiative 3a, Phase 2): `plan`, `measure-plan`.
+plan:
+  strategy: COST                # or EQUAL_USERS (the naive plan, for comparison)
+  shards: 64                    # about this many; users heavier than one shard's target get a shard each
+  cycle-id: 0                   # measure-plan: --plan.cycle-id=N

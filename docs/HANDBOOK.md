@@ -4384,6 +4384,12 @@ Reading the numbers:
    containing `usr-000001`. The heaviest user is also the FIRST key, so its own shard is shard 1, whose start is null
    (below every key). The test now finds the heaviest user's shard by its order count. Three users each outweigh one
    shard's target at 100 shards.
+3. Wrong assumption, a design flaw caught by `CostCalibratorIT`: `IllegalArgument the samples do not separate the
+   coefficients (dependent columns)`. I sampled single candidate ranges, but candidates are cut by EQUAL user count,
+   so every sample had the same number of users: the "users" column was a constant, indistinguishable from the
+   per-range intercept, and no fit can tell a fixed cost per range from a cost per user then. The solver refused it
+   (as designed). Fixed: the evenly spaced samples cycle through 1, 2 and 4 merged candidates, so user counts differ.
+   The second failure (`aFitWithANonPositiveCoefficientIsRejectedAndNotStored:72`, wrong exception) had the same cause.
 
 ---
 
