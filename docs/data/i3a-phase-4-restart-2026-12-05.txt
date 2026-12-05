@@ -1,0 +1,34 @@
+# Initiative 3a, Phase 4: the plan's "a run fails at 80% and has to restart from zero", against the checkpoint table
+# Date: 2026-12-05 13:55-13:58 IST. Code: 3d40b0f (jar built in a clean git worktree) + infra/refresh/work_restart.sh
+#   (committed with this file). Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop VM (10 CPUs, 8 GB);
+#   postgres:16-alpine, default settings. ON BATTERY (69%, discharging), Low Power Mode off, caffeinate -i. App stopped,
+#   write strategy OLD_ONLY. Data: 5,000,000 SYNTHETIC users, 20,000,300 orders.
+#
+# == 1. Flyway V4 on the live database (first command of the new jar: plan --plan.shards=1000)
+#   Migrating schema "refresh" to version "4 - shard checkpoints" ... Successfully applied 1 migration (0.102 s)
+#   Shard states derived for the 15 existing cycles: cycles 5-15 (run) 1,000 or 65 DONE each; cycles 1-4 (only planned)
+#   PENDING; the new cycle 16 PENDING (1,000 shards, COST, model 2).
+#
+# == 2. infra/refresh/work_restart.sh 16 2 (2 workers, one JVM, SIGKILL at 80% of shards DONE, then the same command again)
+# START 2026-12-05 13:56:38 IST cycle=16 shards=1000 workers=2 69%; discharging
+# KILLED JVM 77934 at 70 s
+# at the kill: DONE 801, PENDING 197, RUNNING 2
+# running at the kill: shard 4 last_key usr-0012115 of 5084 users
+# running at the kill: shard 44 last_key (none) of 5082 users
+# RESTART exit=0 after 19 s (whole cycle 89 s)
+# shard 4 resumes after its checkpoint usr-0012115 (attempt by epoch 2)
+# RESULT work cycle_id=16 workers=2 shards_by_this_process=199 users_by_this_process=985368 leases_lost=0 wall_ms=16885 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+# resumed: shard 4 attempts 2 epoch 2, measured_users (restart only) 3084 of 5084
+# resumed: shard 44 attempts 2 epoch 2, measured_users (restart only) 5082 of 5082
+# cycle DONE in 86.8 s; shards DONE 1000 of 1000
+# END 13:58:07
+#
+# == 3. Against the old job (docs/data/i3a-phase-1-old-job-baseline-2026-12-05.txt, section 2: killed at 80%)
+# old job:  killed after 119 s; the rerun started at user 1 and took 137 s; one successful cycle 256 s; the 3,949,927
+#           rows written before the kill were written again.
+# pipeline: killed after 70 s with 801 of 1,000 shards DONE; the restart (same command) took 19 s from the kill
+#           (16.9 s inside the JVM, including the wait for the dead workers' 2 leases to expire, ttl 10 s) and
+#           processed only the 199 shards not DONE, 985,368 users; shard 4 resumed after its checkpoint (3,084 of its
+#           5,084 users), shard 44 had no committed batch and was processed whole. No user written twice; at most one
+#           uncommitted batch (1,000 users) per worker was lost. One cycle 89 s wall (86.8 s by the database), against
+#           about 80 s for an uninterrupted run with 2 workers (Phase 3: 79.0, 84.4 s).
