@@ -4126,6 +4126,26 @@ G = code or document read today; C = CI on GitHub.
 
 ---
 
+## Initiative 3a, Phase 1: Synthetic users, order histories and the old job
+
+> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+
+**Where the plan's 3a narrative is built** (the Initiative 2 audit's lesson: map every line, not only the numbered list):
+| Plan line | Phase |
+|---|---|
+| "Synthetic user table ... with a spread of order histories" (build step 1) | 1 |
+| The old job: "runs too long, cannot be restarted midway, hammers the datastore"; "a run fails at 80% and has to restart from zero" | 1 (built as the baseline, measured) |
+| Shard planner sized by measured cost (step 2) | 2 |
+| Worker pool with leases (step 3) | 3 |
+| Checkpoint table: state, last key, heartbeat (step 4) | 4 |
+| Idempotent writes stamped with `cycle_id` (step 5) | 5 |
+| Token bucket; slow down when store latency rises (step 6) | 6 |
+| Kill workers, expire a lease, two workers on one shard; no duplicates, no gaps (step 7) | 7 |
+| Capacity model, extrapolated to 100 million, first bottleneck named; "adding workers makes the job fail faster" | 8 |
+| Dry-run mode compared with the old job's output; a small slice, then everyone; the old job kept as a fallback; a runbook; the runtime trend on a dashboard | 8 |
+
+---
+
 ## Glossary
 
 | Term | Meaning |
