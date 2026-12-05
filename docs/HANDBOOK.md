@@ -85,7 +85,12 @@ Initiative 3a (in progress): refresh-pipeline (command line; its own schema `ref
   old-job (the baseline): ONE streaming read of the history -> fold per user (CountableOrders, RepeatTiers) ->
     1,000-row upserts WHERE stored version <= history version; OLD_ONLY re-checked FOR SHARE in every batch;
     no checkpoint, no rate limit (measured: about 140 s, 3.3 GB WAL per run; killed at 80% it restarts from user 1)
-  next: Phase 2 (shard planner sized by measured cost)
+  calibrate: 51 sample ranges processed for real -> least squares: time = c0 + a*users + b*orders (refresh.cost_models;
+    measured about 27 us per user, 0.35 us per order: the write per user dominates)
+  plan: per-user order counts in key order -> cut BEFORE a shard exceeds total/N (COST, or EQUAL_USERS to compare);
+    a user heavier than the target gets its own shard; ranges cover every key (NULL ends), contiguity checked in Java
+    and SQL (refresh.cycles, refresh.shards); measure-plan runs a plan's shards one by one and records their cost
+  next: Phase 3 (worker pool with leases)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -190,13 +195,18 @@ $JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT
 docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -f - < refresh-pipeline/sql/order-history-profile.sql
 $JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar old-job --spring.profiles.active=local   # OLD_ONLY only
 infra/refresh/old_job_run.sh <name>          # one run with WAL/tuple counters and a read probe; old_job_kill80.sh; probe.sh <name> <s>
+# Phase 2 (checked 2026-12-05: calibrate about 36 s, plan about 16 s, measure-plan about 130 s; all OLD_ONLY only)
+$JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar calibrate --spring.profiles.active=local
+$JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar plan --spring.profiles.active=local \
+  --plan.shards=1000 --plan.strategy=COST    # prints RESULT plan cycle_id=N ...
+$JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar measure-plan --spring.profiles.active=local --plan.cycle-id=N
 ```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
 first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 MODE=steady RATE=1000 WARMUP=10s
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-12-05 11:52 IST, `mvn -B clean verify` at da5143a in a clean git worktree, 7 min 54 s, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-12-05 12:44 IST, `mvn -B clean verify` at 5cf8b4b in a clean git worktree, 8 min 3 s, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -219,7 +229,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I2 P8 Failure drills | done: 4 drills (store killed mid-backfill, dual-write link cut + half-success, 10 corrupted rows found exactly, rollback at 1/10/50/100% + slow ScyllaDB); 6 defects found and fixed (lost acknowledged writes behind the checkpoint, half-success never healed, checker crash on an invalid row, reconcile copying corruption into PostgreSQL, nanosecond rounding, 1 s read timeout); Initiative 2 retrospective | migration-core 11 / 13; discount-service 208 / 146 (+ 18 Python), 93.82% lines / 82.75% branches; migration-toolkit 42 / 50, 94.65% / 93.07% |
 | I2 completion audit (2026-12-03, the user's request) | done: 46 of 49 plan requirements VERIFIED, 3 PARTIAL; plan steps 7 (flip with a safety window) and 8 (decommission) built (V14, V15, `decommission-*`) and run live (drill 5); 3 defects fixed (stale rollback from NEW_ONLY, deletable switch rows, a switch treated as instant) | migration-core 11 / 13, 95.29% / 95.37%; discount-service 208 / 149 (+ 18 Python), 93.78% / 82.64%; migration-toolkit 45 / 53, 94.88% / 93.43%; promtool SUCCESS |
 | I3a P1 Synthetic order histories and the old job | done: 20,000,300 SYNTHETIC orders for the 5,000,000 I2 users (one user 937,375; 1,000 equal-count key ranges differ 64x in work); the history reproduces 4,948,945 stored rows, the other 51,055 are newer; old job (baseline) about 140 s, 3.2-3.4 GB WAL per run, killed at 80% it restarts from user 1 (256 s per cycle) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 15 / 17, 94.83% / 88.04% |
-| I3a P2-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
+| I3a P2 Shard planner sized by measured cost | done: calibration measured about 27 µs per user and 0.35 µs per order (the write dominates; R² 0.93-0.94; a full pass predicted within 9%); cost-based plans covering every key; at 1,000 shards the worst shard fell from 680 ms (equal user counts, 5.44x median) to 444 ms (the heaviest user alone, the floor); default 1,000 shards | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 29, 94.42% / 93.07% |
+| I3a P3-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -4373,30 +4384,173 @@ Reading the numbers:
 
 ## Initiative 3a, Phase 2: Shard planner sized by measured cost
 
-> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+A way to cut the 5,000,000 users into shards of equal WORK, and the measurements that say what work costs. Files in
+`refresh-pipeline` (package `com.platform1.discount.refresh`):
+- Flyway V2: `refresh.cost_models` (one row per calibration), `refresh.cycles` (one row per planned refresh cycle,
+  status PLANNED for now), `refresh.shards` (the key ranges of a cycle, with `measured_*` columns).
+- `process/RangeProcessor` (behind the `RangeWork` interface): recompute and write the users of one key range. It is
+  the pipeline's unit of work; Phase 3's workers will call it per shard.
+- `calibrate/CostCalibrator`, `LeastSquares`, the `calibrate` command: measure the cost per user and per order.
+- `plan/ShardPlanner` (pure), `UserCostReader`, `PlanStore`, the `plan` command: cut and store a plan.
+- `plan/MeasurePlanCommand` (`measure-plan`), `Makespan`: run a plan's shards one by one and record what each cost.
 
-**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
-1. `ShardPlannerTest.onAZipfPopulationCostShardsAreEvenWhereEqualUserShardsAreNot:98`: `Expecting actual:
-   4.403686252771618 to be greater than: 5.0`. My guess for 100,000 users in 100 equal-count shards was wrong (the
-   heaviest user holds a smaller share of a smaller population: 3 x 100,000 / H(100,000) = about 24,800 orders); the
-   planner was right. The bound is now "> 3", with the measured 4.40 in a comment.
-2. Same test, next assertion: the single-user shards' start keys were `[null, "usr-023607", "usr-061804"]`, not
-   containing `usr-000001`. The heaviest user is also the FIRST key, so its own shard is shard 1, whose start is null
-   (below every key). The test now finds the heaviest user's shard by its order count. Three users each outweigh one
-   shard's target at 100 shards.
-3. Wrong assumption, a design flaw caught by `CostCalibratorIT`: `IllegalArgument the samples do not separate the
-   coefficients (dependent columns)`. I sampled single candidate ranges, but candidates are cut by EQUAL user count,
-   so every sample had the same number of users: the "users" column was a constant, indistinguishable from the
-   per-range intercept, and no fit can tell a fixed cost per range from a cost per user then. The solver refused it
-   (as designed). Fixed: the evenly spaced samples cycle through 1, 2 and 4 merged candidates, so user counts differ.
-   The second failure (`aFitWithANonPositiveCoefficientIsRejectedAndNotStored:72`, wrong exception) had the same cause.
-4. Wrong assumption (Phase 1's reading of its own profile): "1,000 equal-count ranges differ 64x in rows, so 64x in
-   work". The live calibrations (models 1 and 2, `calibrate`, jar e764799) measured about 27 us per USER (mostly the
-   entitlement write) and only 0.32-0.39 us per ORDER row. The heaviest user's 937,375 orders cost about 0.33 s; a
-   64-shard range of about 78,000 users costs about 2.2 s. Rows are not the cost here; the write per user is.
-5. The fitted per-range cost is noise: +15,957 us (model 1), -899 us (model 2). A negative intercept would give an
-   empty range a negative estimate, which `shards.est_cost_us >= 0` refuses. Fixed before planning: `rangeCost` is
-   clamped at 0 (test `aNegativeFittedInterceptNeverGivesANegativeEstimate`).
+### Why it exists
+The plan: "Split users by ID range into shards of roughly equal work. Equal row counts are not enough if some users
+take far longer to process, so size by measured cost." A refresh cycle is only as fast as its slowest shard: with W
+workers it cannot end before max(longest shard, total work / W). Shards also decide what a crash loses (Phase 4) and
+what two workers can fight over (Phase 3), so they must exist, cover every user exactly once, and be roughly equal.
+
+### How it works
+**1. Measure the cost** (`calibrate`). The work of a range is reading its order rows, folding each user, and writing
+one entitlement per user. Model:
+```
+time(range) = c0 + a * users + b * orders        c0: fixed per range, a: per user, b: per order row
+```
+To find a, b and c0:
+1. Cut the key space into 1,000 ranges of equal user count (candidates).
+2. Take 48 of them evenly spaced over the key space, each as 1, 2 or 4 consecutive candidates merged (so the samples
+   have different user counts), plus the 4 candidates with the most orders (they hold the heaviest users; without
+   them b would be measured only over small counts).
+3. Process 3 samples once to warm up (JIT, connections, caches), discard that timing, then process all 51 for real
+   and time each.
+4. Fit the line by least squares (`LeastSquares`: the three normal equations solved by Gaussian elimination). A model
+   with a non-positive a or b is refused; R² is stored with it.
+
+Least squares in plain words: choose a, b, c0 so that the sum of squared differences between the measured times and
+the times the formula predicts is as small as possible. R² is the share of the variation in the times that the
+formula explains (1 = all of it).
+
+**2. Cut the plan** (`plan`). Stream the users in key order with their order counts (`GROUP BY user_id` over the
+primary-key index). Each user weighs `a + b * orders` (COST) or 1 (EQUAL_USERS, the naive plan, kept to compare).
+The target is the total weight divided by the shard count. Walking the users:
+```
+if the shard is not empty and (shard weight + this user's weight) > target:  close the shard here (end = this user)
+add the user to the shard
+```
+So no shard exceeds the target unless one user alone does. A user is never split (its entitlement is one fold over
+all its orders), so such a user gets a shard of its own, and that shard is a floor under the cycle's duration.
+
+**3. Store it safely** (`PlanStore`). The first shard starts below every key (NULL), each shard ends exactly where the
+next starts, and the last ends above every key (NULL). The shards therefore cover EVERY possible key, including users
+added after planning. The cycle and all its shards are inserted in one transaction, and contiguity is checked twice:
+in Java by equality only, and in SQL with `lag(end_key)` in the database's collation. Java never ORDERS user IDs:
+PostgreSQL's collation (`en_US.utf8`) and Java's `String.compareTo` can disagree, so the boundaries come from the
+database and only the database compares them.
+
+**4. Check it against reality** (`measure-plan`). Run every shard of a plan in one process, one after another, record
+the real time per shard, and compute what W workers would take by LPT (longest shard first, to the least-loaded
+worker). That last number is a simulation from measured times, labelled as such; Phase 3 measures real workers.
+
+### Decisions and alternatives we rejected
+| Decision | Why | Rejected |
+|---|---|---|
+| A linear cost model `c0 + a*users + b*orders`, fitted from real processing | It is what a range does (one write per user, one read per order); two coefficients are easy to explain and to check (it predicts a full pass within 9%) | Rows as the cost (measured wrong here: the write per user dominates); per-user timing (too fine to measure, the work happens in batches) |
+| Calibrate by processing real ranges, with real (idempotent) writes | The write is most of the cost; a dry run would measure the wrong thing. The version guard makes the writes safe to repeat; OLD_ONLY only | Timing reads only; a separate copy of the table |
+| Samples of 1, 2 and 4 merged candidates | Equal-count candidates make "users" a constant, which least squares cannot separate from c0 (found by a test) | Single candidates |
+| Never split a user; a heavy user gets its own shard | The entitlement is one fold over all of a user's orders; splitting it needs a merge step and cross-shard coordination | Splitting heavy users' orders (more moving parts for 0.3-0.4 s here) |
+| Cut BEFORE exceeding the target | The largest shard is what limits a W-worker run; this keeps every multi-user shard at or below the target | Cutting after reaching it (shards up to one user over) |
+| EQUAL_USERS as the same planner with weight 1 | One algorithm, so the comparison isolates the weighting | A separate naive planner |
+| Ranges cover every key (NULL ends), contiguity checked in Java and in SQL | "No gaps" is Phase 7's acceptance test; users added after planning still land in exactly one shard | Ranges between the first and last user seen (new users outside them would be missed) |
+| Keys compared only by PostgreSQL | Its collation and Java's order can differ; the shards are scanned by the database's index order | Sorting or comparing IDs in Java; `COLLATE "C"` on the queries (then the primary-key index, in `en_US.utf8`, cannot serve the range scan) |
+| Default 1,000 shards | Measured: no per-shard overhead against 64 shards; the worst shard is then the heaviest user alone; many shards per worker absorb random spikes. To be revisited when leases add a cost per shard | 64 (the heaviest user's range was the slowest shard in both runs) |
+| Estimates clamped at 0 | The fitted c0 is noise and can be negative | Refusing a model with c0 < 0 (it is noise, not an error) |
+| The old job's write rules copied into `RangeProcessor`, not shared | The old job is the measured, frozen baseline; Phase 5 changes the pipeline's writes | Refactoring the old job (its measurements would no longer describe the code) |
+| `RangeWork` interface for the calibrator | Tests feed exact timings, so the fit is tested deterministically; the real fit is proven on the 5-million-user data | Testing the fit on real timings of a small population (noise larger than the signal: flaky) |
+| Least squares written by hand (3×3) | Ten lines; no dependency for one small system | A math library |
+
+### Wrong assumptions and what actually happened
+- **"Rows are the work."** Phase 1's profile showed 1,000 equal-count ranges differing 64 times in rows, and I read
+  that as 64 times the work. The calibration measured about 27 µs per user (mostly the write) and only 0.32-0.39 µs
+  per order row. The heaviest user's 937,375 orders cost about 0.4 s, while an average range of a 64-shard plan costs
+  about 2 s. At 64 shards the skew therefore matters much less than the rows suggested; at 1,000 shards it matters
+  (below). This is exactly why the plan says "size by MEASURED cost".
+- **"Single candidate ranges are enough samples."** They all have the same user count, so the per-user cost cannot be
+  told from the per-range cost. The test with exact synthetic timings found it (Errors, item 3).
+- **"The cost plan will show a lower max/median at 64 shards."** It did not: 1.69 and 1.29 against the equal plan's
+  1.38 and 1.21. The cost plan did fix the systematic problem (the heavy user's range), but the remaining spread at 64
+  shards is random spikes on single shards (up to 51%, correlation between runs -0.10), which no planner can predict.
+  Those are what dynamic assignment (many shards, workers that pull the next one) absorbs: Phase 3.
+
+### Errors and problems faced
+1. `ShardPlannerTest...:98`: `Expecting actual: 4.403686252771618 to be greater than: 5.0`. My guess for 100,000 users
+   was wrong (the heaviest user holds a smaller share of a smaller population: about 24,800 orders). Bound now "> 3".
+2. Same test: single-user shards' start keys `[null, "usr-023607", "usr-061804"]` did not contain `usr-000001`. The
+   heaviest user is also the first key, so its own shard is shard 1, which starts at null. The test now finds it by
+   its order count.
+3. `CostCalibratorIT`: `IllegalArgument the samples do not separate the coefficients (dependent columns)`; see Wrong
+   assumptions. The second failure in that class (wrong exception type) had the same cause.
+4. Running only some integration tests: `mvn ... -Dit.test='SeedOrdersCommandIT'` failed with `No tests matching
+   pattern "SeedOrdersCommandIT" were executed!` in migration-core (needs `-Dfailsafe.failIfNoSpecifiedTests=false`);
+   with an `-Dit.test` filter across modules, migration-core's coverage floor then failed (`lines covered ratio is
+   0.64`) because its own integration tests were filtered out. Neither was a code problem. Fixed by installing
+   migration-core without checks and verifying refresh-pipeline alone.
+5. The first full module run missed the line floor (`lines covered ratio is 0.93, but expected minimum is 0.94`):
+   validation and error paths had no tests. Added tests for the settings' validation, a measurement of a missing
+   shard, a plan with a gap, and a plan the database rejects (whole plan rolled back).
+6. The fitted per-range cost was negative in model 2 (-899 µs): an empty range would get a negative estimate, which the
+   table's CHECK refuses. `rangeCost` is clamped at 0, before any plan was made.
+
+### Failure experiments
+**The plan's failure, reproduced: equal user counts are not equal work** (data file section 4).
+- At 1,000 shards, the equal-count range holding `usr-0000001` took 680 ms, 5.44 times the median shard (125 ms); the
+  range holding `usr-3090172` took 334 ms. The cost plan put each in a shard of its own: `usr-0000001` alone took
+  444 ms (3.52 times the median), the floor of any plan, and the p99 shard fell from 238 ms to 185 ms.
+- At 64 shards, the equal-count shard holding `usr-0000001` was the slowest shard in both runs (2,965 and 2,414 ms
+  against a median of about 2,070). In the cost plan the same user's shard (fewer users) ran at the median (2,167 and
+  2,074 ms). It also ran first, so a cold start does not explain the slow equal-count shard.
+
+### Measurements
+Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB VM), postgres:16-alpine, on AC power, Low Power Mode off,
+2026-12-05 12:18-12:35 IST, app stopped. Data file: `docs/data/i3a-phase-2-shard-plans-2026-12-05.txt`.
+
+| What | Result |
+|---|---|
+| Calibration (51 ranges, about 36 s each run) | per user 26.26 / 26.98 µs, per order 0.316 / 0.388 µs, per range +15,957 / -899 µs, R² 0.931 / 0.940 |
+| Model 2's prediction of a full pass | 142.6 s; measured passes 129-138 s (measured / estimated 0.91-0.97); the old job 135-145 s |
+| Planning time (per-user counts over 20,000,300 rows) | 15.7-16.3 s |
+| 64 shards, max / median measured (2 runs each) | EQUAL_USERS 1.38, 1.21; COST 1.69, 1.29 (random spikes, see above) |
+| 64 shards, the shard holding `usr-0000001` | EQUAL_USERS 2,965 / 2,414 ms (slowest in both runs); COST 2,167 / 2,074 ms (median 2,011) |
+| 1,000 shards, max / median | EQUAL_USERS 5.44 (680 ms, `usr-0000001`'s range); COST 3.52 (444 ms, `usr-0000001` alone) |
+| 1,000 shards, p99 shard | EQUAL_USERS 238 ms; COST 185 ms |
+| One sequential pass, any plan | 129.2-138.2 s (no measurable per-shard overhead between 64 and 1,000 shards) |
+| Simulated 16-worker makespan (LPT from measured times) | about 8.1-9.3 s for every plan: total / 16 dominates at this scale |
+
+Reading the numbers:
+- At this scale the work is spread so widely that total / W, not the largest shard, bounds a run: the heaviest user
+  (0.44 s) would only bind above about 290 workers. The planner matters where shards are small, workers many, or
+  users heavier; at 100 million users with the same skew the heaviest user grows too (Phase 8 extrapolates).
+- The model underestimates a single heavy user (363 ms estimated, 444 measured): its 937,375 rows are one fold in
+  one batch, which the per-order average does not capture. [UNVERIFIED] why exactly.
+
+### Where it differs from production
+- The cost is measured on one laptop with nothing else writing; in production the per-user write cost moves with the
+  store's load, so the model would be refreshed from each cycle's own shard timings rather than a separate run.
+- Calibration and `measure-plan` write real rows. Production would measure in a dry-run mode or on a replica; here
+  the writes are idempotent and the store is a lab copy.
+- Planning reads every user's order count (16 s for 20 million rows; linear, so about 5 minutes at 100 million). At
+  that scale a planner would use table statistics, a sample, or the previous cycle's shard sizes.
+- `measure-plan` is sequential; the W-worker numbers are a simulation. Phase 3 measures real workers.
+
+### Defend it
+- **How did you choose the shard boundaries?** By measured cost, not by user count. I timed real processing of 51
+  ranges and fitted `time = c0 + a*users + b*orders`; each user weighs `a + b*orders`, and a shard closes before it
+  would exceed total / N.
+- **Why not just split by user count?** Because the heaviest user is 937,375 orders. At 1,000 shards, the equal-count
+  range holding that user took 680 ms, 5.4 times the median; with cost-based shards that user stands alone (444 ms),
+  which is the floor of any plan.
+- **What surprised you?** That rows were not the cost: a user costs about 27 µs, an order 0.35 µs, because the write
+  dominates. At 64 shards the cost plan fixed the heavy shard but not the max/median, because random spikes on single
+  shards (up to 51%) were bigger than the remaining imbalance.
+- **How did you choose the shard size?** Three forces: the worst shard can never be smaller than the heaviest user;
+  more shards per worker smooth out random spikes; each shard has a fixed cost (measured as nothing between 64 and
+  1,000 shards here, but leases and checkpoints will add some). So 1,000 shards, about 130 ms each, revisited once the
+  lease cost is measured.
+- **What if a user signs up after planning?** The shards cover every possible key (the first starts below every key,
+  the last ends above every key, each ends where the next starts), so the new user falls into exactly one shard.
+- **Why don't you compare user IDs in Java?** PostgreSQL sorts text by its collation, Java by UTF-16 code units; they
+  can disagree. The boundaries come from the database, the range scans run in the database, and contiguity is checked
+  there too.
 
 ---
 
@@ -4417,6 +4571,7 @@ Reading the numbers:
 | Bulkhead | A limit on how many calls to one dependency can be in flight, so a slow dependency cannot use up every thread (here a semaphore of 50 per instance; over it, an immediate 503) |
 | Cache-aside | The app reads the cache, on a miss reads the database, then fills the cache |
 | Caffeine | An in-process Java cache library; here used for single-flight loading and the rule cache |
+| Calibration (cost model) | Timing real work on sample inputs and fitting a formula to it, so a planner can predict the cost of inputs it has not run (I3a Phase 2: `time = c0 + a*users + b*orders`, about 27 µs per user, 0.35 µs per order) |
 | Canary | Serving a new code path to a small share of real users first (1%, then 5%, ...) and watching errors, latency and mismatches before going further |
 | Checkpoint | The saved position of a long job (here: last key and row count), written after the work it records, so a restart continues instead of starting over |
 | Circuit breaker | Stops calling a dependency for a while after it fails repeatedly, then tries again; not built here (only a bulkhead and timeouts) |
@@ -4475,11 +4630,14 @@ Reading the numbers:
 | Knee | The load at which latency stops being flat and starts climbing steeply; capacity is usually quoted just below it |
 | Last-write-wins (write timestamp) | Cassandra-style stores keep, per cell, the value with the highest write timestamp; here the timestamp is set to the entitlement version |
 | Lease (claiming work) | Taking a work item by pushing its due time into the future; if the worker dies, the item becomes due again when the lease ends |
+| Least squares / R² | Choosing a formula's coefficients so the sum of squared differences between measured and predicted values is smallest; R² is the share of the variation the formula explains (1 = all). Columns that move together (collinear) cannot be told apart |
 | Lightweight transaction (LWT) | A conditional CQL write (`IF ...`) made safe by Paxos: several round trips; measured 3-4x slower at p50 than a plain write |
 | Little's law | Items in a system = arrival rate × time each spends; e.g. 3,000/s × 0.25 ms = 0.75 requests in flight on average |
 | Liveness / readiness probe | Health endpoints: "restart me if this fails" / "don't send me traffic yet" |
 | Lost update | Two writers read the same value and the second write overwrites the first |
+| LPT (longest processing time first) | A scheduling rule: hand the longest remaining job to the least-loaded worker; within 4/3 of the best schedule. No schedule beats max(longest job, total / workers) |
 | Lua script (Redis) | Code that Redis runs atomically, with no other command in between |
+| Makespan | The time from the start of a batch of jobs to the end of the last one; with W workers at least max(longest job, total / W) |
 | MDC | Per-thread logging context (holds the correlation ID) |
 | Metastable failure | An overload that keeps itself going after its trigger is gone (a backlog makes each request cost more, so the backlog never drains) |
 | Micrometer / Prometheus | Metrics library / metrics server that scrapes `/actuator/prometheus` |
@@ -4523,6 +4681,7 @@ Reading the numbers:
 | SCAN vs KEYS (Redis) | SCAN iterates in small batches; KEYS walks everything at once and blocks Redis |
 | Sentinel | A special value meaning "known absent" (here `__absent__`) |
 | Shadow traffic | Running the new path on real requests in the background, serving the old answer, and counting where they disagree (`discount_shadow_mismatch_total`) |
+| Shard (key range) | A contiguous range of keys processed as one unit of work: `start_key <= key < end_key`, the ends open (NULL) so the shards of a plan cover every possible key |
 | Shard (ScyllaDB/Seastar) | One CPU core with its own memory and slice of the data; requests are best sent straight to the owning shard (a shard-aware driver does) |
 | Single-flight | Only one caller loads a missing key; concurrent callers wait for that result |
 | SKIP LOCKED | A `SELECT ... FOR UPDATE` option that skips rows other transactions have locked, so several workers can take different rows from one queue table |
@@ -4600,3 +4759,7 @@ Reading the numbers:
 | Local ScyllaDB differs from PostgreSQL in `updated_at` on about 4.9 million rows after the old-job runs | Expected under OLD_ONLY (ScyllaDB is not written). An I2 drill or a parity scan now needs a backfill or reconcile first | I3a Phase 1 (local stack) |
 | Why HOT updates stay rare (13-66 of 4.9 million per run) even after autovacuum ran | [UNVERIFIED]; the guess (full pages: fillfactor 100 after I2's VACUUM FULL) was not tested | I3a Phase 1 |
 | Read p50 was lower while the old job ran (about 0.23 ms against 0.44-0.50 ms idle, 3 pairs) | Cause [UNVERIFIED] (guess: a busy VM keeps its CPUs out of deep idle); does not change the p99 reading | I3a Phase 1 |
+| Planning reads every user's order count (15.7-16.3 s for 20 million rows, linear: about 5 minutes at 100 million) | Fine at 5 million; at scale use table statistics, a sample, or the previous cycle's shard timings | I3a Phase 2 -> Phase 8 (capacity) |
+| The cost model underestimates one very heavy user (363 ms estimated, 444 measured for `usr-0000001` alone) | Its shard is the floor of a plan, so the floor is about 20% higher than planned; why exactly is [UNVERIFIED] | I3a Phase 2 |
+| Random one-off slow shards (up to 51% over the same shard's other run; correlation between runs -0.10) | No plan can predict them; dynamic assignment (many shards, workers pulling the next) must absorb them | I3a Phase 2 -> Phase 3 |
+| Calibration and measure-plan write real rows (idempotent, `updated_at` only) | More WAL and dead rows on the lab store; production would calibrate from each cycle's own shard timings or a dry run | I3a Phase 2 |
