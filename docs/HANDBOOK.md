@@ -5215,6 +5215,15 @@ on battery (43% to 19%) until 16:43, then charging. Jars ca46454 (Phase 5 code),
   the first adaptive rule reacted to noise. Both were caught only because every claim was measured against a read
   probe.
 
+
+---
+
+## Initiative 3a, Phase 7: Failure testing
+
+> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+
+**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
+
 ---
 
 ## Glossary
