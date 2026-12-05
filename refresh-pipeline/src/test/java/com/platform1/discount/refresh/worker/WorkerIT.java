@@ -43,7 +43,7 @@ class WorkerIT {
 
     @BeforeEach
     void seeded() throws SQLException {
-        TestPopulation.seed(dataSource, POPULATION);
+        TestPopulation.seed(dataSource, POPULATION, false);   // every write is an insert
         model = new CostModelStore(dataSource).save(new LeastSquares.Fit(0, 20, 1, 1), 3, 10, 10);
     }
 
@@ -52,7 +52,7 @@ class WorkerIT {
         long cycle = plan(20);
         LeaseStore leases = new LeaseStore(dataSource, Duration.ofSeconds(30));
         assertThat(leases.start(cycle)).isTrue();
-        RangeWork processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC));
+        RangeWork processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC), cycle);
         ExecutorService pool = Executors.newFixedThreadPool(4);
         List<Future<Worker.Report>> futures = new ArrayList<>();
         for (int i = 1; i <= 4; i++) {
@@ -83,8 +83,8 @@ class WorkerIT {
         long cycle = plan(1);
         LeaseStore oneSecond = new LeaseStore(dataSource, Duration.ofSeconds(1));
         assertThat(oneSecond.start(cycle)).isTrue();
-        RangeProcessor aProcessor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(A_TIME, ZoneOffset.UTC));
-        RangeProcessor bProcessor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC));
+        RangeProcessor aProcessor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(A_TIME, ZoneOffset.UTC), cycle);
+        RangeProcessor bProcessor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC), cycle);
         Worker.Report[] b = new Worker.Report[1];
         AtomicInteger aBatches = new AtomicInteger();
 
@@ -119,7 +119,7 @@ class WorkerIT {
         long cycle = plan(1);
         LeaseStore leases = new LeaseStore(dataSource, Duration.ofMillis(300));
         assertThat(leases.start(cycle)).isTrue();
-        RangeProcessor processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC));
+        RangeProcessor processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC), cycle);
         AtomicInteger calls = new AtomicInteger();
         RangeWork lateFirstTime = (start, resume, end, guard) -> {
             RangeResult r = processor.process(start, resume, end, guard);
@@ -148,7 +148,7 @@ class WorkerIT {
         ShardLease dead = leases.claim(cycle, "dead").orElseThrow();   // claims, then never renews or completes
 
         long started = System.nanoTime();
-        RangeWork processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC));
+        RangeWork processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC), cycle);
         Worker.Report survivor = new Worker("survivor", cycle, leases, processor, Duration.ofMillis(50), 3).call();
         long waitedMs = (System.nanoTime() - started) / 1_000_000;
 
@@ -166,7 +166,7 @@ class WorkerIT {
         assertThat(leases.start(cycle)).isTrue();
         TestPopulation.execute(dataSource, "UPDATE migration_settings SET setting_value = 'DUAL_OLD_PRIMARY' "
                 + "WHERE setting_key = 'entitlement-write-strategy'");
-        RangeWork processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC));
+        RangeWork processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC), cycle);
         Worker.Report r = new Worker("w", cycle, leases, processor, Duration.ofMillis(50), 3).call();
 
         assertThat(r.stoppedBy()).startsWith("refused");

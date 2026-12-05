@@ -30,7 +30,8 @@ import org.slf4j.LoggerFactory;
  *       (read, recompute, write, commit: the work a shard does) and time it.</li>
  *   <li>Fit {@code time = c0 + a * users + b * orders} by least squares; refuse a model with a non-positive a or b.</li>
  * </ol>
- * The writes are real and idempotent (the version guard), so they are safe to repeat; they run only under OLD_ONLY.
+ * The writes are real and idempotent: since Phase 5 a range writes only rows it changes, so on current data the cost
+ * measured is mostly read and recompute; they run only under OLD_ONLY.
  */
 public final class CostCalibrator {
 

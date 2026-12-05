@@ -27,6 +27,15 @@ public final class TestPopulation {
     }
 
     public static void seed(DataSource dataSource, SyntheticPopulation population) throws SQLException {
+        seed(dataSource, population, true);
+    }
+
+    /**
+     * @param withEntitlements false: no entitlement rows, so every write of a refresh is an insert (since Phase 5 a
+     *                         refresh writes only what it changes, and the seeded rows already equal the history)
+     */
+    public static void seed(DataSource dataSource, SyntheticPopulation population, boolean withEntitlements)
+            throws SQLException {
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
             // Strategy first: V14 refuses to truncate entitlements while PostgreSQL is still written under a dual strategy.
             s.execute("UPDATE migration_settings SET setting_value = 'OLD_ONLY' WHERE setting_key = 'entitlement-write-strategy'");
@@ -40,6 +49,9 @@ public final class TestPopulation {
                 k.setString(1, u.userId());
                 k.setTimestamp(2, Timestamp.from(u.registeredAt()));
                 k.addBatch();
+                if (!withEntitlements) {
+                    continue;
+                }
                 e.setString(1, u.userId());
                 e.setBoolean(2, u.firstOrderEligible());
                 e.setString(3, u.repeatTier());
@@ -48,7 +60,9 @@ public final class TestPopulation {
                 e.addBatch();
             }
             k.executeBatch();
-            e.executeBatch();
+            if (withEntitlements) {
+                e.executeBatch();
+            }
         }
         new OrderHistorySeeder(dataSource).seed(population, false);
     }

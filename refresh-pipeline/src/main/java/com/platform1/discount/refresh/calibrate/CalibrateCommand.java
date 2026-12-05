@@ -43,7 +43,7 @@ public class CalibrateCommand implements PipelineCommand {
     @Override
     public int run() {
         CostCalibrator calibrator = new CostCalibrator(new UserCostReader(dataSource),
-                new RangeProcessor(dataSource, process, clock), new CostModelStore(dataSource));
+                new RangeProcessor(dataSource, process, clock, RangeProcessor.NO_CYCLE), new CostModelStore(dataSource));
         try {
             CostCalibrator.Calibration c = calibrator.calibrate(calibrate);
             log.info("RESULT calibrate model_id={} per_range_us={} per_user_us={} per_order_us={} r2={} samples={}",

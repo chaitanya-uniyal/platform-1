@@ -13,36 +13,59 @@ import javax.sql.DataSource;
 
 /**
  * Recomputes and writes the entitlements of the users in ONE key range, {@code startKey <= user_id < endKey}
- * (null = unbounded): the pipeline's unit of work (a shard). One streaming read of the range's orders in key order,
- * one fold per user ({@link EntitlementRecompute}), upserts in batches.
+ * (null = unbounded), for one refresh cycle: the pipeline's unit of work (a shard). One streaming read of the range's
+ * orders in key order, one fold per user ({@link EntitlementRecompute}), upserts in batches.
  *
- * <p>The write rules are the old job's (it stays frozen as the measured baseline, so they are not shared code): the
- * version guard keeps a stored row that is newer than the history, and every batch transaction first runs the
- * caller's {@link BatchGuard} (a worker's lease), then re-reads the write strategy {@code FOR SHARE} and stops unless
- * it is OLD_ONLY. Phase 5 changes these writes (cycle stamping).
+ * <p><b>Idempotent writes, stamped with the cycle</b> (Phase 5). A row is written only if the refresh CHANGES it:
+ * <ul>
+ *   <li>the history is newer than the row (a missed order event), or</li>
+ *   <li>same version, different content (new rules), and the row was not already changed by a LATER cycle.</li>
+ * </ul>
+ * A written row gets {@code refresh_cycle_id = cycleId}. So replaying a shard (a takeover, a resume, a rerun) writes
+ * nothing that is already right and never duplicates anything; an equal row is not rewritten (no WAL, no dead tuple,
+ * {@code updated_at} keeps meaning "last changed"); a row a newer cycle changed is never set back by an older one; a
+ * row an order event made newer than the history is kept.
+ *
+ * <p>Every batch transaction first runs the caller's {@link BatchGuard} (a worker's lease and checkpoint), then
+ * re-reads the write strategy {@code FOR SHARE} and stops unless it is OLD_ONLY. The old job keeps its own, earlier
+ * write rule (it is the frozen baseline).
  */
 public final class RangeProcessor implements RangeWork {
 
     static final String UPSERT_SQL = """
-            INSERT INTO entitlements (user_id, first_order_eligible, repeat_tier, version, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO entitlements (user_id, first_order_eligible, repeat_tier, version, updated_at, refresh_cycle_id)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (user_id) DO UPDATE SET
                 first_order_eligible = EXCLUDED.first_order_eligible,
                 repeat_tier = EXCLUDED.repeat_tier,
                 version = EXCLUDED.version,
-                updated_at = EXCLUDED.updated_at
-            WHERE entitlements.version <= EXCLUDED.version""";
+                updated_at = EXCLUDED.updated_at,
+                refresh_cycle_id = EXCLUDED.refresh_cycle_id
+            WHERE entitlements.version < EXCLUDED.version
+               OR (entitlements.version = EXCLUDED.version
+                   AND (entitlements.first_order_eligible, entitlements.repeat_tier)
+                       IS DISTINCT FROM (EXCLUDED.first_order_eligible, EXCLUDED.repeat_tier)
+                   AND coalesce(entitlements.refresh_cycle_id, 0) <= EXCLUDED.refresh_cycle_id)""";
     private static final String STRATEGY_SQL =
             "SELECT setting_value FROM migration_settings WHERE setting_key = 'entitlement-write-strategy' FOR SHARE";
+
+    /** The stamp of writes that belong to no cycle (calibration). */
+    public static final long NO_CYCLE = 0;
 
     private final DataSource dataSource;
     private final ProcessProperties properties;
     private final Clock clock;
+    private final long cycleId;
 
-    public RangeProcessor(DataSource dataSource, ProcessProperties properties, Clock clock) {
+    /** @param cycleId the stamp of every row this processor changes ({@link #NO_CYCLE} for calibration) */
+    public RangeProcessor(DataSource dataSource, ProcessProperties properties, Clock clock, long cycleId) {
+        if (cycleId < 0) {
+            throw new IllegalArgumentException("cycleId must be >= 0, was " + cycleId);
+        }
         this.dataSource = dataSource;
         this.properties = properties;
         this.clock = clock;
+        this.cycleId = cycleId;
     }
 
     /**
@@ -134,6 +157,7 @@ public final class RangeProcessor implements RangeWork {
             upsert.setString(3, e.repeatTier());
             upsert.setLong(4, e.version());
             upsert.setTimestamp(5, Timestamp.from(clock.instant().truncatedTo(ChronoUnit.MICROS)));
+            upsert.setLong(6, cycleId);
             upsert.addBatch();
             lastKey = e.userId();
             if (++pending >= properties.batchSize()) {

@@ -59,6 +59,31 @@ class WorkCommandIT {
         assertThat(run("work", "--work.cycle-id=" + cycle, "--work.max-failures=0")).isEqualTo(PipelineCommand.USAGE);
     }
 
+    /** One running cycle at a time (refresh V5): a second planned cycle is refused while the first is RUNNING. */
+    @Test
+    void aSecondCycleCannotStartWhileOneIsRunning() throws SQLException {
+        long first = TestPopulation.count(dataSource, "SELECT max(cycle_id) FROM refresh.cycles");
+        assertThat(run("plan", "--plan.shards=4")).isEqualTo(PipelineCommand.OK);
+        long second = TestPopulation.count(dataSource, "SELECT max(cycle_id) FROM refresh.cycles");
+        TestPopulation.execute(dataSource, "UPDATE refresh.cycles SET status = 'RUNNING', started_at = now() "
+                + "WHERE cycle_id = " + first);
+        assertThat(run("work", "--work.cycle-id=" + second, "--work.workers=1")).isEqualTo(PipelineCommand.REFUSED);
+        assertThat(run("work", "--work.cycle-id=" + first, "--work.workers=2")).isEqualTo(PipelineCommand.OK);
+        assertThat(run("work", "--work.cycle-id=" + second, "--work.workers=1")).isEqualTo(PipelineCommand.OK);
+    }
+
+    @Test
+    void withoutDiscountServicesV16TheWorkIsRefused() throws SQLException {
+        long cycle = TestPopulation.count(dataSource, "SELECT max(cycle_id) FROM refresh.cycles");
+        TestPopulation.execute(dataSource, "ALTER TABLE entitlements DROP COLUMN refresh_cycle_id");
+        try {
+            assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=1")).isEqualTo(PipelineCommand.REFUSED);
+        } finally {
+            TestPopulation.execute(dataSource, "ALTER TABLE entitlements ADD COLUMN refresh_cycle_id bigint "
+                    + "CHECK (refresh_cycle_id >= 0)");
+        }
+    }
+
     @Test
     void badSettingsAreUsageErrorsAndADualStrategyIsRefused() throws SQLException {
         long cycle = TestPopulation.count(dataSource, "SELECT max(cycle_id) FROM refresh.cycles");

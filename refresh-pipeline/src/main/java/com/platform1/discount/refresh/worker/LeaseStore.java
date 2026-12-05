@@ -80,6 +80,8 @@ public final class LeaseStore {
     public record FailedShard(int shardNo, int failures, String lastError) {
     }
 
+    private static final String UNIQUE_VIOLATION = "23505";
+
     private final DataSource dataSource;
     private final double ttlSeconds;
 
@@ -220,10 +222,22 @@ public final class LeaseStore {
         }
     }
 
-    /** PLANNED -> RUNNING (only the first caller changes it). @return false if the cycle is missing or already DONE */
+    /**
+     * PLANNED -> RUNNING (only the first caller changes it; later processes join the running cycle).
+     *
+     * @return false if the cycle is missing or already DONE
+     * @throws AnotherCycleRunningException if a different cycle is RUNNING (refresh V5: one at a time)
+     */
     public boolean start(long cycleId) {
-        execute(cycleId, "UPDATE refresh.cycles SET status = 'RUNNING', started_at = clock_timestamp() "
-                + "WHERE cycle_id = ? AND status = 'PLANNED'");
+        try {
+            execute(cycleId, "UPDATE refresh.cycles SET status = 'RUNNING', started_at = clock_timestamp() "
+                    + "WHERE cycle_id = ? AND status = 'PLANNED'");
+        } catch (IllegalStateException e) {
+            if (e.getCause() instanceof SQLException sql && UNIQUE_VIOLATION.equals(sql.getSQLState())) {
+                throw new AnotherCycleRunningException(cycleId);
+            }
+            throw e;
+        }
         return status(cycleId).filter("RUNNING"::equals).isPresent();
     }
 

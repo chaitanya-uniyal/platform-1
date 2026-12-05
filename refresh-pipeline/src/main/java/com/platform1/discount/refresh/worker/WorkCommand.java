@@ -7,6 +7,10 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.lang.management.ManagementFactory;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
@@ -66,8 +70,20 @@ public class WorkCommand implements PipelineCommand {
                     work.workers(), 3 * work.workers(), hikari.getMaximumPoolSize());
             return USAGE;
         }
+        if (!hasStampColumn()) {
+            log.error("entitlements has no refresh_cycle_id column: discount-service owns that table; start it once "
+                    + "against this database (Flyway V16), then run work again");
+            return REFUSED;
+        }
         LeaseStore leases = new LeaseStore(dataSource, work.leaseTtl());
-        if (!leases.start(work.cycleId())) {
+        boolean cycleStarted;
+        try {
+            cycleStarted = leases.start(work.cycleId());
+        } catch (AnotherCycleRunningException e) {
+            log.error("work refused: {}", e.getMessage());
+            return REFUSED;
+        }
+        if (!cycleStarted) {
             log.error("cycle {} is missing or already DONE (status {})", work.cycleId(),
                     leases.status(work.cycleId()).orElse("none"));
             return USAGE;
@@ -76,7 +92,7 @@ public class WorkCommand implements PipelineCommand {
             log.info("retry-failed: {} FAILED shards of cycle {} back to PENDING", leases.retryFailed(work.cycleId()),
                     work.cycleId());
         }
-        RangeProcessor processor = new RangeProcessor(dataSource, process, clock);
+        RangeProcessor processor = new RangeProcessor(dataSource, process, clock, work.cycleId());
         String processName = processId();
         long started = System.nanoTime();
         ExecutorService pool = Executors.newFixedThreadPool(work.workers(), r -> new Thread(r, "refresh-worker"));
@@ -118,6 +134,17 @@ public class WorkCommand implements PipelineCommand {
                 p.failed());
         boolean refused = reports.stream().anyMatch(r -> r.stoppedBy().startsWith("refused"));
         return done ? OK : refused ? REFUSED : FAILED;
+    }
+
+    /** discount-service's Flyway V16 (the stamp column) has run against this database. */
+    private boolean hasStampColumn() {
+        try (Connection c = dataSource.getConnection(); PreparedStatement s = c.prepareStatement(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'entitlements' "
+                        + "AND column_name = 'refresh_cycle_id'"); ResultSet rs = s.executeQuery()) {
+            return rs.next();
+        } catch (SQLException e) {
+            throw new IllegalStateException("checking the entitlements schema failed: " + e.getMessage(), e);
+        }
     }
 
     /** host:pid, so workers of different processes and machines have different lease owners. */

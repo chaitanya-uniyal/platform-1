@@ -4862,6 +4862,8 @@ lease ttl for its shards to be taken over.
 > WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
 
 **Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
+1. First build: `WorkCommand.java:[97,14] variable started is already defined`: my new `boolean started` (did the
+   cycle start) clashed with the existing `long started` (the run's start time). Renamed to `cycleStarted`.
 
 ---
 

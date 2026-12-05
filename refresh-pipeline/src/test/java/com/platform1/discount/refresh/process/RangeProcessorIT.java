@@ -28,11 +28,11 @@ class RangeProcessorIT {
 
     private final DataSource dataSource = TestDatabase.dataSource();
     private final RangeProcessor processor =
-            new RangeProcessor(dataSource, new ProcessProperties(100, 250), Clock.fixed(NOW, ZoneOffset.UTC));
+            new RangeProcessor(dataSource, new ProcessProperties(100, 250), Clock.fixed(NOW, ZoneOffset.UTC), 1);
 
     @BeforeEach
     void seeded() throws SQLException {
-        TestPopulation.seed(dataSource, POPULATION);
+        TestPopulation.seed(dataSource, POPULATION, false);   // every write is an insert
     }
 
     /** Ranges of a plan (unbounded ends included) together process every user exactly once. */
@@ -49,7 +49,7 @@ class RangeProcessorIT {
             RangeResult r = processor.process(s.startKey(), s.endKey());
             assertThat(r.users()).as("shard %d", s.shardNo()).isEqualTo(s.users());
             assertThat(r.orders()).isEqualTo(s.orders());
-            assertThat(r.written() + r.skippedNewer()).isEqualTo(r.users());
+            assertThat(r.written() + r.skipped()).isEqualTo(r.users());
             assertThat(r.totalNanos()).isGreaterThanOrEqualTo(r.writeNanos()).isPositive();
             assertThat(r.readNanos()).isEqualTo(r.totalNanos() - r.writeNanos());
             users += r.users();

@@ -40,7 +40,7 @@ class CheckpointIT {
 
     @BeforeEach
     void seeded() throws SQLException {
-        TestPopulation.seed(dataSource, POPULATION);
+        TestPopulation.seed(dataSource, POPULATION, false);   // every write is an insert
         model = new CostModelStore(dataSource).save(new LeastSquares.Fit(0, 20, 1, 1), 3, 10, 10);
     }
 
@@ -53,7 +53,7 @@ class CheckpointIT {
         long cycle = plan(1);
         LeaseStore leases = new LeaseStore(dataSource, Duration.ofSeconds(30));
         assertThat(leases.start(cycle)).isTrue();
-        RangeProcessor first = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(FIRST, ZoneOffset.UTC));
+        RangeProcessor first = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(FIRST, ZoneOffset.UTC), cycle);
         AtomicInteger batches = new AtomicInteger();
         RangeWork crashesInBatch4 = (start, resume, end, guard) -> first.process(start, resume, end, (c, lastKey) -> {
             guard.check(c, lastKey);                      // lease renewed, checkpoint written ...
@@ -70,7 +70,7 @@ class CheckpointIT {
                 + " AND state = 'PENDING' AND failures = 1 AND heartbeat_at IS NOT NULL AND last_error = 'crash'")).isEqualTo(1);
         assertThat(writtenAt(FIRST)).isEqualTo(300);
 
-        RangeProcessor second = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(SECOND, ZoneOffset.UTC));
+        RangeProcessor second = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(SECOND, ZoneOffset.UTC), cycle);
         Worker.Report b = new Worker("B", cycle, leases, second, Duration.ofMillis(20), 3).call();
 
         assertThat(b.completed()).isEqualTo(1);
@@ -88,7 +88,7 @@ class CheckpointIT {
         long cycle = plan(1);
         LeaseStore leases = new LeaseStore(dataSource, Duration.ofMillis(500));
         assertThat(leases.start(cycle)).isTrue();
-        RangeProcessor processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(FIRST, ZoneOffset.UTC));
+        RangeProcessor processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(FIRST, ZoneOffset.UTC), cycle);
         ShardLease dying = leases.claim(cycle, "dying").orElseThrow();
         RangeResult done = processor.process(dying.startKey(), null, dying.endKey(), (c, k) -> leases.renew(c, dying, k));
         assertThat(done.users()).isEqualTo(2_000);               // all written, then the process dies: no complete()
@@ -106,7 +106,7 @@ class CheckpointIT {
         long cycle = plan(2);
         LeaseStore leases = new LeaseStore(dataSource, Duration.ofSeconds(30));
         assertThat(leases.start(cycle)).isTrue();
-        RangeProcessor processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(SECOND, ZoneOffset.UTC));
+        RangeProcessor processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(SECOND, ZoneOffset.UTC), cycle);
         int poison = (int) TestPopulation.count(dataSource, "SELECT shard_no FROM refresh.shards WHERE cycle_id = "
                 + cycle + " ORDER BY est_cost_us DESC, shard_no LIMIT 1");   // the first one claimed
         RangeWork poisoned = (start, resume, end, guard) -> {

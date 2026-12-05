@@ -53,7 +53,7 @@ public class MeasurePlanCommand implements PipelineCommand {
             log.error("measure-plan: no plan with cycle_id {} (--plan.cycle-id=N)", plan.cycleId());
             return USAGE;
         }
-        RangeProcessor processor = new RangeProcessor(dataSource, process, clock);
+        RangeProcessor processor = new RangeProcessor(dataSource, process, clock, plan.cycleId());
         double[] measured = new double[shards.size()];
         try {
             for (int i = 0; i < shards.size(); i++) {
