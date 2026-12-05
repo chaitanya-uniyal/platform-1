@@ -5004,6 +5004,14 @@ stopped, 2026-12-05 14:30-14:41 IST, jars 3329398 and 4704cee. Data file:
 
 ---
 
+## Initiative 3a, Phase 6: Backpressure and rate limiting
+
+> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+
+**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
+
+---
+
 ## Glossary
 
 | Term | Meaning |
