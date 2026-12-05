@@ -101,7 +101,12 @@ Initiative 3a (in progress): refresh-pipeline (command line; its own schema `ref
     and no later cycle's stamp), stamped entitlements.refresh_cycle_id (discount-service V16); unchanged rows left out
     before the upsert (an upsert that skips still locks); one RUNNING cycle (V5); measured: an unchanged cycle 13.6 s,
     2.2 MB WAL (Phase 3: 80 s, 3.3 GB); drift of 14,943 rows repaired and stamped exactly
-  next: Phase 6 (token bucket; slow down when the store's latency rises)
+  throttle (Phase 6): the workers of a process share a token bucket on ROWS WRITTEN (cap 10,000/s), taken before the
+    batch's write transaction (a wait holds no lock or lease); AIMD on the store's write latency per row: 2 one-second
+    windows in a row above 100 us/row halve the rate (floor 2,000), each healthy window adds 1,000; work refuses a
+    throttle that could outwait half the lease ttl; measured: 1.24 million rows at 10,000/s 124 s with read p99
+    2.6 ms (unthrottled 40 s, 11.4 ms); store slowed to 0.4 CPU: read p99 1.1 s adaptive vs 8.8 s fixed
+  next: Phase 7 (failure testing: kill workers, expire a lease, two workers on one shard; no duplicates, no gaps)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -216,6 +221,10 @@ $JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT
 infra/refresh/work_scaling.sh 1000 1 2 4 8     # infra/refresh/work_kill.sh 1000; infra/refresh/wait_sample.sh 30 <file>
 infra/refresh/work_restart.sh <cycle_id> 2      # Phase 4: kill at 80%, restart, report what resumed; a FAILED shard: work ... --work.retry-failed=true
 infra/refresh/cycle_run.sh 4 <name>            # Phase 5: a fresh cycle with WAL/tuple counters; drift: psql -v action=corrupt|check -f infra/refresh/drift.sql
+# Phase 6 (checked 2026-12-05: a 25% rule change about 30-96 s, its cycle about 125 s at the default throttle)
+docker exec -i infra-postgres-1 psql -U discount -d discount -v action=change -v percent=25 -f - < infra/refresh/rule_change.sql   # SYNTHETIC
+infra/refresh/throttle_run.sh 8 <name> 240 [--throttle.adaptive=false --throttle.max-rows-per-second=N]   # cycle under the read probe
+SLOW_STORE="30 40 0.4" infra/refresh/throttle_run.sh 8 <name> 280   # postgres at 0.4 CPU from 30 to 70 s; rate_sweep.sh <pct> 8 <name> <rates...>
 # Phase 5 needs discount-service's Flyway V16 (entitlements.refresh_cycle_id): start discount-service once, as for V9
 ```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
@@ -223,7 +232,7 @@ first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 M
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-12-05 14:48 IST, `mvn -B clean verify` at 6acf70e in a clean git worktree, 8 min 17 s, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-12-05 17:18 IST, `mvn -B clean verify` at 72b0a34 in a clean git worktree, 8 min 13 s, Apple M4, 10 cores, 16 GB; Python 18 OK, promtool SUCCESS)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -250,7 +259,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I3a P3 Worker pool with leases | done: claim by one UPDATE over FOR UPDATE SKIP LOCKED (16 racing claimers, each of 200 shards handed out once); renewal by progress inside every write batch with a fencing epoch (a too-slow worker's batch rolls back); a killed process's 4 shards taken over one ttl (about 10.1 s) later, cycle complete; 2 workers 1.8x faster than 1, flat beyond (the store's page writes) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 41, 94.35% / 92.24% |
 | I3a P4 Checkpoint table | done: state PENDING/RUNNING/DONE/FAILED, `last_key` and heartbeat written by the lease renewal inside each batch's own transaction (exactly the committed work); resume strictly after the key; FAILED after 3 failures, `--work.retry-failed`; killed at 80%, the restart did only the open 20% in 19 s (the old job: 137 s from user 1), no user written twice | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 48, 94.88% / 92.90% |
 | I3a P5 Idempotent writes stamped with cycle_id | done: write only what a cycle changes, stamped `refresh_cycle_id` (discount-service V16); unchanged rows left out before the upsert (an upsert that skips still locks: 616 MB of WAL found and fixed); one RUNNING cycle (V5); an unchanged cycle 13.6 s and 2.2 MB WAL (Phase 3: 80 s, 3.3 GB); 14,943 drifted rows repaired and stamped exactly | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 38 / 54, 95.03% / 93.46% |
-| I3a P6-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
+| I3a P6 Backpressure and rate limiting | done: a token bucket on rows written shared by a process's workers (cap 10,000/s), taken outside every transaction; AIMD on the store's write latency per row (2 one-second windows in a row above 100 µs/row halve it, floor 2,000); `work` refuses a throttle that could outwait the lease; full-speed rewrite of 4.9 million rows raised read p99 2.4 -> 63 ms, at the cap 1.24 million rows kept it at 2.6 ms (124 s instead of 40 s); store slowed to 0.4 CPU: read p99 1.1 s adaptive vs 8.8 s fixed; a first adaptive rule that reacted to noise found and replaced | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 55 / 58, 95.43% / 93.58% |
+| I3a P7-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -5006,43 +5016,204 @@ stopped, 2026-12-05 14:30-14:41 IST, jars 3329398 and 4704cee. Data file:
 
 ## Initiative 3a, Phase 6: Backpressure and rate limiting
 
-> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+Workers now write at a capped, adjustable pace, and slow down on their own when the store gets slow. Files:
+- `throttle/TokenBucket`: a token bucket shared by a process's workers (rows per second, burst of one second, starts
+  empty). A caller reserves its rows under a lock and sleeps outside it; the rate can change while callers wait.
+- `throttle/AdaptiveThrottle`: AIMD (additive increase, multiplicative decrease) on the store's write latency per row
+  written, one decision per 1 s window; logs every cut and a status line every 10 windows.
+- `throttle/ThrottleProperties` (`throttle.*`), `process/WriteThrottle` (what `RangeProcessor` sees).
+- `process/RangeProcessor`: each batch reads its current rows, ends that read, waits for the throttle, then opens its
+  write transaction. `worker/WorkCommand`: one throttle per process; refuses a throttle that could outwait the lease;
+  the RESULT line has `throttle_*` fields.
+- `infra/refresh/rule_change.sql` (SYNTHETIC rule change), `throttle_run.sh` (a cycle under the read probe),
+  `rate_sweep.sh` (fixed rates), `slow_store.sh` (limit postgres's CPUs during a cycle).
 
-**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
+### Why it exists
+The plan: "A token-bucket limiter caps writes per second. Workers slow down when the store's latency rises." The
+problem statement says the old job "hammers the datastore while it runs", and Phase 3 found the store's writes are the
+ceiling. Phase 5 made a normal cycle write almost nothing, but a rule change that alters many rows brings the full
+write volume back. Measured on the Phase 5 code: rewriting 4.9 million rows at full speed took the service's read p99
+from 2.4 ms to 63 ms for the whole 110 s.
 
-1. Smoke run of `infra/refresh/throttle_run.sh 8 smoke-unchanged 60` (jar ca46454 = Phase 5 code, cycle 23, nothing
-   to write, 12.4 s, 2.7 MB WAL, on battery 43%). Read probe p99: before 1.979 ms, DURING 11.203 ms, after 1.689 ms.
-   Wrong assumption: "with no writes, a cycle is harmless to readers." The 8 workers' streaming reads of the order
-   history (and the JVM on the same 10 cores as the Docker VM) raise read p99 about 5x. A write limiter cannot change
-   that; it is the reason the adaptive part must look at more than the writes (see below).
-2. `infra/refresh/rule_change.sql` (new, SYNTHETIC rule change: swap the stored tier of a share of usr- users whose
-   row equals the history's version): `-v action=change -v percent=100` changed 4,949,001 rows in 7 min 3 s (single
-   statement with a 20-million-order aggregate; slower than the refresh's own rewrite of the same rows).
-3. `docker exec -i infra-postgres-1 psql -U discount -d discount -c "VACUUM (ANALYZE) entitlements"` failed:
-   `ERROR:  could not resize shared memory segment "/PostgreSQL.2310812676" to 67128672 bytes: No space left on device`.
-   The container's `/dev/shm` is Docker's default 64 MB and a parallel VACUUM of the indexes needs 64 MB of dynamic
-   shared memory. Ran it with `SET max_parallel_maintenance_workers = 0` (5.9 s). Compose left as it is (autovacuum
-   never runs in parallel); noted for Open issues.
-4. The problem, measured (Phase 5 code, `throttle_run.sh 8 before-8w 200`, cycle 24): 4,949,001 rows rewritten in
-   110.4 s, 5.9 GB of WAL. Read probe p99 before 2.366 ms, DURING 63.112 ms (p99.9 167 ms, max 283 ms; worst 10 s
-   window 162.8 ms), after 2.395 ms. p50 unchanged (about 0.5 ms): the harm is in the tail.
-5. Design, as built first: `throttle/TokenBucket` (reserve under the lock, sleep outside it, adjustable rate, starts
-   empty, burst one second), `throttle/AdaptiveThrottle` (AIMD on the window's write latency per row written: upserts
-   + commit), `throttle/ThrottleProperties`, `process/WriteThrottle` (the interface the processor sees).
-   `RangeProcessor` now reads a batch's current rows, COMMITS that read, asks the throttle for the rows that change,
-   and only then opens the write transaction (guard, strategy FOR SHARE, upserts, commit): a wait holds no lease row,
-   no strategy row and no entitlement. `WorkCommand` refuses `workers x batch-size / lowest rate > lease-ttl / 2`.
-   Not reused: the toolkit's `RateLimiter` sleeps INSIDE its synchronized method (fine for the one backfill thread;
-   8 workers would block on the monitor one after another) and has a fixed rate.
-6. Rate sweep (`infra/refresh/rate_sweep.sh 25 8 sweep 1000000 40000 20000 10000 5000`, adaptive off), to set the
-   cap and the latency target from measurements instead of guesses. 1,237,207 rows per run, 8 workers:
-   unlimited 40.1 s (about 31,000 rows/s, 89-110 us/row, read p99 11.4 ms); 40,000/s never waited (38.9 s, 12.8 ms);
-   20,000/s 62.4 s (28-73 us/row, 8.5 ms); 10,000/s 124.2 s (25-40 us/row, 2.6 ms; idle before 1.5 ms); 5,000/s
-   248.0 s (3.97 ms, with one 10 s stretch at 177.5 us/row in which read p99 was 91 ms: the write latency and the
-   readers' tail rise together even at a low fixed rate). Defaults set from it: cap 10,000, target 60 us/row.
-7. `WorkCommandIT` first failed with `UnsatisfiedDependency ... Could not bind properties to 'ThrottleProperties'`:
-   the test passed `--throttle.max-rows-per-second=100` with the default floor 2,000, which the properties record
-   refuses at start-up (as it should). The test now sets the floor too, so the lease check is what refuses it.
+### How it works
+**Token bucket.** Tokens drip in at R per second into a bucket that holds at most one second's worth (R). Before a
+batch writes N rows, the worker takes N tokens. If there are not enough, the bucket goes into debt and the worker
+sleeps until the debt is repaid. So:
+- the long-run rate is exactly R, however the batches are sized;
+- a quiet second can be followed by one burst of R rows, never more;
+- 8 workers share one bucket: together they get R, not 8R.
+
+Two details that matter:
+- **Sleep outside the lock.** Each worker reserves its tokens under a short lock and then sleeps on its own. Worker 2
+  computes its wait including worker 1's debt, so they queue in order and wait in parallel. (The toolkit's backfill
+  limiter sleeps inside the lock: fine for one thread, but 8 workers would block on the lock one after another.)
+- **Wait holding nothing.** The batch's current-row read is committed first, then the worker waits, then it opens the
+  write transaction (lease renewal, strategy check, upserts, commit). A worker that waits holds no lease row, no
+  strategy row and no entitlement lock. Tested: during every wait no backend of the processor has a transaction id.
+
+**Adaptive rate (AIMD).** Every second (a window), the throttle looks at what the store took to write the window's rows:
+```
+latency = (time of the window's upserts + commits, all workers) / rows written in the window      (µs per row)
+if rows < 500:                                no decision (too little evidence)
+elif latency > 100 µs/row, 2 windows in a row: rate = max(2,000, rate × 0.5)    slow down fast
+elif latency > 100 µs/row, first such window:  hold
+else:                                          rate = min(10,000, rate + 1,000) speed up slowly
+```
+The rate starts at the cap. Why two windows in a row: single slow seconds happen on a healthy store and
+readers do not notice them (see Wrong assumptions). Why this shape: halving reacts within a second to a store in trouble; adding back slowly
+avoids pushing the store straight back over the edge (the same rule TCP uses to share a network link). Latency is per
+ROW, summed over the window, so a 5-row batch cannot dominate a 1,000-row one.
+
+**Why write latency is the signal.** It is measured on work the workers do anyway (no extra probe load), and it is
+the store's own answer to "how hard is it to write right now". The sweep showed it moves with what readers feel: 25-40
+µs/row when readers were near idle, 89-110 µs/row when their p99 was 11-13 ms, and a single spike to 177 µs/row came in
+the same 10 s as a read p99 of 91 ms.
+
+**Throttle versus lease.** A worker waits while it holds its shard's lease (the lease is renewed only by a committed
+batch). If the wait could exceed the lease ttl, throttled workers would lose shards to each other and redo work. The
+worst wait is every worker queued with a full batch: `workers × batch-size / lowest rate`. `work` refuses to start if
+that exceeds half the lease ttl (defaults: 8 × 1,000 / 2,000 = 4 s, ttl 10 s).
+
+**Per process.** Every process that runs `work` has its own bucket. Two processes with a 10,000 cap write up to 20,000
+rows/s. The adaptive part still coordinates them indirectly: both see the same store latency and both back off.
+
+### Decisions and alternatives we rejected
+| Decision | Why | Rejected |
+|---|---|---|
+| Our own token bucket (about 60 lines, injectable clock) | The rate must change at run time, and 8 threads must wait in parallel; the unit tests run on a fake clock with no real waiting | The toolkit's `RateLimiter` (sleeps inside its lock, fixed rate); Guava `RateLimiter` or Bucket4j (a new dependency for 60 lines; Guava's warm-up model is not a plain bucket) |
+| Count ROWS WRITTEN, not batches or users | The store's cost is the written row (Phase 2: the write per user dominates; Phase 5: unchanged rows cost nothing). A cycle with 15,000 changed rows is not throttled at all | Users per second (would slow an unchanged cycle that writes nothing); batches per second (a 3-row batch is not a 1,000-row batch) |
+| Wait OUTSIDE every transaction | A wait inside the batch transaction would hold the lease row, the strategy row (FOR SHARE: a strategy change would block behind a sleeping worker) and, after the upsert, entitlement row locks | Acquire just before the upserts (simplest code, holds all three) |
+| Signal: the store's write latency per row written, summed over a 1 s window | Free (measured on work done anyway), the store's own answer, and per row so a tiny batch cannot dominate. Measured to move with readers' p99 | A probe query from the pipeline (extra load, few samples per second); the service's p99 from Prometheus (couples the pipeline to the service's metrics; no dashboard for the pipeline before Phase 8); PostgreSQL wait events (needs `pg_stat_activity` sampling and a model) |
+| AIMD: ×0.5 down, +1,000 up per second | Reacts within 2 s, comes back in 8 s from the floor, the textbook rule for sharing a resource between independent senders (two processes back off together) | A PID controller (three gains to tune, no data to tune them on); a fixed rate only (the 0.4-CPU experiment: the slowest read 9.3 s instead of 1.6 s) |
+| Cut only after 2 windows in a row above 100 µs/row | Measured: on a healthy store 7-8% of one-second windows are above 60 and 4% above 100, but never two in a row above 100; a slowed store is above 1,000 at once | One window above 60 (first version: 14 cuts on a healthy store, a 19% longer cycle, readers no better); a longer window (averages a real slowdown away for longer) |
+| Cap 10,000 rows/s per process | The sweep's highest rate that kept readers near idle (p99 2.6 ms vs 11.4 ms unthrottled) | 20,000 (p99 8.5 ms); 5,000 (twice as long, readers no better: 3.97 ms) |
+| Floor 2,000 rows/s, and `work` refuses `workers × batch / floor > ttl / 2` | A throttled worker waits holding its lease; it must not lose it by waiting. 8 × 1,000 / 2,000 = 4 s < 5 s | No check (throttled workers would take each other's shards); renewing the lease while waiting (a write per wait, and the wait is the moment the store needs fewer writes) |
+| A cap per process, not cluster-wide | Every process already sees the same store latency and backs off; a shared bucket needs a shared store and a round trip per batch | A bucket in PostgreSQL or Redis (a write per batch to the store being protected, or a new dependency) |
+| Calibration and measure-plan unthrottled | They measure the store's full-speed cost; a throttle would measure the throttle | Throttling every command |
+| Throttle summary in the RESULT line and logs only | Phase 3 decided the pipeline's metrics endpoint and dashboard come with Phase 8; the cuts and status lines are what the experiments read | Copying the toolkit's metrics endpoint now |
+
+### Wrong assumptions and what actually happened
+- **"A cycle with nothing to write is harmless to readers."** An unchanged cycle (8 workers, 12.4 s) still raised read
+  p99 from 2.0 to 11.2 ms: the workers' streaming reads of the order history, with the JVM on the same 10 cores as the
+  Docker VM. A write throttle cannot pace that; it is an open issue for Phase 8 (capacity, worker count).
+- **"A one-second window above 60 µs/row means the store is in trouble."** On a healthy store 7-8% of one-second
+  windows are above 60 µs/row (a commit that waits on a flush) and readers do not notice them. The first version cut
+  on every such window: 14 cuts, a 147.8 s cycle instead of 124.2 s, readers no better off (p99 3.03 vs 2.61 ms).
+  The fix is the "2 windows in a row above 100 µs/row" rule, set from 214 measured healthy windows.
+- **"Limiting postgres to 1 CPU makes a slow store."** At 10,000 rows/s it did not: write latency stayed at 25-42
+  µs/row and readers were unaffected. 0.4 CPU did (windows at 485-802 µs/row).
+- **"`docker update --cpus 0` removes a CPU limit."** It leaves the limit in place. `--cpu-quota -1` clears it in the
+  kernel but not in the container's configuration (a restart would bring it back). The experiments restore
+  `--cpus 10`, the whole VM.
+
+### Errors and problems faced
+1. `VACUUM (ANALYZE) entitlements` failed: `ERROR:  could not resize shared memory segment "/PostgreSQL.2310812676"
+   to 67128672 bytes: No space left on device`. The postgres container has Docker's default 64 MB `/dev/shm` and a
+   parallel index vacuum needs more. Ran with `SET max_parallel_maintenance_workers = 0` (5.9 s); open issue.
+2. `WorkCommandIT` failed with `UnsatisfiedDependency ... Could not bind properties to 'ThrottleProperties'`: the test
+   set a cap of 100 below the default floor of 2,000, which the properties record refuses at start-up (correctly). The
+   test now sets the floor too, so the lease check is what it tests.
+3. The SYNTHETIC rule change is slow to make (`rule_change.sql` at 100%: 7 min 3 s for 4,949,001 rows, one statement
+   with a 20-million-order aggregate), so the sweep and the experiments use 25% (1,237,207 rows, 30-96 s).
+4. The first adaptive design and the first fault were both wrong (Wrong assumptions above); the data from the second
+   attempt set the final rule.
+
+### Failure experiments
+All on the 5,000,000 SYNTHETIC users, 8 workers, read probe at 1,000 reads/s (data file sections 1-5).
+
+**1. The problem: a rule change rewritten at full speed (Phase 5 code).** 4,949,001 rows in 110.4 s, 5.9 GB of WAL.
+Read p99 2.37 ms before, **63.1 ms during** (max 283 ms, worst 10 s window 162.8 ms), 2.40 ms after.
+
+**2. The fix: a capped rate** (1,237,207 rows per run):
+
+| rate (rows/s) | cycle | write latency (µs/row) | read p99 during (idle before) |
+|---|---|---|---|
+| unlimited (about 31,000) | 40.1 s | 89-110 | 11.4 ms (2.5) |
+| 20,000 | 62.4 s | 28-73 | 8.5 ms (2.2) |
+| **10,000 (default cap)** | **124.2 s** | **25-40** | **2.6 ms (1.5)** |
+| 5,000 | 248.0 s | 30-178 | 4.0 ms (1.9) |
+
+The price is time: three times longer than full speed. For a nightly refresh of 5 million users that is about two
+minutes; the capacity model (Phase 8) says what it means at 100 million.
+
+**3. A store that slows down mid-cycle** (postgres limited to 0.4 CPU from 30 to 70 s; the probe runs inside the same
+container, so its absolute seconds include its own starvation: compare the rows with each other):
+
+| | cuts | cycle | read p99 during | max |
+|---|---|---|---|---|
+| fixed 10,000/s | 0 | 150.2 s | 8,761 ms | 9,305 ms |
+| adaptive (final rule) | 9 | 151.9 s | 1,127 ms | 1,619 ms |
+| adaptive, healthy store (no fault) | 1 | 125.8 s | 3.45 ms | 58 ms |
+
+With a fixed rate the workers keep pushing 10,000 rows/s into a store that can no longer take them: readers queue up
+to 9.3 s and stay slow until 80 s. The adaptive throttle cut 1.4 s after the fault began, kept the rate between the
+2,000 floor and 7,000 (cutting again whenever it rose too far) while the store stayed slow (read p99 7.8x lower), and
+was back at the cap about 8 s after the store recovered. The cycle took no longer, because a slow store slowed the
+fixed run's writes anyway. On a healthy store the rule cut once (1.3% longer than the fixed rate).
+
+**Tested** (`TokenBucketTest`, `AdaptiveThrottleTest`, `ThrottledWritesIT`, `WorkCommandIT`): the long-run rate is
+exact; 8 real threads share one rate and wait in parallel; debt carries across a rate change; credit is capped at
+one second; the AIMD steps, floor, cap, the 2-in-a-row rule and "too few rows decides nothing"; the processor asks
+only for changed rows and no backend holds a transaction id while it waits; a fixed rate holds a real range to it;
+`work` refuses a throttle that could outwait the lease.
+
+### Measurements
+Apple M4, Docker Desktop VM (10 CPUs, 8 GB), postgres:16-alpine with default settings, 2026-12-05 15:24-17:06 IST,
+on battery (43% to 19%) until 16:43, then charging. Jars ca46454 (Phase 5 code), the working tree of b5033ca and
+72b0a34 (sweep, section 4), 16b51f5 and 72b0a34 (clean worktrees). Data file:
+`docs/data/i3a-phase-6-backpressure-2026-12-05.txt`. Single runs per configuration.
+
+| What | Result |
+|---|---|
+| Full-speed rewrite of 4,949,001 rows (Phase 5 code) | 110.4 s, 5.9 GB WAL, read p99 2.37 -> 63.1 ms |
+| Unchanged cycle (no writes) | 12.4 s, read p99 2.0 -> 11.2 ms |
+| 1,237,207 rows unthrottled / at 10,000 rows/s | 40.1 s, p99 11.4 ms / 124.2 s, p99 2.6 ms |
+| Store write latency, one-second windows, healthy (214 windows) | p50 25-27, p90 41-43, p99 111-139, max 179 µs/row |
+| Same, postgres at 0.4 CPU (70 windows) | p50 485-802, p90 about 1,130 µs/row |
+| Adaptive vs fixed under the 0.4-CPU fault | read p99 1,127 vs 8,761 ms; cycle 151.9 vs 150.2 s |
+| Adaptive on a healthy store (final rule) | 1 cut, 125.8 s (fixed: 124.2 s) |
+| Tests | refresh-pipeline 55 unit / 58 integration, 95.43% lines, 93.58% branches |
+
+### Where it differs from production
+- **The probe is not the service.** It is pgbench point reads on the same machine, and for the fault experiment it ran
+  inside the slowed container. The real measure would be the service's p99 under its real traffic.
+- **The fault is a CPU limit on one container**, not a real failing disk, a replica lag or a noisy neighbour.
+- **The cap is per process.** Production with several worker hosts would divide the cap among them, or keep a shared
+  budget (and the adaptive part would still make them back off together).
+- **Tuned on one laptop.** The cap (10,000) and the target (100 µs/row) come from this store on this machine; another
+  store needs its own sweep. The rule is general, the numbers are not.
+- **Reads are not paced.** A cycle that writes little still loads the store through its reads (p99 11.2 ms with 8
+  workers). A throttled worker's reads slow with its writes, but only then.
+- **No metrics endpoint yet**: the throttle is visible in logs and the RESULT line; Phase 8 adds the dashboard.
+- Single runs per configuration, on battery for most of them.
+
+### Defend it
+- **Why a token bucket?** It caps the average rate exactly and allows a bounded burst (one second's worth). The workers
+  share one bucket, so 8 workers together get the rate, not 8 times it. A worker that takes more than there is waits
+  for its own debt, so a big batch never makes the long-run rate wrong.
+- **What does the limit cost?** Time. On this laptop a 1.24-million-row rewrite took 124 s at 10,000 rows/s instead
+  of 40 s at full speed, and readers' p99 stayed at 2.6 ms instead of 11.4 ms. The point of the job is to finish
+  before the next cycle, not as fast as possible, so we spend time to protect the store's readers.
+- **How do the workers know the store is struggling?** They time their own writes: upserts plus commit, divided by
+  the rows written, summed over one second. Healthy is about 25 µs per row; a CPU-starved store was 500-800. Two
+  seconds in a row above 100 halve the rate; each good second adds 1,000 back.
+- **Why two seconds in a row?** Because I measured it. On a healthy store single slow seconds happen (4% above 100
+  µs/row) and readers don't notice them. My first version cut on every one of them and made the cycle 19% slower for
+  nothing. Over 214 healthy seconds, two in a row above 100 never happened; a really slow store crosses it at once.
+- **Why halve but add back slowly?** Halving gets off a struggling store within seconds; adding back in small steps
+  avoids pushing it straight back over the edge. It's the rule TCP uses, and it also makes several independent
+  processes back off together, because they all see the same latency.
+- **What happens to a worker's lease while it waits?** It must not expire. A worker waits holding its lease, so
+  `work` refuses any setting in which the worst wait (every worker queued with a full batch at the lowest rate) is
+  more than half the lease ttl: 8 × 1,000 rows / 2,000 rows/s = 4 s, ttl 10 s. And the wait happens outside any
+  transaction, so it holds no row locks.
+- **Why not one cluster-wide limit?** It would need a shared counter in a store, touched on every batch: a write to
+  the store we are protecting, or a new dependency. Each process has its own cap, and they all react to the same
+  latency.
+- **What surprised you?** Twice my guess was wrong. A cycle that writes nothing still hurts readers (its reads), and
+  the first adaptive rule reacted to noise. Both were caught only because every claim was measured against a read
+  probe.
 
 ---
 
@@ -5191,7 +5362,6 @@ stopped, 2026-12-05 14:30-14:41 IST, jars 3329398 and 4704cee. Data file:
 | TABLESAMPLE (PostgreSQL) | A random sample of a table. `SYSTEM` picks whole pages (cheap, but rows that sit together are picked together); `BERNOULLI` picks rows (but reads every page) |
 | Testcontainers | Starts real Docker containers (PostgreSQL, Redis, Kafka) for tests |
 | Token (Cassandra-style) | The hash of a row's partition key (Murmur3 in ScyllaDB); it decides which node owns the row, and neighbouring tokens belong to unrelated keys |
-| Token bucket | A rate limiter that adds permits at a fixed rate up to a cap; a caller waits when none are left |
 | Tombstone | The marker a delete (or an expired TTL) writes in a Cassandra-style store; it shadows older data until compaction removes it after gc_grace_seconds |
 | Toxiproxy | A TCP proxy with an HTTP API that cuts or slows one network link on demand; the drills put it between the app and ScyllaDB |
 | Transactional outbox | Recording a message or write you owe another system in the same database transaction as the change itself, and delivering it afterwards; both commit or neither does |
@@ -5199,6 +5369,9 @@ stopped, 2026-12-05 14:30-14:41 IST, jars 3329398 and 4704cee. Data file:
 | Two-proportion z-test | Compares two conversion rates using the normal approximation |
 | Unique constraint | A database rule that no two rows share a value; the last line of defence against duplicates |
 | Upsert (`INSERT ... ON CONFLICT DO UPDATE`) | Insert, or update the existing row with the same key. With a `WHERE` on the update, a row that fails it is not updated but IS locked, and the lock writes the row's header (I3a Phase 5: 616 MB of WAL for a cycle that changed nothing) |
+| Token bucket | A rate limiter: tokens accrue at a fixed rate up to a maximum (the burst); each unit of work takes tokens, and without enough it waits. Caps the average rate exactly (I2 backfill: rows read; I3a Phase 6: rows written) |
+| Backpressure | A slow consumer (here the store) making its producers (the workers) slow down, instead of work piling up in queues |
+| AIMD | Additive increase, multiplicative decrease: on trouble cut the rate by a factor, otherwise add a fixed step. TCP's rule; independent senders converge to a fair share. I3a Phase 6: halve after 2 slow seconds, +1,000 rows/s per good one |
 | Upsert / `ON CONFLICT` | Insert, or update if the key exists, in one statement |
 | Variant / arm | One version of the experience in an experiment (control is the unchanged one) |
 | Version guard | Apply a change only if its version is newer than the stored one |
@@ -5265,4 +5438,9 @@ stopped, 2026-12-05 14:30-14:41 IST, jars 3329398 and 4704cee. Data file:
 | No metrics endpoint for the pipeline yet (the record is `refresh.shards`) | No live dashboard of a running cycle | I3a Phase 3 -> Phase 8 |
 | FAILED shards are reported only by `work`'s exit code and log | Nobody is paged; a cycle can sit RUNNING with FAILED shards | I3a Phase 4 -> Phase 8 (runbook, alerting) |
 | With no writes, the pipeline still stops scaling after about 2 workers (1: 20.9 s, 2: 13.6 s, 4: 12.9 s, 8: 12.5 s) | The ceiling moved to the read side (order-history reads, the per-batch SELECT); cause [UNVERIFIED] | I3a Phase 5 -> Phase 8 (capacity) |
-| A rule change that alters many rows brings back write volume in proportion | Phase 3's write ceiling returns for such a cycle; the rate limiter (Phase 6) is the protection | I3a Phase 5 -> Phase 6 |
+| ~~A rule change that alters many rows brings back write volume in proportion~~ Resolved in I3a Phase 6: the write throttle (cap 10,000 rows/s per process, AIMD on write latency) | Measured: 1.24 million rows at 10,000/s took 124 s with read p99 2.6 ms (unthrottled 40 s, 11.4 ms) | I3a Phase 5 -> Phase 6 |
+| A cycle's READS are not paced: an unchanged cycle (no writes) with 8 workers raised read p99 from 2.0 to 11.2 ms | Readers pay for a cycle even when nothing changes; fewer workers or read pacing are the levers ([TBD], measured with the capacity model) | I3a Phase 6 -> Phase 8 |
+| The write throttle's cap is per process (two processes: twice the cap) | The adaptive part makes them back off together on the same latency, but the hard cap does not add up; a shared budget would need a shared counter | I3a Phase 6 |
+| The throttle's numbers (cap 10,000, 100 us/row) were tuned on this laptop's store, single runs | Another store or machine needs its own sweep (`rate_sweep.sh`, the DEBUG window lines) | I3a Phase 6 |
+| The postgres container has Docker's default 64 MB `/dev/shm` | A manual parallel VACUUM fails (`could not resize shared memory segment ... No space left on device`); runs with `max_parallel_maintenance_workers = 0`. Compose `shm_size` would fix it | I3a Phase 6 |
+| The read probe (pgbench) runs inside the postgres container | Under a CPU limit on that container the probe is starved too, so its latencies overstate a reader's; fine for comparing runs, not as absolute numbers | I3a Phase 6 |

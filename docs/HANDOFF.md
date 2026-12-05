@@ -1,15 +1,16 @@
 # Handoff
 
-**Status (2026-12-05):** Initiatives 1 and 2 are done (with their audits, study books and interview guides).
-**Initiative 3a, Phases 1-5 are done** (order histories and the old job; the cost-based shard planner; the worker
-pool with leases; the checkpoint table; idempotent writes stamped with `cycle_id`, all measured). **Waiting for the
-user's "go"** before Phase 6 (token-bucket rate limit, slow down when the store's latency rises). Ask before the stretch modules 3b and 3c. Initiative 4
-comes after 3a.
+**Status (2026-12-05, evening):** Initiatives 1 and 2 are done (with their audits, study books and interview guides).
+**Initiative 3a, Phases 1-6 are done** (order histories and the old job; the cost-based shard planner; the worker
+pool with leases; the checkpoint table; idempotent writes stamped with `cycle_id`; the write throttle with backpressure,
+all measured). **Waiting for the user's "go"** before Phase 7 (failure testing: kill workers mid-run, expire a lease on
+purpose, two workers on one shard; verify no duplicates and no gaps). Ask before the stretch modules 3b and 3c.
+Initiative 4 comes after 3a.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
 the "Initiative 1 completion audit"; Initiative 3a sections after the "Initiative 2 completion audit"; Glossary; Open
-issues last). Data: `docs/data/` (`i3a-phase-5-*` for the latest phase).
+issues last). Data: `docs/data/` (`i3a-phase-6-*` for the latest phase).
 Study books: `docs/initiative-1-notes/` and `docs/initiative-2-notes/` (each rebuilt by its `build.sh`).
 Interview guides: `docs/initiative-1-interview-guide/` and `docs/initiative-2-interview-guide/` (each rebuilt and
 checked by its `build.sh`; no code names, every number traceable).
@@ -35,8 +36,17 @@ checked by its `build.sh`; no code names, every number traceable).
 - Phase 5: discount-service Flyway V16 (`entitlements.refresh_cycle_id`, applied live), refresh V5 (one RUNNING
   cycle); `process/WriteRule` + the upsert's WHERE (write only what changes); scripts `infra/refresh/cycle_run.sh`,
   `drift.sql`. Local DB: cycles 17-22 DONE; 14,943 rows carry stamp 22 (the drift repair).
-- Open items: no cache eviction (decided: TTL-bounded); the read-side ceiling at about 2 workers and planning time at
-  scale (Phase 8); many-row rule changes need the rate limiter (Phase 6); alerting on FAILED shards (Phase 8).
+- Phase 6: `throttle/TokenBucket`, `throttle/AdaptiveThrottle`, `throttle/ThrottleProperties` (`throttle.*`: cap
+  10,000 rows/s per process, floor 2,000, cut x0.5 after 2 one-second windows in a row above 100 us/row, +1,000 per
+  healthy window), `process/WriteThrottle`; `RangeProcessor` waits for the throttle between the batch's read and its
+  write transaction; `WorkCommand` refuses `workers x batch-size / lowest rate > lease-ttl / 2`; RESULT has
+  `throttle_*`; `--logging.level.com.platform1.discount.refresh.throttle=DEBUG` prints every window. Scripts
+  `infra/refresh/rule_change.sql` (SYNTHETIC rule change), `throttle_run.sh` (cycle under the read probe,
+  `SLOW_STORE=`), `rate_sweep.sh`, `slow_store.sh`. Local DB: cycles 23-36 DONE; entitlements equal the history again.
+- Open items: no cache eviction (decided: TTL-bounded); the read-side ceiling at about 2 workers, reads not paced (an
+  unchanged cycle raises read p99 2.0 -> 11.2 ms) and planning time at scale (Phase 8); alerting on FAILED shards
+  (Phase 8); throttle cap per process; postgres `/dev/shm` 64 MB (manual VACUUM: `SET
+  max_parallel_maintenance_workers = 0`).
 
 **State of the code** (last full `mvn -B clean verify` at e7c5ce7 in a clean worktree, 2026-12-03: 0 failures; see the
 HANDBOOK status line for counts and coverage):
@@ -67,7 +77,10 @@ runs (all rewrite `updated_at`), autovacuum handles it; event
 versions up to 93,017,004: later events use `max(version) + 1`; snapshot 1 recorded by drill 5, kept until
 2027-01-02, backs no deletion), ScyllaDB (CQL V3; equal to PostgreSQL EXCEPT `updated_at` on about 4.9 million rows
 the refresh runs rewrote under OLD_ONLY: run a backfill or reconcile before any I2 drill or parity scan), redis,
-dragonfly, kafka, prometheus, grafana running; app and toxiproxy stopped. Baseline switches: OLD_ONLY,
+dragonfly, kafka, prometheus, grafana running; app and toxiproxy stopped. The postgres container carries
+`--cpus 10` (= all 10 CPUs of the Docker VM) since the I3a Phase 6 experiments: `docker update --cpus 0` cannot remove a
+limit; only recreating the container (`docker compose -f infra/docker-compose.yml up -d --force-recreate postgres`, data
+kept in the volume) returns it to "no limit". The I3a Phase 6 runs made about 39.6 million entitlement row updates (13 rule changes and their repairing cycles; the cycles set updated_at), so ScyllaDB is further behind (still OLD_ONLY). Baseline switches: OLD_ONLY,
 new-store-reads 0% shadow off, cache-writes REDIS_ONLY. Tombstones exist for stray IDs `drill-*`,
 `drill8-*-stray-*` (never reuse). Never `down -v`. Do not commit the user's `.vscode/settings.json`. The laptop ran
 on battery for the I3a Phase 1 measurements (recorded in the data files).
@@ -80,11 +93,13 @@ same text (it matches itself and never ends).
 drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
 while a drill runs (8 GB Docker VM).
 
-**Next action:** wait for "go". On "go": Phase 6 of 3a (`docs/PLAN.md` "What you build" step 6: a token-bucket
-limiter caps writes per second; workers slow down when the store's latency rises). Add its HANDBOOK section with a
-`> WORK IN PROGRESS` marker and follow the loop. Inputs: the writes are now only changed rows (a normal cycle writes
-none), so to exercise the limiter use `infra/refresh/drift.sql` or a larger SYNTHETIC drift; Phase 3 measured the
-store's write ceiling (about 2 workers' worth when every row is written) and its wait events (`wait_sample.sh`).
+**Next action:** wait for "go". On "go": Phase 7 of 3a (`docs/PLAN.md` "What you build" step 7: kill workers
+mid-run, expire a lease on purpose and run two workers against one shard; verify the final output has no duplicates
+and no gaps). Add its HANDBOOK section with a `> WORK IN PROGRESS` marker and follow the loop. Inputs: Phases 3-4
+already have `work_kill.sh` and `work_restart.sh` (kill a process; restart at 80%), `WorkerIT` (a fenced slow
+worker); Phase 7 needs the deliberate lease expiry, two workers on one shard, and a no-duplicates/no-gaps check
+against the history (`rule_change.sql`'s check computes rows that differ from the history). Use a 25% rule change
+so a cycle has real writes (about 125 s at the default throttle).
 
 **Run and test.**
 ```
