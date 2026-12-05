@@ -11,7 +11,8 @@
   </parent>
 
   <!-- Initiative 2, Phase 4: what both discount-service (dual writes, read cutover) and migration-toolkit (backfill,
-       parity) need: the entitlement row, the ScyllaDB store with its write rules, the CQL migrations. A plain library:
+       parity) need: the entitlement row, the ScyllaDB store with its write rules, the CQL migrations. Since Initiative 3a,
+       Phase 1 also the SYNTHETIC population model (seed/), shared by the toolkit's seed and refresh-pipeline. A plain library:
        no Spring components (discount-service scans com.platform1.discount.*), no application.yml, no executable jar. -->
   <artifactId>migration-core</artifactId>
   <name>migration-core</name>

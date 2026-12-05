@@ -7,7 +7,9 @@ import java.util.Iterator;
 import java.util.NoSuchElementException;
 
 /**
- * A deterministic, SYNTHETIC user population with skewed activity, for the Initiative 2 migration.
+ * A deterministic, SYNTHETIC user population with skewed activity, for the Initiative 2 migration (the toolkit's
+ * {@code seed}) and the Initiative 3a refresh pipeline (the order histories of the same users). In migration-core since
+ * Initiative 3a, Phase 1, so both modules build the same users from the same parameters.
  *
  * <p><b>Skew.</b> Users are ranked k = 1..N by activity, with weight k^-s / H (Zipf, H = sum of k^-s). The same s
  * drives the read traffic (infra/k6 draws rank k with this probability) and the write history here, so the users who
