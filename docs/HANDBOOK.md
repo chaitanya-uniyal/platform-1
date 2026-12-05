@@ -5394,6 +5394,17 @@ AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean 
 > - 2026-12-05 23:04 IST, step 1 live check (scratchpad script): `psql -c "SET max_parallel_maintenance_workers = 0;
 >   VACUUM entitlements;"` failed with `ERROR:  VACUUM cannot run inside a transaction block` (one `-c` string with
 >   two statements runs as one transaction). Fixed by passing each statement in its own `-c`.
+>
+> - 2026-12-05 23:14 IST, step 2 rollout drill r1 (`infra/refresh/rollout_run.sh r1`, jar af50f13): the slice-aware
+>   `verify_cycle.sql` failed on the dry run's cycle 47 with `ERROR:  column reference "status" is ambiguous` (the
+>   new join with the `cycle` CTE, which also has a `status` column). The dry run itself had run: 19 s, 0 committed
+>   row writes. Fixed by qualifying the order-history columns (`o.status`); the drill is run again (r2).
+>
+> - 2026-12-05 23:20 IST, `verify_sample.sql` first version (sample users by `hashtext(user_id) % 100`): still reads
+>   the whole order history. Second version (sample whole shards, join `ON (start_key IS NULL OR user_id >=
+>   start_key) AND ...`): 21.7 s on cycle 46, slower than the full check (about 12 s), because an OR with IS NULL
+>   hides the primary-key index. Third version: closed bounds (`''` and the highest key plus a letter) and a LATERAL
+>   range scan per sampled shard: 2.6 s for 14 shards, 69,478 users (run while the old job was writing).
 
 ---
 

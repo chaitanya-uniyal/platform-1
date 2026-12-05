@@ -34,12 +34,12 @@ tiling AS (
            (SELECT coalesce(sum(changed_rows), 0) FROM refresh.shards WHERE cycle_id = :cycle) AS counted
     FROM s),
 implied AS (
-    SELECT user_id,
-           count(*) FILTER (WHERE status IN ('PLACED', 'REFUNDED')) AS countable,
-           max(state_version) AS version
-    FROM refresh.order_history, cycle
-    WHERE (cycle.from_key IS NULL OR user_id >= cycle.from_key) AND (cycle.to_key IS NULL OR user_id < cycle.to_key)
-    GROUP BY user_id),
+    SELECT o.user_id,
+           count(*) FILTER (WHERE o.status IN ('PLACED', 'REFUNDED')) AS countable,
+           max(o.state_version) AS version
+    FROM refresh.order_history o, cycle
+    WHERE (cycle.from_key IS NULL OR o.user_id >= cycle.from_key) AND (cycle.to_key IS NULL OR o.user_id < cycle.to_key)
+    GROUP BY o.user_id),
 outcome AS (
     SELECT count(*) FILTER (WHERE e.user_id IS NULL OR e.version < i.version
                                OR (e.version = i.version AND (e.first_order_eligible, e.repeat_tier) IS DISTINCT FROM
