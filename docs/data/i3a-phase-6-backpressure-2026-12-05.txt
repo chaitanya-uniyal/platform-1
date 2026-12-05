@@ -1,0 +1,172 @@
+# Initiative 3a, Phase 6: backpressure and rate limiting on the 5,000,000 SYNTHETIC users (1,000-shard COST plans)
+# Date: 2026-12-05 from 15:24 IST. Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop VM (10 CPUs, 8 GB);
+#   postgres:16-alpine (16.16), default settings (shared_buffers 128MB, max_wal_size 1GB, synchronous_commit on), no
+#   CPU limit on the container. ON BATTERY (see each START line), Low Power Mode off, caffeinate -i. App stopped;
+#   write strategy OLD_ONLY.
+# Scripts: infra/refresh/throttle_run.sh (plan + read probe + work), infra/refresh/rule_change.sql (SYNTHETIC rule
+#   change), committed with this file. The read probe is Phase 1's: pgbench in the postgres container, 4 clients, a
+#   fixed 1,000 point reads/s of entitlements by a random usr- key, latency in ms from each read's SCHEDULED start
+#   (queueing counts); "before" = the 20 s before the cycle, "during" = the cycle, "after" = the rest of the probe.
+# The host name in lease owners is replaced by <host> below.
+#
+# == 1. The problem, Phase 5 code (jar ca46454, built in a clean git worktree)
+# -- 1a. A cycle with nothing to write (throttle_run.sh 8 smoke-unchanged 60)
+#   START 2026-12-05 15:24:39 IST cycle=23 workers=8 args=[] 43%; discharging
+#   BEFORE lsn|ins|upd|hot_upd|dead = 17/741F7D00|21204940|114594193|3105019|13411
+#   exit=0
+#   AFTER  lsn|ins|upd|hot_upd|dead = 17/7449F4A0|21204940|114594193|3105019|13411
+#   RESULT work cycle_id=23 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=12348 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#   WAL 2718 kB
+#   rows stamped with cycle 23: 0
+#   cycle DONE in 12.4 s
+#   PROBE smoke-unchanged before   reads= 19673 p50_ms=0.638 p99_ms=1.979 p999_ms=5.024 max_ms=9.817
+#   PROBE smoke-unchanged during   reads= 12992 p50_ms=0.714 p99_ms=11.203 p999_ms=23.394 max_ms=32.094
+#   PROBE smoke-unchanged after    reads= 27216 p50_ms=0.466 p99_ms=1.689 p999_ms=7.949 max_ms=40.534
+#     window   0- 10 s reads=10028 p50_ms=0.692 p99_ms=11.684 max_ms=32.094
+#     window  10- 20 s reads= 2964 p50_ms=0.815 p99_ms=9.659 max_ms=19.576
+#   END 15:25:39
+# -- 1b. SYNTHETIC rule change on every usr- user, then a full-speed cycle
+#   psql -v action=change -v percent=100 -f rule_change.sql   (15:25:52-15:33:07)
+#   UPDATE 4949001   Time: 422745.197 ms (07:02.745)
+#   users_with_history | differs_from_history | stored_newer_than_history = 5000000 | 4949001 | 50999
+#   VACUUM (ANALYZE) entitlements (SET max_parallel_maintenance_workers = 0, see the HANDBOOK log): 5.9 s, 0 dead rows
+#   throttle_run.sh 8 before-8w 200
+#   START 2026-12-05 15:33:49 IST cycle=24 workers=8 args=[] 39%; discharging
+#   BEFORE lsn|ins|upd|hot_upd|dead = 21/6DB3E5B8|21204940|119543194|3271817|0
+#   exit=0
+#   AFTER  lsn|ins|upd|hot_upd|dead = 22/DFBF8000|21204940|124492195|7364041|1020999
+#   RESULT work cycle_id=24 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=110403 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#   WAL 5921 MB
+#   rows stamped with cycle 24: 4949001
+#   cycle DONE in 110.4 s
+#   PROBE before-8w before   reads= 19406 p50_ms=0.562 p99_ms=2.366 p999_ms=4.100 max_ms=8.073
+#   PROBE before-8w during   reads=112099 p50_ms=0.508 p99_ms=63.112 p999_ms=166.976 max_ms=282.671
+#   PROBE before-8w after    reads= 67955 p50_ms=0.507 p99_ms=2.395 p999_ms=5.340 max_ms=39.365
+#     window   0- 10 s reads= 9888 p50_ms=0.503 p99_ms=71.052 max_ms=164.444
+#     window  10- 20 s reads=10097 p50_ms=0.705 p99_ms=162.755 max_ms=282.671
+#     window  20- 30 s reads=10060 p50_ms=0.500 p99_ms=22.386 max_ms=66.277
+#     window  30- 40 s reads=10038 p50_ms=0.491 p99_ms=17.980 max_ms=58.804
+#     window  40- 50 s reads=10074 p50_ms=0.462 p99_ms=57.534 max_ms=124.525
+#     window  50- 60 s reads= 9825 p50_ms=0.486 p99_ms=34.010 max_ms=99.042
+#     window  60- 70 s reads= 9964 p50_ms=0.472 p99_ms=55.416 max_ms=104.175
+#     window  70- 80 s reads=10102 p50_ms=0.461 p99_ms=19.201 max_ms=88.416
+#     window  80- 90 s reads=10009 p50_ms=0.757 p99_ms=106.002 max_ms=180.825
+#     window  90-100 s reads=10052 p50_ms=0.434 p99_ms=15.186 max_ms=38.865
+#     window 100-110 s reads=10049 p50_ms=0.480 p99_ms=29.616 max_ms=55.414
+#     window 110-120 s reads= 1941 p50_ms=0.552 p99_ms=16.379 max_ms=28.523
+#   END 15:37:10
+#
+# == 2. Rate sweep, fixed rates (jar built from the working tree in a scratch copy: the code of b5033ca, whose
+#   application.yml defaults were still provisional; every run set its rate on the command line; adaptive off). rate_sweep.sh 25 8 sweep 1000000 40000 20000 10000 5000: before each rate a SYNTHETIC rule change of 25% of
+#   the usr- users (1,237,207 rows) and a VACUUM. "us/row" = the store's write latency per row written (upserts +
+#   commit), from the throttle's status lines (each the mean of 10 one-second windows, all workers).
+# -- rate 1000000 rows/s, 25% rule change, 8 workers (15:47:46)
+#   rule change: UPDATE 1237207 in 95.9 s
+#   START 2026-12-05 15:50:08 IST cycle=25 workers=8 args=[--throttle.adaptive=false --throttle.max-rows-per-second=1000000 --throttle.min-rows-per-second=1] 35%; discharging
+#   RESULT work cycle_id=25 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=40052 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=1000000 throttle_final=1000000 throttle_lowest=1000000 throttle_cuts=0 throttle_wait_ms=0
+#   WAL 1377 MB
+#   rows stamped with cycle 25: 1237207
+#   cycle DONE in 40.1 s
+#   PROBE sweep-1000000 before   reads= 19919 p50_ms=0.538 p99_ms=2.546 p999_ms=33.505 max_ms=62.953
+#   PROBE sweep-1000000 during   reads= 41277 p50_ms=0.330 p99_ms=11.404 p999_ms=41.515 max_ms=63.862
+#   PROBE sweep-1000000 after    reads= 19761 p50_ms=0.451 p99_ms=3.519 p999_ms=30.445 max_ms=47.680
+#   window   0- 10 s reads=10110 p50_ms=0.386 p99_ms=22.931 max_ms=63.862
+#   window  10- 20 s reads=10089 p50_ms=0.292 p99_ms=9.930 max_ms=32.087
+#   window  20- 30 s reads=10032 p50_ms=0.326 p99_ms=11.534 max_ms=44.247
+#   window  30- 40 s reads=10013 p50_ms=0.325 p99_ms=9.724 max_ms=25.867
+#   window  40- 50 s reads= 1033 p50_ms=0.257 p99_ms=9.019 max_ms=12.783
+#   us/row per 10 s: 109.8, 98.2, 89.0
+# -- rate 40000 rows/s, 25% rule change, 8 workers (15:51:31)
+#   rule change: UPDATE 1237207 in 37.3 s
+#   START 2026-12-05 15:52:42 IST cycle=26 workers=8 args=[--throttle.adaptive=false --throttle.max-rows-per-second=40000 --throttle.min-rows-per-second=1] 34%; discharging
+#   RESULT work cycle_id=26 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=38911 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=40000 throttle_final=40000 throttle_lowest=40000 throttle_cuts=0 throttle_wait_ms=0
+#   WAL 1417 MB
+#   rows stamped with cycle 26: 1237207
+#   cycle DONE in 38.9 s
+#   PROBE sweep-40000 before   reads= 19082 p50_ms=0.512 p99_ms=1.958 p999_ms=5.180 max_ms=13.935
+#   PROBE sweep-40000 during   reads= 41165 p50_ms=0.345 p99_ms=12.800 p999_ms=92.977 max_ms=145.516
+#   PROBE sweep-40000 after    reads= 50979 p50_ms=0.458 p99_ms=2.219 p999_ms=23.247 max_ms=47.325
+#   window   0- 10 s reads=10002 p50_ms=0.427 p99_ms=11.695 max_ms=42.241
+#   window  10- 20 s reads=10049 p50_ms=0.275 p99_ms=10.169 max_ms=29.031
+#   window  20- 30 s reads=10157 p50_ms=0.360 p99_ms=65.184 max_ms=145.516
+#   window  30- 40 s reads= 9935 p50_ms=0.300 p99_ms=10.200 max_ms=24.154
+#   window  40- 50 s reads= 1022 p50_ms=0.259 p99_ms=9.591 max_ms=14.813
+#   us/row per 10 s: 104.9, 92.7, 97.5
+# -- rate 20000 rows/s, 25% rule change, 8 workers (15:54:34)
+#   rule change: UPDATE 1237207 in 33.3 s
+#   START 2026-12-05 15:55:43 IST cycle=27 workers=8 args=[--throttle.adaptive=false --throttle.max-rows-per-second=20000 --throttle.min-rows-per-second=1] 32%; discharging
+#   RESULT work cycle_id=27 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=62362 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=20000 throttle_final=20000 throttle_lowest=20000 throttle_cuts=0 throttle_wait_ms=313184
+#   WAL 1102 MB
+#   rows stamped with cycle 27: 1237207
+#   cycle DONE in 62.4 s
+#   PROBE sweep-20000 before   reads= 19666 p50_ms=0.510 p99_ms=2.155 p999_ms=10.108 max_ms=22.225
+#   PROBE sweep-20000 during   reads= 63164 p50_ms=0.234 p99_ms=8.522 p999_ms=33.553 max_ms=55.829
+#   PROBE sweep-20000 after    reads= 58920 p50_ms=0.471 p99_ms=3.133 p999_ms=57.801 max_ms=105.917
+#   window   0- 10 s reads= 9974 p50_ms=0.286 p99_ms=8.419 max_ms=25.311
+#   window  10- 20 s reads=10094 p50_ms=0.215 p99_ms=5.869 max_ms=22.589
+#   window  20- 30 s reads= 9936 p50_ms=0.231 p99_ms=16.335 max_ms=55.829
+#   window  30- 40 s reads=10062 p50_ms=0.217 p99_ms=6.030 max_ms=43.290
+#   window  40- 50 s reads=10007 p50_ms=0.252 p99_ms=11.158 max_ms=50.708
+#   window  50- 60 s reads=10072 p50_ms=0.232 p99_ms=8.206 max_ms=35.080
+#   window  60- 70 s reads= 3019 p50_ms=0.213 p99_ms=3.635 max_ms=8.272
+#   us/row per 10 s: 73.1, 27.8, 71.8, 50.9, 49.6, 71.5
+# -- rate 10000 rows/s, 25% rule change, 8 workers (15:58:07)
+#   rule change: UPDATE 1237207 in 43.4 s
+#   START 2026-12-05 15:59:20 IST cycle=28 workers=8 args=[--throttle.adaptive=false --throttle.max-rows-per-second=10000 --throttle.min-rows-per-second=1] 30%; discharging
+#   RESULT work cycle_id=28 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=124181 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=10000 throttle_cuts=0 throttle_wait_ms=881436
+#   WAL 1078 MB
+#   rows stamped with cycle 28: 1237207
+#   cycle DONE in 124.2 s
+#   PROBE sweep-10000 before   reads= 19318 p50_ms=0.475 p99_ms=1.480 p999_ms=2.272 max_ms=3.969
+#   PROBE sweep-10000 during   reads=124865 p50_ms=0.205 p99_ms=2.607 p999_ms=5.102 max_ms=36.178
+#   PROBE sweep-10000 after    reads= 60304 p50_ms=0.449 p99_ms=2.214 p999_ms=23.437 max_ms=55.136
+#   window   0- 10 s reads=10004 p50_ms=0.253 p99_ms=3.846 max_ms=12.287
+#   window  10- 20 s reads= 9976 p50_ms=0.206 p99_ms=2.469 max_ms=4.116
+#   window  20- 30 s reads= 9908 p50_ms=0.202 p99_ms=2.052 max_ms=5.509
+#   window  30- 40 s reads= 9905 p50_ms=0.208 p99_ms=2.643 max_ms=18.301
+#   window  40- 50 s reads=10040 p50_ms=0.202 p99_ms=2.113 max_ms=5.640
+#   window  50- 60 s reads=10018 p50_ms=0.199 p99_ms=2.364 max_ms=5.104
+#   window  60- 70 s reads= 9992 p50_ms=0.201 p99_ms=2.567 max_ms=11.892
+#   window  70- 80 s reads= 9893 p50_ms=0.198 p99_ms=2.369 max_ms=5.675
+#   window  80- 90 s reads= 9956 p50_ms=0.207 p99_ms=2.600 max_ms=36.178
+#   window  90-100 s reads= 9982 p50_ms=0.203 p99_ms=1.973 max_ms=4.803
+#   window 100-110 s reads=10056 p50_ms=0.202 p99_ms=2.282 max_ms=5.626
+#   window 110-120 s reads=10058 p50_ms=0.200 p99_ms=2.600 max_ms=6.298
+#   window 120-130 s reads= 5077 p50_ms=0.199 p99_ms=2.164 max_ms=6.491
+#   us/row per 10 s: 34.3, 25.1, 24.9, 36.4, 24.9, 30.7, 40.1, 25.2, 36.1, 30.6, 25.1, 28.7
+# -- rate 5000 rows/s, 25% rule change, 8 workers (16:02:46)
+#   rule change: UPDATE 1237207 in 47.3 s
+#   START 2026-12-05 16:04:10 IST cycle=29 workers=8 args=[--throttle.adaptive=false --throttle.max-rows-per-second=5000 --throttle.min-rows-per-second=1] 28%; discharging
+#   RESULT work cycle_id=29 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=247942 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=5000 throttle_final=5000 throttle_lowest=5000 throttle_cuts=0 throttle_wait_ms=1819862
+#   WAL 1058 MB
+#   rows stamped with cycle 29: 1237207
+#   cycle DONE in 248.0 s
+#   PROBE sweep-5000 before   reads= 19884 p50_ms=0.492 p99_ms=1.942 p999_ms=6.292 max_ms=15.028
+#   PROBE sweep-5000 during   reads=248467 p50_ms=0.250 p99_ms=3.967 p999_ms=44.252 max_ms=158.807
+#   PROBE sweep-5000 after    reads= 61434 p50_ms=0.433 p99_ms=1.476 p999_ms=3.761 max_ms=40.041
+#   window   0- 10 s reads= 9999 p50_ms=0.318 p99_ms=5.228 max_ms=17.201
+#   window  10- 20 s reads= 9961 p50_ms=0.249 p99_ms=3.022 max_ms=8.447
+#   window  20- 30 s reads= 9957 p50_ms=0.260 p99_ms=3.617 max_ms=22.981
+#   window  30- 40 s reads=10173 p50_ms=0.286 p99_ms=91.126 max_ms=158.807
+#   window  40- 50 s reads=10143 p50_ms=0.257 p99_ms=4.456 max_ms=25.534
+#   window  50- 60 s reads=10072 p50_ms=0.240 p99_ms=2.632 max_ms=6.812
+#   window  60- 70 s reads= 9961 p50_ms=0.231 p99_ms=2.150 max_ms=12.219
+#   window  70- 80 s reads=10072 p50_ms=0.266 p99_ms=7.122 max_ms=45.727
+#   window  80- 90 s reads= 9990 p50_ms=0.241 p99_ms=2.920 max_ms=7.849
+#   window  90-100 s reads=10111 p50_ms=0.249 p99_ms=3.133 max_ms=11.443
+#   window 100-110 s reads=10023 p50_ms=0.240 p99_ms=3.184 max_ms=26.518
+#   window 110-120 s reads= 9944 p50_ms=0.242 p99_ms=3.151 max_ms=34.635
+#   window 120-130 s reads= 9913 p50_ms=0.275 p99_ms=6.209 max_ms=26.165
+#   window 130-140 s reads= 9973 p50_ms=0.279 p99_ms=6.062 max_ms=25.527
+#   window 140-150 s reads= 9881 p50_ms=0.250 p99_ms=5.363 max_ms=16.221
+#   window 150-160 s reads=10082 p50_ms=0.262 p99_ms=3.729 max_ms=22.688
+#   window 160-170 s reads= 9936 p50_ms=0.257 p99_ms=3.940 max_ms=30.299
+#   window 170-180 s reads=10155 p50_ms=0.247 p99_ms=2.824 max_ms=9.756
+#   window 180-190 s reads= 9792 p50_ms=0.241 p99_ms=2.333 max_ms=4.196
+#   window 190-200 s reads= 9975 p50_ms=0.234 p99_ms=2.774 max_ms=5.954
+#   window 200-210 s reads= 9780 p50_ms=0.238 p99_ms=2.413 max_ms=4.571
+#   window 210-220 s reads= 9872 p50_ms=0.241 p99_ms=3.207 max_ms=14.653
+#   window 220-230 s reads= 9718 p50_ms=0.240 p99_ms=2.716 max_ms=15.780
+#   window 230-240 s reads=10013 p50_ms=0.233 p99_ms=1.962 max_ms=3.814
+#   window 240-250 s reads= 8971 p50_ms=0.230 p99_ms=1.879 max_ms=3.864
+#   us/row per 10 s: 55.7, 31.9, 35.1, 177.5, 30.0, 32.3, 55.5, 39.5, 31.5, 59.6, 30.2, 33.1, 45.8, 51.3, 38.9, 95.9, 34.3, 29.9, 32.4, 44.6, 31.3, 30.8, 37.8, 30.8

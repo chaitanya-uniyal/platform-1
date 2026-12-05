@@ -5010,6 +5010,40 @@ stopped, 2026-12-05 14:30-14:41 IST, jars 3329398 and 4704cee. Data file:
 
 **Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
 
+1. Smoke run of `infra/refresh/throttle_run.sh 8 smoke-unchanged 60` (jar ca46454 = Phase 5 code, cycle 23, nothing
+   to write, 12.4 s, 2.7 MB WAL, on battery 43%). Read probe p99: before 1.979 ms, DURING 11.203 ms, after 1.689 ms.
+   Wrong assumption: "with no writes, a cycle is harmless to readers." The 8 workers' streaming reads of the order
+   history (and the JVM on the same 10 cores as the Docker VM) raise read p99 about 5x. A write limiter cannot change
+   that; it is the reason the adaptive part must look at more than the writes (see below).
+2. `infra/refresh/rule_change.sql` (new, SYNTHETIC rule change: swap the stored tier of a share of usr- users whose
+   row equals the history's version): `-v action=change -v percent=100` changed 4,949,001 rows in 7 min 3 s (single
+   statement with a 20-million-order aggregate; slower than the refresh's own rewrite of the same rows).
+3. `docker exec -i infra-postgres-1 psql -U discount -d discount -c "VACUUM (ANALYZE) entitlements"` failed:
+   `ERROR:  could not resize shared memory segment "/PostgreSQL.2310812676" to 67128672 bytes: No space left on device`.
+   The container's `/dev/shm` is Docker's default 64 MB and a parallel VACUUM of the indexes needs 64 MB of dynamic
+   shared memory. Ran it with `SET max_parallel_maintenance_workers = 0` (5.9 s). Compose left as it is (autovacuum
+   never runs in parallel); noted for Open issues.
+4. The problem, measured (Phase 5 code, `throttle_run.sh 8 before-8w 200`, cycle 24): 4,949,001 rows rewritten in
+   110.4 s, 5.9 GB of WAL. Read probe p99 before 2.366 ms, DURING 63.112 ms (p99.9 167 ms, max 283 ms; worst 10 s
+   window 162.8 ms), after 2.395 ms. p50 unchanged (about 0.5 ms): the harm is in the tail.
+5. Design, as built first: `throttle/TokenBucket` (reserve under the lock, sleep outside it, adjustable rate, starts
+   empty, burst one second), `throttle/AdaptiveThrottle` (AIMD on the window's write latency per row written: upserts
+   + commit), `throttle/ThrottleProperties`, `process/WriteThrottle` (the interface the processor sees).
+   `RangeProcessor` now reads a batch's current rows, COMMITS that read, asks the throttle for the rows that change,
+   and only then opens the write transaction (guard, strategy FOR SHARE, upserts, commit): a wait holds no lease row,
+   no strategy row and no entitlement. `WorkCommand` refuses `workers x batch-size / lowest rate > lease-ttl / 2`.
+   Not reused: the toolkit's `RateLimiter` sleeps INSIDE its synchronized method (fine for the one backfill thread;
+   8 workers would block on the monitor one after another) and has a fixed rate.
+6. Rate sweep (`infra/refresh/rate_sweep.sh 25 8 sweep 1000000 40000 20000 10000 5000`, adaptive off), to set the
+   cap and the latency target from measurements instead of guesses. 1,237,207 rows per run, 8 workers:
+   unlimited 40.1 s (about 31,000 rows/s, 89-110 us/row, read p99 11.4 ms); 40,000/s never waited (38.9 s, 12.8 ms);
+   20,000/s 62.4 s (28-73 us/row, 8.5 ms); 10,000/s 124.2 s (25-40 us/row, 2.6 ms; idle before 1.5 ms); 5,000/s
+   248.0 s (3.97 ms, with one 10 s stretch at 177.5 us/row in which read p99 was 91 ms: the write latency and the
+   readers' tail rise together even at a low fixed rate). Defaults set from it: cap 10,000, target 60 us/row.
+7. `WorkCommandIT` first failed with `UnsatisfiedDependency ... Could not bind properties to 'ThrottleProperties'`:
+   the test passed `--throttle.max-rows-per-second=100` with the default floor 2,000, which the properties record
+   refuses at start-up (as it should). The test now sets the floor too, so the lease check is what refuses it.
+
 ---
 
 ## Glossary
