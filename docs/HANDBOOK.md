@@ -4376,6 +4376,14 @@ Reading the numbers:
 > WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
 
 **Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
+1. `ShardPlannerTest.onAZipfPopulationCostShardsAreEvenWhereEqualUserShardsAreNot:98`: `Expecting actual:
+   4.403686252771618 to be greater than: 5.0`. My guess for 100,000 users in 100 equal-count shards was wrong (the
+   heaviest user holds a smaller share of a smaller population: 3 x 100,000 / H(100,000) = about 24,800 orders); the
+   planner was right. The bound is now "> 3", with the measured 4.40 in a comment.
+2. Same test, next assertion: the single-user shards' start keys were `[null, "usr-023607", "usr-061804"]`, not
+   containing `usr-000001`. The heaviest user is also the FIRST key, so its own shard is shard 1, whose start is null
+   (below every key). The test now finds the heaviest user's shard by its order count. Three users each outweigh one
+   shard's target at 100 shards.
 
 ---
 
