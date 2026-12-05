@@ -1,0 +1,96 @@
+Initiative 3a, Phase 8: metrics live check and the rollout drill (dry run, old job, slice, everyone).
+SYNTHETIC data: 5,000,000 users, 20,000,300 orders (I2 / I3a Phase 1 seed). Rule changes are SYNTHETIC (rule_change.sql).
+Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop VM (10 CPUs, 8 GB), postgres:16-alpine defaults
+(shared_buffers 128 MB), postgres container --cpus 10 since I3a Phase 6. Laptop ON BATTERY (pmset: 67% -> about 60%,
+discharging; Low Power Mode 0). App stopped. Date 2026-12-05, IST.
+
+== 1. Metrics live check (step 1), 23:04-23:07 IST, jar built from the step-1 tree (scratchpad copy, = 7f72d3a)
+Commands: rule_change.sql percent=25 (1,237,207 rows differ, 50,999 newer); VACUUM; plan --plan.shards=1000;
+work --work.cycle-id=46 --work.workers=8.
+RESULT plan cycle_id=46 ... users=5000000 orders=20000300 ... shards=1000 ... plan_ms=17668
+RESULT work cycle_id=46 workers=8 ... wall_ms=124801 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000
+Mid-run scrape of 127.0.0.1:9466/metrics (excerpt):
+  refresh_cycle_shards{state="done"} 240.0, {state="leased"} 8.0, {state="claimable"} 752.0, {state="failed"} 0.0
+  refresh_rows_written_total 301343.0, refresh_store_write_seconds_total 10.488 (34.8 us/row), refresh_throttle_rate_rows_per_second 10000.0
+Prometheus up{job="refresh-work",instance="host.docker.internal:9466"} = 1 during the run.
+Pushgateway after the exit (curl 127.0.0.1:9091/metrics):
+  refresh_cycle_id 46, refresh_cycle_last_duration_seconds 124.841, refresh_cycle_last_success_cycle_id 46,
+  refresh_cycle_shards{state="done"} 1000, {state="failed"} 0, refresh_cycle_interval_seconds 86400
+Prometheus queries over the run (5 m window, 5 s steps):
+  max rows written/s (rate 30s)              10013.52
+  max store write latency (us per row, 30s)  39.47
+  max work JVM cores busy                    0.215
+Grafana: /api/dashboards/uid/refresh-pipeline -> "Refresh pipeline (Initiative 3a)", 13 panels.
+
+== 2. Rollout drill r1, 23:12-23:23 IST (infra/refresh/rollout_run.sh r1, jar af50f13 from a clean worktree)
+Every verify_cycle.sql call failed: ERROR: column reference "status" is ambiguous (fixed in e010d0b). Timings only:
+  dry1 cycle 47: 19 s (work wall_ms=17648), committed row writes 0
+  old job: 289 s (RESULT old-job written=4949001 skipped_newer=50999 duration_ms=286790). NOT a clean measurement:
+    two verify_sample.sql runs (one a 21.7 s scan of the order history) ran during it.
+  dry2 cycle 48: 21 s, 0 writes; slice cycle 49: 4 s, 12,481 writes; everyone cycle 50: 132 s, 1,224,726 writes
+    (throttle_lowest=5000: one cut)
+
+== 3. Rollout drill r2, 23:24-23:32 IST, the same jar, verify_cycle.sql from e010d0b. Full output:
+START 2026-12-05 23:24:06 IST rollout r2 jar=<clean worktree af50f13>/refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar 61%; discharging
+23:24:49 rule change 1: 5000000|1237207|50999 (users|differ|newer)
+23:25:34 dry1: cycle 51 exit 0 in 15 s; expected 1237207 newer 50999; committed row writes 0
+RESULT plan cycle_id=51 mode=DRY_RUN range=[-inf, +inf) strategy=COST model_id=2 users=5000000 orders=20000300 target=142669 est_ms shards=1000 min=73 median=142 max=363 max/median=2.56 single_user_sh
+RESULT work cycle_id=51 mode=DRY_RUN workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=13821 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=10000 throttle_cuts=0 throttle_wait_ms=0 rows_written=0 cycle_changed_rows=1237207
+  CHECK cycle status                         DONE       wanted DONE       PASS
+  CHECK gaps: shards not DONE                0          wanted 0          PASS
+  CHECK gaps: shard seams wrong              0          wanted 0          PASS
+  CHECK gaps: rows differing from history    1237207    wanted 1237207    PASS
+  CHECK dups: rows stamped with the cycle    0          wanted 0          PASS
+  CHECK dups: committed row writes           0          wanted 0          PASS
+  CHECK events: rows newer than history      50999      wanted 50999      PASS
+  CHECK events: newer rows stamped           0          wanted 0          PASS
+  CHECK count: shards' changed_rows          1237207    wanted 1237207    PASS
+  VERDICT cycle 51 (DRY_RUN): PASS (no gaps, no duplicates)
+23:25:45 old job (the fallback): every user rewritten
+23:28:03 old job exit 0 in 137 s; row writes 4949001
+RESULT old-job users=5000000 orders=20000300 written=4949001 skipped_newer=50999 duration_ms=134825 users_per_s=37085
+23:28:52 dry2: cycle 52 exit 0 in 16 s; expected 0 newer 50999; committed row writes 0
+RESULT plan cycle_id=52 mode=DRY_RUN range=[-inf, +inf) strategy=COST model_id=2 users=5000000 orders=20000300 target=142669 est_ms shards=1000 min=73 median=142 max=363 max/median=2.56 single_user_sh
+RESULT work cycle_id=52 mode=DRY_RUN workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=14660 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=10000 throttle_cuts=0 throttle_wait_ms=0 rows_written=0 cycle_changed_rows=0
+  CHECK cycle status                         DONE       wanted DONE       PASS
+  CHECK gaps: shards not DONE                0          wanted 0          PASS
+  CHECK gaps: shard seams wrong              0          wanted 0          PASS
+  CHECK gaps: rows differing from history    0          wanted 0          PASS
+  CHECK dups: rows stamped with the cycle    0          wanted 0          PASS
+  CHECK dups: committed row writes           0          wanted 0          PASS
+  CHECK events: rows newer than history      50999      wanted 50999      PASS
+  CHECK events: newer rows stamped           0          wanted 0          PASS
+  CHECK count: shards' changed_rows          0          wanted 0          PASS
+  VERDICT cycle 52 (DRY_RUN): PASS (no gaps, no duplicates)
+23:29:46 rule change 2: 5000000|1237207|50999 (users|differ|newer)
+23:29:55 slice: cycle 53 exit 0 in 4 s; expected 12481 newer 61; committed row writes 12481
+RESULT plan cycle_id=53 mode=WRITE range=[usr-1000000, usr-1050000) strategy=COST model_id=2 users=50000 orders=159315 target=141090 est_ms shards=11 min=0 median=140 max=140 max/median=1.00 single_us
+RESULT work cycle_id=53 mode=WRITE workers=8 shards_by_this_process=11 users_by_this_process=50000 leases_lost=0 wall_ms=1757 cycle_done=true cycle_completed=11/11 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=10000 throttle_cuts=0 throttle_wait_ms=4871 rows_written=12481 cycle_changed_rows=12481
+  CHECK cycle status                         DONE       wanted DONE       PASS
+  CHECK gaps: shards not DONE                0          wanted 0          PASS
+  CHECK gaps: shard seams wrong              0          wanted 0          PASS
+  CHECK gaps: rows differing from history    0          wanted 0          PASS
+  CHECK dups: rows stamped with the cycle    12481      wanted 12481      PASS
+  CHECK dups: committed row writes           12481      wanted 12481      PASS
+  CHECK events: rows newer than history      61         wanted 61         PASS
+  CHECK events: newer rows stamped           0          wanted 0          PASS
+  CHECK count: shards' changed_rows          12481      wanted 12481      PASS
+  VERDICT cycle 53 slice [usr-1000000, usr-1050000): PASS (no gaps, no duplicates)
+23:32:34 everyone: cycle 54 exit 0 in 128 s; expected 1224726 newer 50999; committed row writes 1224726
+RESULT plan cycle_id=54 mode=WRITE range=[-inf, +inf) strategy=COST model_id=2 users=5000000 orders=20000300 target=142669 est_ms shards=1000 min=73 median=142 max=363 max/median=2.56 single_user_shar
+RESULT work cycle_id=54 mode=WRITE workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=126039 cycle_done=true cycle_completed=1000/1000 failed_shards=0 throttle_max=10000 throttle_final=10000 throttle_lowest=5000 throttle_cuts=2 throttle_wait_ms=874164 rows_written=1224726 cycle_changed_rows=1224726
+  CHECK cycle status                         DONE       wanted DONE       PASS
+  CHECK gaps: shards not DONE                0          wanted 0          PASS
+  CHECK gaps: shard seams wrong              0          wanted 0          PASS
+  CHECK gaps: rows differing from history    0          wanted 0          PASS
+  CHECK dups: rows stamped with the cycle    1224726    wanted 1224726    PASS
+  CHECK dups: committed row writes           1224726    wanted 1224726    PASS
+  CHECK events: rows newer than history      50999      wanted 50999      PASS
+  CHECK events: newer rows stamped           0          wanted 0          PASS
+  CHECK count: shards' changed_rows          1224726    wanted 1224726    PASS
+  VERDICT cycle 54: PASS (no gaps, no duplicates)
+END 2026-12-05 23:32:45 IST
+
+== 4. Verification cost on cycle 54 (after r2), 23:33 IST
+  verify_sample.sql -v sample=100: 0.99 s (12 shards, 60,701 users, PASS); again 0.73 s (6 shards, 29,939 users, PASS)
+  verify_cycle.sql (every user):   10.33 s (PASS)
