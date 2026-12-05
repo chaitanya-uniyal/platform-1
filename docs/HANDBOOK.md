@@ -5224,6 +5224,64 @@ on battery (43% to 19%) until 16:43, then charging. Jars ca46454 (Phase 5 code),
 
 **Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
 
+1. Tools: `infra/refresh/verify_cycle.sql` (8 checks: cycle DONE; no gaps = every shard DONE, the shards tile the key
+   space, no row differs from the history; no duplicates = rows stamped with the cycle AND row writes counted by
+   `pg_stat_user_tables` both equal the rows that had to change; rows newer than the history kept and unstamped).
+   Shown to FAIL on cycle 35 (its rows were since rewritten by cycle 36). `infra/refresh/failure_run.sh` (modes kill,
+   pause, expire; each process names its sessions `ApplicationName=refresh-<tag>`). The first version used
+   `declare -A` and `${!pid[@]}`: macOS runs `/bin/bash` 3.2 (no associative arrays); rewritten with `pid_<tag>`
+   variables before the first run.
+2. First runs (jar f548c73 = the code of 72b0a34, clean worktree; 25% rule change, 1,237,207 rows, two processes of 4
+   workers):
+   - kill (cycle 37): A, B, C SIGKILLed at 251 / 503 / 750 shards DONE, each holding 4 live leases; D finished; 12
+     shards with 2 attempts. 7 checks PASS, but `dups: row writes counted 1237954 wanted 1237207 FAIL` (747 more).
+     Wrong assumption: "n_tup_ins + n_tup_upd counts committed writes." The statistics also count rows written by
+     transactions that later ROLLED BACK (PostgreSQL adds them to the counters and to the dead tuples). Hypothesis:
+     the 747 are the in-flight batches of the 3 killed JVMs (747 = 3 x 249, about one batch of 1,000 users at 25%
+     changed). To be checked with an exact count of committed writes.
+   - expire (cycle 38): 15 rounds, each expiring 7-8 live leases while their owners kept working; 58 leases lost per
+     process, 116 shards with 2 attempts; VERDICT PASS, writes counted exactly 1,237,207.
+   - pause 40 (cycle 39): A stopped (SIGSTOP) at the first try with one session `idle in transaction, xid 1039666,
+     locks 6, last: INSERT INTO entitlements ...`, i.e. between its upserts and its commit. Locking the write-strategy
+     row then: `ERROR:  could not obtain lock on row in relation "migration_settings"`. 20 s into the freeze, A's three
+     other shards had been taken over, but shard 842 was `owner A, epoch 1, lease expired true, state RUNNING`: an
+     EXPIRED lease nobody could claim. VERDICT PASS (A was fenced when it resumed: 4 leases lost).
+   Wrong assumption (Phase 3): "if a worker dies, its lease expires and another worker takes the shard." True for a
+   process that DIES (its sockets close, PostgreSQL rolls its transaction back at once: every kill run). False for a
+   worker that HANGS inside its write transaction: the renewal row-locked the shard, the claim skips locked rows
+   (`FOR UPDATE SKIP LOCKED`), so the shard stays stuck for as long as the session lives (a hung or partitioned host:
+   until TCP keepalive gives up, 2 hours by default on Linux). Worse, the batch also holds the write-strategy row
+   FOR SHARE, so an operator's strategy switch (Initiative 2's rollback lever) blocks just as long.
+3. Second runs (same jar; `AUDIT=1`: a temporary trigger in schema `lab_audit` records every COMMITTED write; dropped
+   on exit, checked absent afterwards):
+   - kill (cycle 40): `AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by
+     other cycles 0`; counters minus committed = 500 rolled-back writes. The hypothesis holds: the extra writes are
+     batches in flight when a JVM died, rolled back by PostgreSQL. VERDICT PASS with the exact count.
+   - pause 40 (cycle 41): A caught right after its lease renewal (`last: UPDATE refresh.shards SET lease_expires_at
+     ...`). Shard 764 `owner A, epoch 1, lease expired true, state RUNNING` at 20 s and at 40 s of the freeze (the
+     other three shards of A were taken over and DONE). VERDICT PASS.
+   - My probe was wrong: the strategy row read `free`, then `could not obtain lock`, then `free`. `FOR UPDATE NOWAIT`
+     also collides with the HEALTHY process's batches, which hold the row FOR SHARE for milliseconds, so one "locked"
+     reading proves nothing (the first run's included). Fixed: the probe waits up to 2 s (`lock_timeout`), which only
+     a frozen holder outlasts, and the script now freezes A only after its upserts (`query LIKE 'INSERT INTO
+     entitlements%'`), when it surely holds the strategy row.
+4. pause 40 again with the fixed probe (cycle 42): A frozen after its upserts (`idle in transaction, xid 1063266,
+   locks 7, last: INSERT INTO entitlements ...`). The strategy row could not be locked within 2 s at 0, 20 and 40 s of
+   the freeze (`canceling statement due to lock timeout`); shard 558 `owner A, epoch 1, lease expired true, state
+   RUNNING` at 20 and 40 s. VERDICT PASS: the hole costs liveness and blocks operators, it does not corrupt data (A's
+   batch commits when it wakes, and nobody else could have written that shard meanwhile).
+5. The fix, first version: `idle_in_transaction_session_timeout=${work.lease-ttl}` through pgjdbc `options` in
+   application.yml, plus a check in `work`. `WorkCommandIT` then failed: `Unable to obtain connection from database:
+   FATAL: -1000 ms is outside the valid range for parameter "idle_in_transaction_session_timeout"` (the test's
+   `--work.lease-ttl=-1s`, which `work` used to refuse as a usage error, now broke every connection at start-up; and
+   Spring's `1m` is not a PostgreSQL unit). Second version: `worker/SessionTimeoutDataSource` sets the timeout (in
+   ms, = the validated lease ttl) on every session the work command borrows; no yml, no extra check, other commands
+   untouched. `Worker`: an error after the lease is already gone counts as a lost lease (the worker goes on), not as
+   a failure of the shard. `FailureIT` (4 tests, a test-only audit trigger): two workers on one shard at once; lease
+   chaos (200 ms leases, random 0-300 ms pauses); a frozen batch holds its shard past its lease (the control); with
+   the timeout the shard is taken over while A is still frozen, output exact. refresh-pipeline 55 / 65 tests, 95.66%
+   lines, 94.08% branches.
+
 ---
 
 ## Glossary
