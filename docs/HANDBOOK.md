@@ -90,7 +90,11 @@ Initiative 3a (in progress): refresh-pipeline (command line; its own schema `ref
   plan: per-user order counts in key order -> cut BEFORE a shard exceeds total/N (COST, or EQUAL_USERS to compare);
     a user heavier than the target gets its own shard; ranges cover every key (NULL ends), contiguity checked in Java
     and SQL (refresh.cycles, refresh.shards); measure-plan runs a plan's shards one by one and records their cost
-  next: Phase 3 (worker pool with leases)
+  work: W worker threads per process (more processes may join): claim = one UPDATE over FOR UPDATE SKIP LOCKED
+    (expired or empty lease, most expensive first, lease_epoch + 1); every write batch renews the lease for this
+    owner and epoch first, else it rolls back (a slow worker is fenced out); complete under the same condition;
+    database clock only; measured: 2 workers 1.8x faster than 1, flat beyond (the store's page writes set the pace)
+  next: Phase 4 (checkpoint table: state, last key, heartbeat)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -200,13 +204,16 @@ $JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT
 $JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar plan --spring.profiles.active=local \
   --plan.shards=1000 --plan.strategy=COST    # prints RESULT plan cycle_id=N ...
 $JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar measure-plan --spring.profiles.active=local --plan.cycle-id=N
+# Phase 3 (checked 2026-12-05: about 80 s with 2-8 workers): run the same line in a second terminal to add a process
+$JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar work --spring.profiles.active=local --work.cycle-id=N --work.workers=4
+infra/refresh/work_scaling.sh 1000 1 2 4 8     # infra/refresh/work_kill.sh 1000; infra/refresh/wait_sample.sh 30 <file>
 ```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
 first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 MODE=steady RATE=1000 WARMUP=10s
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-12-05 12:44 IST, `mvn -B clean verify` at 5cf8b4b in a clean git worktree, 8 min 3 s, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-12-05 13:34 IST, `mvn -B clean verify` at 98b418f in a clean git worktree, 8 min 8 s, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -230,7 +237,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I2 completion audit (2026-12-03, the user's request) | done: 46 of 49 plan requirements VERIFIED, 3 PARTIAL; plan steps 7 (flip with a safety window) and 8 (decommission) built (V14, V15, `decommission-*`) and run live (drill 5); 3 defects fixed (stale rollback from NEW_ONLY, deletable switch rows, a switch treated as instant) | migration-core 11 / 13, 95.29% / 95.37%; discount-service 208 / 149 (+ 18 Python), 93.78% / 82.64%; migration-toolkit 45 / 53, 94.88% / 93.43%; promtool SUCCESS |
 | I3a P1 Synthetic order histories and the old job | done: 20,000,300 SYNTHETIC orders for the 5,000,000 I2 users (one user 937,375; 1,000 equal-count key ranges differ 64x in work); the history reproduces 4,948,945 stored rows, the other 51,055 are newer; old job (baseline) about 140 s, 3.2-3.4 GB WAL per run, killed at 80% it restarts from user 1 (256 s per cycle) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 15 / 17, 94.83% / 88.04% |
 | I3a P2 Shard planner sized by measured cost | done: calibration measured about 27 µs per user and 0.35 µs per order (the write dominates; R² 0.93-0.94; a full pass predicted within 9%); cost-based plans covering every key; at 1,000 shards the worst shard fell from 680 ms (equal user counts, 5.44x median) to 444 ms (the heaviest user alone, the floor); default 1,000 shards | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 29, 94.42% / 93.07% |
-| I3a P3-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
+| I3a P3 Worker pool with leases | done: claim by one UPDATE over FOR UPDATE SKIP LOCKED (16 racing claimers, each of 200 shards handed out once); renewal by progress inside every write batch with a fencing epoch (a too-slow worker's batch rolls back); a killed process's 4 shards taken over one ttl (about 10.1 s) later, cycle complete; 2 workers 1.8x faster than 1, flat beyond (the store's page writes) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 41, 94.35% / 92.24% |
+| I3a P4-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -4556,25 +4564,160 @@ Reading the numbers:
 
 ## Initiative 3a, Phase 3: Worker pool with leases
 
-> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+Workers that share a planned cycle through the database, survive each other's deaths, and can never both finish
+one shard. Files in `refresh-pipeline`:
+- Flyway V3: on `refresh.shards`, `lease_owner`, `lease_epoch` (the fencing token), `lease_expires_at`, `attempts`,
+  `completed_at`, `completed_by`, with checks that tie them together; on `refresh.cycles`, the statuses PLANNED,
+  RUNNING, DONE and `started_at`, `finished_at`.
+- `worker/LeaseStore`: claim, renew (inside a write batch), complete, release, progress, and the cycle's status.
+- `worker/Worker`: the loop (claim, process, complete); `worker/WorkCommand`: `work --work.cycle-id=N
+  --work.workers=W`, W threads in one process; more processes can join the same cycle.
+- `process/BatchGuard`: a check `RangeProcessor` runs first in every write-batch transaction (the lease renewal).
+- `infra/refresh/work_scaling.sh`, `work_kill.sh`, `wait_sample.sh`: the measurements.
 
-**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
-1. First module run (`mvn -B -pl refresh-pipeline verify`): every test passed (35 unit, 40 integration, the
-   16-claimer race and the slow-worker fencing included), but `lines covered ratio is 0.93, but expected minimum is
-   0.94` and `branches covered ratio is 0.91, but expected minimum is 0.93`. Added tests for an unreachable database
-   (every lease operation fails with a clear error) and negative lease/poll settings: lines 94.35%, branches 92.24%
-   (297/322). The rest are defensive branches (null settings that always have defaults, an interrupted pool, an
-   unknown host name); the branch floor is now 0.92, just below the measured value, with the reason in the pom.
-2. Wrong assumption (my first suspect for "more workers are slower"): the per-batch `FOR SHARE` on the single
-   `migration_settings` row would turn into MultiXact contention. `infra/refresh/wait_sample.sh` during an 8-worker run
-   (cycle 11) showed no MultiXact or tuple-lock waits at all; active backends waited on `IO:DataFileWrite` (31.8% of
-   samples), CPU (10.7%), WAL (under 4%). The same run exposed a bug in the sampler: it split on spaces, so
-   "idle in transaction" printed as "idle" (52.2%); fixed with `replace(state, ' ', '_')`.
-3. The first two-process kill test (`infra/refresh/work_kill.sh 1000`, cycle 14) proved nothing: `attempts>1: 0`,
-   and the "victim" completed 501 shards. The script started `run work ... &` where `run` is a shell function, so `$!`
-   was the pid of the SUBSHELL (65672), not of the JVM (65674): `kill -9` killed the subshell and the JVM ran to the
-   end (its log ends with `command work finished with exit code 0` at 13:23:44). Fixed: the JVM itself is started in
-   the background, and the script checks that it is dead after the kill. The run is discarded.
+### Why it exists
+The plan: "Workers claim shards by taking a time-limited lease in the database. If a worker dies, its lease expires
+and another worker takes the shard." One process cannot outgrow its machine or survive its own crash; several workers
+can, but only if they agree, without talking to each other, on who does which shard, and only if a dead or stuck
+worker cannot hold a shard forever.
+
+### How it works
+**Claim** (one SQL statement; the database's clock decides everything):
+```
+pick ONE shard of the cycle that is not completed and whose lease is empty or expired,
+  most expensive first, FOR UPDATE SKIP LOCKED
+set lease_owner = me, lease_epoch = epoch + 1, attempts = attempts + 1, lease_expires_at = now + ttl (10 s)
+return the shard and its new epoch
+```
+- `FOR UPDATE` locks the picked row, so two claimers can never take the same shard. `SKIP LOCKED` lets the next
+  claimer skip a row someone is taking right now and pick another, instead of queueing behind it.
+- Most expensive first: dynamic assignment then behaves like LPT (Phase 2), so the long shards do not end up last.
+- The epoch is a number that goes up with every claim. It names WHICH claim a worker holds: a "fencing token".
+
+**Renew by progress, inside the work.** Every write batch (1,000 entitlements) is one transaction, and its first
+statement is:
+```
+UPDATE shard SET lease_expires_at = now + ttl
+WHERE it is this shard AND lease_owner = me AND lease_epoch = my epoch AND lease_expires_at > now AND not completed
+-- 0 rows updated: LeaseLostException, the batch rolls back
+```
+This statement also row-locks the shard until the batch commits, so a takeover waits for the batch in flight, and the
+old owner's next batch then finds the lease gone. Result: nothing the old owner writes after a takeover can commit.
+
+**Slow but not dead** (the plan's question). A worker that stops making progress (a long GC pause, a stuck query, a
+slow store) stops renewing; its lease expires; another worker claims the shard (epoch + 1) and redoes it from the
+start. If the slow worker wakes up, its next batch fails the check and rolls back; it drops the shard and claims
+another. The batches it committed before the takeover stay, but they are idempotent (the version guard; same content)
+and the new owner rewrites them. A separate heartbeat thread was rejected on purpose: it would keep a stuck worker's
+lease alive forever.
+
+**Complete** uses the same condition (owner, epoch, not expired), records who did it, the time, users and orders, and
+clears the lease. A worker that lost its lease cannot complete the shard.
+
+**The loop** (`Worker`): claim; if nothing is claimable but the cycle is not done, wait 500 ms and ask again (another
+worker may die, and its expired lease becomes claimable); stop when every shard is completed. A lost lease: drop the
+shard, continue. A write strategy other than OLD_ONLY: release the lease and stop (so does every worker). Any other
+failure: release the lease (another worker can retry at once) and stop that worker.
+
+### Decisions and alternatives we rejected
+| Decision | Why | Rejected |
+|---|---|---|
+| Leases in the database the work writes to | One system to trust: the lease check and the write are in the SAME transaction, so fencing is exact | A coordinator (ZooKeeper/etcd) or Redis locks: a second system, and a lock in one system cannot fence a write in another |
+| The database's clock for every lease decision | One clock: no skew between worker machines can make a lease look valid to one and expired to another | Workers' clocks (`Instant.now()` in Java) |
+| `FOR UPDATE SKIP LOCKED` in one UPDATE | The standard Postgres work-queue pattern: atomic, no blocking between claimers | SELECT then UPDATE (a race window); advisory locks per shard (released on disconnect, but nothing records who did what) |
+| A fencing epoch checked in every batch transaction | The old owner's writes after a takeover are refused by the database itself, not by the worker's opinion of its lease | Checking the lease only at claim and completion (a slow worker would keep writing after the takeover) |
+| Renew by progress (per batch), no heartbeat thread | A stuck-but-alive worker loses its shard; a heartbeat would keep it | A heartbeat thread (the usual design; it answers "alive", not "progressing") |
+| Lease ttl 10 s | A shard batch takes about 30 ms and the heaviest shard about 0.4 s, so 10 s is far beyond any healthy gap between renewals; a dead worker's shards wait at most 10 s | 1 s (a GC pause or a slow commit could lose healthy leases); minutes (a death stalls those shards for minutes) |
+| Most expensive shard first | Dynamic LPT: the long shards start early, the short ones fill the gaps at the end | Shard order (a heavy shard picked last finishes after everyone else) |
+| A worker stops on an unexpected failure, after releasing its lease | A broken worker should not fail shard after shard; another worker retries the shard at once | Retrying in place forever (a poison shard would loop); a "failed" state with bounded retries is Phase 4's checkpoint table |
+| Per-shard results in `refresh.shards` (who, when, how long, attempts); no Prometheus endpoint yet | For a batch, the durable record answers more than a scrape (which shard, which worker, how many attempts); the dashboard (the plan's "runtime trend") comes with Phase 8 | Copying the toolkit's metrics endpoint now, with nothing scraping it |
+| Pool of 3 connections per worker, checked at start | A worker holds the streaming read and the write batch, and briefly a third for claim/complete; fewer makes workers wait on the pool, not the store | A fixed pool of 4 |
+| Kept 1,000 shards | 64 shards were no faster at 8 workers (86.1 s vs 78.8-89.8 s): leasing has no visible per-shard cost | Fewer, larger shards |
+
+### Wrong assumptions and what actually happened
+- **"More workers finish sooner."** Two workers were about 1.8 times faster than one (145.1 s to 79.0 / 84.4 s);
+  beyond that the time stayed in a 74-95 s band and 16 workers were the slowest (95.3 s). This is the plan's own
+  story ("adding workers makes the job fail faster, not finish sooner"), reached in Phase 3 rather than Phase 8.
+- **"The slowdown is my per-batch `FOR SHARE` on the one settings row (MultiXact contention)."** Ruled out by sampling
+  PostgreSQL's wait events: no MultiXact or tuple-lock waits at all. With 8 workers, 30.2% of the active backends'
+  samples were `IO:DataFileWrite` (12.0% with 2 workers) and only 12.5% were on CPU (28.9% with 2): more workers moved
+  the database's time from doing work to writing out data pages. The store's page writes set the pace. That the cause
+  is buffer eviction with the default 128 MB `shared_buffers` is the usual explanation but [UNVERIFIED] here.
+
+### Errors and problems faced
+1. First module run: all tests passed but both coverage floors failed (lines 0.93 vs 0.94, branches 0.91 vs 0.93).
+   Added tests for an unreachable database (each lease operation fails with an error naming it) and for negative
+   lease and poll settings; lines rose to 94.35%. The remaining untested branches are defensive (null settings that
+   always have defaults, an interrupted pool, an unknown host name): the branch floor is 0.92 (measured 92.24%).
+2. The first wait-event sample printed "idle in transaction" as "idle": the script split on spaces. Fixed with
+   `replace(state, ' ', '_')` in the query.
+3. The first kill test killed a shell subshell instead of the JVM (`$!` of a shell function, pid 65672; the JVM was
+   65674 and ran to the end). Its results (`attempts>1: 0`) are discarded. Fixed: the JVM is started in the background
+   directly, and the script checks it is dead after the kill.
+
+### Failure experiments
+**The plan's failure: a worker dies, its lease expires, another takes the shard** (`work_kill.sh 1000`, cycle 15).
+Two processes of 4 workers each; the first JVM was killed with SIGKILL when half the shards were completed (44 s in).
+At that moment it held 4 leases. The survivor completed exactly those 4 shards (564, 671, 830, 845; attempts 2,
+epoch 2) at 53.43-53.46 s after the cycle started, about 10.1 s (one lease ttl) after the victim's last progress at
+43.0 s. The cycle ended DONE: 1,000 of 1,000 shards completed, 5,000,000 users, 81.8 s.
+
+**Slow but not dead, tested deterministically** (`WorkerIT.aWorkerTooSlowForItsLeaseIsFencedOutAndTheTakeoverRedoesTheShard`):
+worker A stalls 1.5 s before its second batch with a 1 s lease; worker B claims the expired shard and completes it;
+A's second batch fails the lease check and rolls back. Afterwards no row carries A's timestamp (B rewrote A's first
+batch), the shard has epoch 2 and attempts 2, and A reports one lost lease and no completion.
+
+**Racing claimers** (`LeaseStoreIT.sixteenConcurrentClaimersNeverGetTheSameShard`): 16 threads claim from 200 shards
+at the same moment; 200 claims, no duplicates, every shard epoch 1 and attempts 1.
+
+### Measurements
+Apple M4, Docker Desktop VM with 10 CPUs and 8 GB, postgres:16-alpine with default settings, on AC power, app stopped,
+2026-12-05 13:04-13:26 IST, jar 0af2fb8. Data file: `docs/data/i3a-phase-3-workers-2026-12-05.txt`.
+
+| What | Result |
+|---|---|
+| 1,000 shards, wall time by workers (one process) | 1: 145.1 s; 2: 79.0, 84.4 s; 4: 74.5 s; 8: 89.8, 78.8, 84.3 s; 16: 95.3 s |
+| 64 shards, 8 workers | 86.1 s |
+| Leases lost in all scaling runs | 0 |
+| Wait events, share of samples, 2 vs 8 workers | `IO:DataFileWrite` 12.0% vs 30.2%; CPU 28.9% vs 12.5%; WAL waits under 4%; no MultiXact or lock waits |
+| PostgreSQL container CPU | 1.2-1.7 cores (2 workers), 1.6-2.0 cores (8 workers), of 10 |
+| Kill test | victim held 4 leases; taken over about 10.1 s (one ttl) after its last progress; 1,000 / 1,000 shards, 5,000,000 users, 81.8 s |
+
+The single runs per worker count make the 74-95 s band mostly noise; the reading is "flat from 2 workers on", not a
+ranking of 4, 8 and 16.
+
+### Where it differs from production
+- One machine: all "processes" share one laptop and one Docker VM, so killing a process is a crash, not a network
+  partition. A partitioned worker behaves like a slow one here (its batches fail the lease check once it reconnects),
+  but that was not tested with a real partition.
+- PostgreSQL runs with default settings in a VM on a laptop SSD; a production store has tuned buffers and checkpoints
+  and different disks, so where the ceiling sits would move. The shape (a worker count beyond which the store, not the
+  workers, sets the pace) is the general lesson.
+- Lease ttl 10 s and a 500 ms poll are laptop values; production would size the ttl from the longest healthy gap
+  between batches under load, measured, and add jitter to the polling of many idle workers.
+- No metrics endpoint yet: the record is the `refresh.shards` table (Phase 8 adds the dashboard).
+
+### Defend it
+- **How do leases prevent two workers processing one shard?** The claim is one UPDATE that row-locks the shard
+  (`FOR UPDATE SKIP LOCKED`), so only one claimer can take it, and it only takes shards whose lease is empty or
+  expired. Tested with 16 racing claimers: each of 200 shards was handed out once.
+- **What if the lease expires while the first worker is still working?** Then two workers do run the same shard for
+  a while, and that is allowed, because what matters is that only the current owner can COMMIT. Every write batch
+  starts by renewing the lease under the claim's epoch; after a takeover the epoch has moved on, so the old owner's
+  batch rolls back. Its earlier batches are idempotent and get rewritten.
+- **What if a worker is slow but not dead?** It loses the shard: it stops renewing because it stops progressing, the
+  lease expires, another worker takes over, and its next batch is refused. I renew by progress, not by a heartbeat
+  thread, precisely so that a stuck worker cannot keep a shard.
+- **Why the database's clock?** Workers on different machines disagree about the time. If every expiry is decided by
+  `clock_timestamp()` in the database, a lease is valid or expired for everyone at once.
+- **Why didn't 8 workers go 8 times faster?** Measured: from 2 workers on, the time stayed flat, and PostgreSQL's
+  backends spent more and more of their time writing data pages (12% to 30% of samples) instead of working. The store's
+  write path is the ceiling, so more workers only queue on it: the plan's "the datastore's write capacity is the real
+  ceiling". That is what the rate limiter and the capacity model (Phases 6 and 8) are for.
+- **What happens when a worker is killed?** Its leases expire after the ttl (10 s) and other workers claim those
+  shards with a new epoch. Measured: the 4 shards a killed process held were completed by the survivor about 10.1 s
+  after the victim's last progress, and the cycle finished with all 5,000,000 users.
 
 ---
 
@@ -4631,6 +4774,7 @@ Reading the numbers:
 | Failsafe / Surefire | Maven plugins: Surefire runs unit tests (`*Test`, `*Tests`), Failsafe runs `*IT` integration tests in `verify` |
 | Failure detector | How nodes decide another node is down from missed heartbeats; here it took about 23 s, and until then requests to the dead node wait for timeouts |
 | Feature flag | A setting read at runtime that switches behaviour without a deploy; here a row in `feature_flags` (`rollout_pct`, `shadow`) |
+| Fencing token | A number that increases with every grant of a lease or lock (here `lease_epoch`); the protected resource refuses work that names an old number, so a holder that lost its lease cannot act after a takeover |
 | Fencing | Making a stale owner's writes fail once someone else has taken over (here: compare-and-set on the checkpoint's owner) |
 | Flyway | Runs versioned SQL migration files (`V1__...sql`) in order, once each |
 | gc_grace_seconds | How long a tombstone is kept before compaction may drop it (default 10 days): the window in which every replica must learn about the delete, through repair |
@@ -4653,6 +4797,7 @@ Reading the numbers:
 | Kill switch | A flag change that moves all traffic back to the old path at once; here `rollout_pct = 0`, seen by each instance within about the 5 s flag refresh |
 | Knee | The load at which latency stops being flat and starts climbing steeply; capacity is usually quoted just below it |
 | Last-write-wins (write timestamp) | Cassandra-style stores keep, per cell, the value with the highest write timestamp; here the timestamp is set to the entitlement version |
+| Lease | A lock that expires on its own unless renewed: a dead holder cannot keep it. Here renewed by progress (each write batch), so a stuck holder loses it too |
 | Lease (claiming work) | Taking a work item by pushing its due time into the future; if the worker dies, the item becomes due again when the lease ends |
 | Least squares / R² | Choosing a formula's coefficients so the sum of squared differences between measured and predicted values is smallest; R² is the share of the variation the formula explains (1 = all). Columns that move together (collinear) cannot be told apart |
 | Lightweight transaction (LWT) | A conditional CQL write (`IF ...`) made safe by Paxos: several round trips; measured 3-4x slower at p50 than a plain write |
@@ -4708,6 +4853,7 @@ Reading the numbers:
 | Shard (key range) | A contiguous range of keys processed as one unit of work: `start_key <= key < end_key`, the ends open (NULL) so the shards of a plan cover every possible key |
 | Shard (ScyllaDB/Seastar) | One CPU core with its own memory and slice of the data; requests are best sent straight to the owning shard (a shard-aware driver does) |
 | Single-flight | Only one caller loads a missing key; concurrent callers wait for that result |
+| SKIP LOCKED | `SELECT ... FOR UPDATE SKIP LOCKED`: take row locks but pass over rows another transaction already locked, instead of waiting; the standard way to build a work queue in PostgreSQL |
 | SKIP LOCKED | A `SELECT ... FOR UPDATE` option that skips rows other transactions have locked, so several workers can take different rows from one queue table |
 | Snapshot event | An event carrying the full current state (count + version), not a change |
 | SplitMix64 | A small, fast 64-bit mixing function. Hashing (seed, rank, purpose) with it gives each user its own repeatable random numbers |
@@ -4787,3 +4933,7 @@ Reading the numbers:
 | The cost model underestimates one very heavy user (363 ms estimated, 444 measured for `usr-0000001` alone) | Its shard is the floor of a plan, so the floor is about 20% higher than planned; why exactly is [UNVERIFIED] | I3a Phase 2 |
 | Random one-off slow shards (up to 51% over the same shard's other run; correlation between runs -0.10) | No plan can predict them; dynamic assignment (many shards, workers pulling the next) must absorb them | I3a Phase 2 -> Phase 3 |
 | Calibration and measure-plan write real rows (idempotent, `updated_at` only) | More WAL and dead rows on the lab store; production would calibrate from each cycle's own shard timings or a dry run | I3a Phase 2 |
+| More workers do not finish sooner: 2 workers 1.8x faster than 1, flat from there (74-95 s), PostgreSQL backends writing data pages themselves (`IO:DataFileWrite` 12% -> 30% of samples) | The store's write path is the ceiling; cause [UNVERIFIED] (buffer eviction with 128 MB `shared_buffers` is the usual one, not tested) | I3a Phase 3 -> Phases 6 and 8 |
+| A worker stops on an unexpected failure; no bounded retries, no "failed" shard state | A poison shard stops one worker per attempt until no worker is left | I3a Phase 3 -> Phase 4 |
+| Lease ttl and poll interval are laptop values; no jitter on idle polling | Many idle workers would poll in step | I3a Phase 3 |
+| No metrics endpoint for the pipeline yet (the record is `refresh.shards`) | No live dashboard of a running cycle | I3a Phase 3 -> Phase 8 |

@@ -1,14 +1,14 @@
 # Handoff
 
 **Status (2026-12-05):** Initiatives 1 and 2 are done (with their audits, study books and interview guides).
-**Initiative 3a, Phases 1-2 are done** (order histories and the old job; the cost-based shard planner, measured).
-**Waiting for the user's "go"** before Phase 3 (worker pool with leases). Ask before the stretch modules 3b and 3c. Initiative 4
+**Initiative 3a, Phases 1-3 are done** (order histories and the old job; the cost-based shard planner; the worker
+pool with leases, measured). **Waiting for the user's "go"** before Phase 4 (checkpoint table). Ask before the stretch modules 3b and 3c. Initiative 4
 comes after 3a.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
 the "Initiative 1 completion audit"; Initiative 3a sections after the "Initiative 2 completion audit"; Glossary; Open
-issues last). Data: `docs/data/` (`i3a-phase-2-*` for the latest phase).
+issues last). Data: `docs/data/` (`i3a-phase-3-*` for the latest phase).
 Study books: `docs/initiative-1-notes/` and `docs/initiative-2-notes/` (each rebuilt by its `build.sh`).
 Interview guides: `docs/initiative-1-interview-guide/` and `docs/initiative-2-interview-guide/` (each rebuilt and
 checked by its `build.sh`; no code names, every number traceable).
@@ -24,8 +24,12 @@ checked by its `build.sh`; no code names, every number traceable).
   `refresh.shards`); `process/RangeProcessor` (the unit of work, behind `RangeWork`: Phase 3's workers call it per
   shard); `plan/ShardPlanner` (pure). Default `plan.shards` 1,000. Local DB: cost models 1-2, cycles 1-4 (64 and 1,000
   shards, COST and EQUAL_USERS) with measured shard times.
-- Open items: the refresh rewrites unchanged rows and does not evict Redis (Phase 5); random slow shards (Phase 3);
-  planning time at scale (Phase 8).
+- Phase 3: `work` (`worker/LeaseStore`, `Worker`, `WorkCommand`), Flyway V3 (lease columns on `refresh.shards`,
+  cycle statuses PLANNED/RUNNING/DONE), `process/BatchGuard` (the lease renewal runs first in every write batch).
+  Scripts `infra/refresh/work_scaling.sh`, `work_kill.sh`, `wait_sample.sh`. Local DB: cycles 5-15 run (DONE); 14 is
+  the discarded kill run. Measured: 2 workers 1.8x faster than 1, flat beyond (store page writes).
+- Open items: unchanged rows rewritten, no Redis eviction (Phase 5); no failed state or bounded retries (Phase 4);
+  the store ceiling (Phases 6 and 8); planning time at scale (Phase 8).
 
 **State of the code** (last full `mvn -B clean verify` at e7c5ce7 in a clean worktree, 2026-12-03: 0 failures; see the
 HANDBOOK status line for counts and coverage):
@@ -69,11 +73,11 @@ same text (it matches itself and never ends).
 drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
 while a drill runs (8 GB Docker VM).
 
-**Next action:** wait for "go". On "go": Phase 3 of 3a (`docs/PLAN.md` "What you build" step 3: workers claim shards
-with time-limited leases in the database; a dead worker's lease expires and another takes the shard). Add its HANDBOOK
-section with a `> WORK IN PROGRESS` marker and follow the loop. Build on `RangeProcessor` and `refresh.shards`; the
-plan's narrative asks "what if a worker is slow but not dead" (Phase 3's defence) and a measured lease cost (revisit
-the 1,000-shard default).
+**Next action:** wait for "go". On "go": Phase 4 of 3a (`docs/PLAN.md` "What you build" step 4: a checkpoint table
+with each shard's state pending/running/done/failed, the last processed key and a heartbeat timestamp; a restart
+resumes inside a shard instead of redoing it). Add its HANDBOOK section with a `> WORK IN PROGRESS` marker and follow
+the loop. Build on V3's lease columns (`refresh.shards`) and `RangeProcessor`'s batches (the checkpoint belongs in the
+same transaction as a batch's writes). Phase 3's open item for it: bounded retries and a failed state.
 
 **Run and test.**
 ```
