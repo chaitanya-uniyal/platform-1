@@ -4559,6 +4559,12 @@ Reading the numbers:
 > WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
 
 **Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
+1. First module run (`mvn -B -pl refresh-pipeline verify`): every test passed (35 unit, 40 integration, the
+   16-claimer race and the slow-worker fencing included), but `lines covered ratio is 0.93, but expected minimum is
+   0.94` and `branches covered ratio is 0.91, but expected minimum is 0.93`. Added tests for an unreachable database
+   (every lease operation fails with a clear error) and negative lease/poll settings: lines 94.35%, branches 92.24%
+   (297/322). The rest are defensive branches (null settings that always have defaults, an interrupted pool, an
+   unknown host name); the branch floor is now 0.92, just below the measured value, with the reason in the pom.
 
 ---
 

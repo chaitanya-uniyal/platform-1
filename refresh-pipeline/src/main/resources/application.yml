@@ -11,7 +11,8 @@ spring:
     username: ${DB_USER}
     password: ${DB_PASSWORD}
     hikari:
-      maximum-pool-size: 4
+      # work: 3 connections per worker (streaming read, write batches, claim/complete); 8 workers need 24
+      maximum-pool-size: ${REFRESH_DB_POOL_SIZE:24}
       connection-timeout: 5000
       data-source-properties:
         # pgjdbc, seconds. The order-history seed writes about 20 million rows in one transaction and the server
@@ -67,3 +68,10 @@ plan:
   # alone. Revisit when leases (Phase 3) add a cost per shard.
   shards: 1000
   cycle-id: 0                   # measure-plan: --plan.cycle-id=N
+
+# Workers (Initiative 3a, Phase 3): `work --work.cycle-id=N`. Run the same command in more processes to add workers.
+work:
+  cycle-id: 0
+  workers: 8
+  lease-ttl: 10s                # a lease not renewed by progress (a write batch) for this long can be taken over
+  poll-interval: 500ms          # an idle worker asks again while others hold the remaining shards

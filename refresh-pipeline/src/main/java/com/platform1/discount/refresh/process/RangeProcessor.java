@@ -17,8 +17,9 @@ import javax.sql.DataSource;
  * one fold per user ({@link EntitlementRecompute}), upserts in batches.
  *
  * <p>The write rules are the old job's (it stays frozen as the measured baseline, so they are not shared code): the
- * version guard keeps a stored row that is newer than the history, and every batch transaction first re-reads the
- * write strategy {@code FOR SHARE} and stops unless it is OLD_ONLY. Phase 5 changes these writes (cycle stamping).
+ * version guard keeps a stored row that is newer than the history, and every batch transaction first runs the
+ * caller's {@link BatchGuard} (a worker's lease), then re-reads the write strategy {@code FOR SHARE} and stops unless
+ * it is OLD_ONLY. Phase 5 changes these writes (cycle stamping).
  */
 public final class RangeProcessor implements RangeWork {
 
@@ -44,15 +45,18 @@ public final class RangeProcessor implements RangeWork {
         this.clock = clock;
     }
 
-    /** @throws RefreshRefusedException if the write strategy is (or becomes) anything but OLD_ONLY */
+    /**
+     * @param guard runs first in every write-batch transaction (the worker's lease check), before the strategy check
+     * @throws RefreshRefusedException if the write strategy is (or becomes) anything but OLD_ONLY
+     */
     @Override
-    public RangeResult process(String startKey, String endKey) {
+    public RangeResult process(String startKey, String endKey, BatchGuard guard) {
         long start = System.nanoTime();
         try (Connection read = dataSource.getConnection(); Connection write = dataSource.getConnection()) {
             write.setAutoCommit(false);
             read.setAutoCommit(false);   // a cursor (fetchSize) streams only inside a transaction
             read.setReadOnly(true);
-            Batch batch = new Batch(write);
+            Batch batch = new Batch(write, guard);
             long users = 0;
             long orders = 0;
             try (PreparedStatement q = read.prepareStatement(readSql(startKey, endKey))) {
@@ -104,14 +108,16 @@ public final class RangeProcessor implements RangeWork {
     private final class Batch {
 
         private final Connection c;
+        private final BatchGuard guard;
         private final PreparedStatement upsert;
         private int pending;
         long written;
         long skipped;
         long nanos;
 
-        Batch(Connection c) throws SQLException {
+        Batch(Connection c, BatchGuard guard) throws SQLException {
             this.c = c;
+            this.guard = guard;
             this.upsert = c.prepareStatement(UPSERT_SQL);
         }
 
@@ -132,6 +138,12 @@ public final class RangeProcessor implements RangeWork {
                 return;
             }
             long t = System.nanoTime();
+            try {
+                guard.check(c);
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
             try (PreparedStatement s = c.prepareStatement(STRATEGY_SQL); ResultSet rs = s.executeQuery()) {
                 String strategy = rs.next() ? rs.getString(1) : null;
                 if (!"OLD_ONLY".equals(strategy)) {

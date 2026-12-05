@@ -1,0 +1,68 @@
+package com.platform1.discount.refresh.worker;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.platform1.discount.refresh.PipelineCommand;
+import com.platform1.discount.refresh.RefreshPipelineApplication;
+import com.platform1.discount.refresh.TestDatabase;
+import com.platform1.discount.refresh.TestPopulation;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.SpringApplication;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+class WorkCommandIT {
+
+    private final DataSource dataSource = TestDatabase.dataSource();
+
+    @BeforeEach
+    void plannedCycle() throws SQLException {
+        TestPopulation.seed(dataSource, TestPopulation.of(2_000, 17L));
+        TestPopulation.execute(dataSource, "INSERT INTO refresh.cost_models (per_range_us, per_user_us, per_order_us, "
+                + "r_squared, sample_ranges, sample_users, sample_orders) VALUES (500, 20, 2, 0.99, 10, 1000, 4000)");
+        assertThat(run("plan", "--plan.shards=12")).isEqualTo(PipelineCommand.OK);
+    }
+
+    @Test
+    void threeWorkersFinishTheCycleAndADoneCycleCannotRunAgain() throws SQLException {
+        long cycle = TestPopulation.count(dataSource, "SELECT max(cycle_id) FROM refresh.cycles");
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=3")).isEqualTo(PipelineCommand.OK);
+        assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.cycles WHERE cycle_id = " + cycle
+                + " AND status = 'DONE' AND started_at <= finished_at")).isEqualTo(1);
+        assertThat(TestPopulation.count(dataSource, "SELECT sum(measured_users) FROM refresh.shards WHERE cycle_id = "
+                + cycle)).isEqualTo(2_000);
+
+        assertThat(run("work", "--work.cycle-id=" + cycle)).isEqualTo(PipelineCommand.USAGE);   // DONE
+        assertThat(run("work", "--work.cycle-id=" + (cycle + 1))).isEqualTo(PipelineCommand.USAGE);
+    }
+
+    @Test
+    void badSettingsAreUsageErrorsAndADualStrategyIsRefused() throws SQLException {
+        long cycle = TestPopulation.count(dataSource, "SELECT max(cycle_id) FROM refresh.cycles");
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=0")).isEqualTo(PipelineCommand.USAGE);
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=2",
+                "--spring.datasource.hikari.maximum-pool-size=4")).isEqualTo(PipelineCommand.USAGE);
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.lease-ttl=0s")).isEqualTo(PipelineCommand.USAGE);
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.lease-ttl=-1s")).isEqualTo(PipelineCommand.USAGE);
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.poll-interval=-1ms")).isEqualTo(PipelineCommand.USAGE);
+
+        TestPopulation.execute(dataSource, "UPDATE migration_settings SET setting_value = 'DUAL_OLD_PRIMARY' "
+                + "WHERE setting_key = 'entitlement-write-strategy'");
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=2")).isEqualTo(PipelineCommand.REFUSED);
+        TestPopulation.execute(dataSource, "UPDATE migration_settings SET setting_value = 'OLD_ONLY' "
+                + "WHERE setting_key = 'entitlement-write-strategy'");
+    }
+
+    private static int run(String... commandArgs) {
+        PostgreSQLContainer<?> pg = TestDatabase.postgres();
+        List<String> args = new ArrayList<>(List.of(commandArgs));
+        args.add("--spring.datasource.url=" + pg.getJdbcUrl());
+        args.add("--spring.datasource.username=" + pg.getUsername());
+        args.add("--spring.datasource.password=" + pg.getPassword());
+        return SpringApplication.exit(SpringApplication.run(RefreshPipelineApplication.class, args.toArray(String[]::new)));
+    }
+}
