@@ -1,14 +1,15 @@
 # Handoff
 
 **Status (2026-12-05):** Initiatives 1 and 2 are done (with their audits, study books and interview guides).
-**Initiative 3a, Phases 1-3 are done** (order histories and the old job; the cost-based shard planner; the worker
-pool with leases, measured). **Waiting for the user's "go"** before Phase 4 (checkpoint table). Ask before the stretch modules 3b and 3c. Initiative 4
+**Initiative 3a, Phases 1-4 are done** (order histories and the old job; the cost-based shard planner; the worker
+pool with leases; the checkpoint table, measured). **Waiting for the user's "go"** before Phase 5 (idempotent writes
+stamped with `cycle_id`). Ask before the stretch modules 3b and 3c. Initiative 4
 comes after 3a.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
 the "Initiative 1 completion audit"; Initiative 3a sections after the "Initiative 2 completion audit"; Glossary; Open
-issues last). Data: `docs/data/` (`i3a-phase-3-*` for the latest phase).
+issues last). Data: `docs/data/` (`i3a-phase-4-*` for the latest phase).
 Study books: `docs/initiative-1-notes/` and `docs/initiative-2-notes/` (each rebuilt by its `build.sh`).
 Interview guides: `docs/initiative-1-interview-guide/` and `docs/initiative-2-interview-guide/` (each rebuilt and
 checked by its `build.sh`; no code names, every number traceable).
@@ -28,8 +29,11 @@ checked by its `build.sh`; no code names, every number traceable).
   cycle statuses PLANNED/RUNNING/DONE), `process/BatchGuard` (the lease renewal runs first in every write batch).
   Scripts `infra/refresh/work_scaling.sh`, `work_kill.sh`, `wait_sample.sh`. Local DB: cycles 5-15 run (DONE); 14 is
   the discarded kill run. Measured: 2 workers 1.8x faster than 1, flat beyond (store page writes).
-- Open items: unchanged rows rewritten, no Redis eviction (Phase 5); no failed state or bounded retries (Phase 4);
-  the store ceiling (Phases 6 and 8); planning time at scale (Phase 8).
+- Phase 4: Flyway V4 (`state`, `last_key`, `heartbeat_at`, `failures`, `last_error`, `failed_at` on
+  `refresh.shards`); the checkpoint is written by the lease renewal inside each batch; `--work.retry-failed=true`,
+  `work.max-failures` (3). Script `infra/refresh/work_restart.sh`. Local DB: cycle 16 (the restart experiment, DONE).
+- Open items: unchanged rows rewritten, no Redis eviction (Phase 5); the store ceiling (Phases 6 and 8); planning
+  time at scale, alerting on FAILED shards (Phase 8).
 
 **State of the code** (last full `mvn -B clean verify` at e7c5ce7 in a clean worktree, 2026-12-03: 0 failures; see the
 HANDBOOK status line for counts and coverage):
@@ -73,11 +77,12 @@ same text (it matches itself and never ends).
 drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
 while a drill runs (8 GB Docker VM).
 
-**Next action:** wait for "go". On "go": Phase 4 of 3a (`docs/PLAN.md` "What you build" step 4: a checkpoint table
-with each shard's state pending/running/done/failed, the last processed key and a heartbeat timestamp; a restart
-resumes inside a shard instead of redoing it). Add its HANDBOOK section with a `> WORK IN PROGRESS` marker and follow
-the loop. Build on V3's lease columns (`refresh.shards`) and `RangeProcessor`'s batches (the checkpoint belongs in the
-same transaction as a batch's writes). Phase 3's open item for it: bounded retries and a failed state.
+**Next action:** wait for "go". On "go": Phase 5 of 3a (`docs/PLAN.md` "What you build" step 5: stamp every write
+with a `cycle_id`; replaying a shard overwrites its own earlier output and never duplicates it). Add its HANDBOOK
+section with a `> WORK IN PROGRESS` marker and follow the loop. Inputs: the write rules live in `RangeProcessor`
+(the old job keeps its own frozen copy); `entitlements` is discount-service's table (a column needs its Flyway
+migration, V16); open items owned by Phase 5: every run rewrites unchanged rows (WAL, bloat) and the refresh does not
+evict Redis.
 
 **Run and test.**
 ```

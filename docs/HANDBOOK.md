@@ -94,7 +94,10 @@ Initiative 3a (in progress): refresh-pipeline (command line; its own schema `ref
     (expired or empty lease, most expensive first, lease_epoch + 1); every write batch renews the lease for this
     owner and epoch first, else it rolls back (a slow worker is fenced out); complete under the same condition;
     database clock only; measured: 2 workers 1.8x faster than 1, flat beyond (the store's page writes set the pace)
-  next: Phase 4 (checkpoint table: state, last key, heartbeat)
+  checkpoints (refresh.shards): state PENDING/RUNNING/DONE/FAILED, last_key + heartbeat written by the lease renewal
+    in each batch's own transaction; a claim resumes after last_key; FAILED after 3 failures (--work.retry-failed);
+    measured: killed at 80%, the restart did only the open 20% in 19 s (the old job: 137 s from user 1)
+  next: Phase 5 (idempotent writes stamped with cycle_id)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -207,13 +210,14 @@ $JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT
 # Phase 3 (checked 2026-12-05: about 80 s with 2-8 workers): run the same line in a second terminal to add a process
 $JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar work --spring.profiles.active=local --work.cycle-id=N --work.workers=4
 infra/refresh/work_scaling.sh 1000 1 2 4 8     # infra/refresh/work_kill.sh 1000; infra/refresh/wait_sample.sh 30 <file>
+infra/refresh/work_restart.sh <cycle_id> 2      # Phase 4: kill at 80%, restart, report what resumed; a FAILED shard: work ... --work.retry-failed=true
 ```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
 first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 MODE=steady RATE=1000 WARMUP=10s
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-12-05 13:34 IST, `mvn -B clean verify` at 98b418f in a clean git worktree, 8 min 8 s, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-12-05 14:07 IST, `mvn -B clean verify` at 133f046 in a clean git worktree, 8 min 13 s, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -238,7 +242,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I3a P1 Synthetic order histories and the old job | done: 20,000,300 SYNTHETIC orders for the 5,000,000 I2 users (one user 937,375; 1,000 equal-count key ranges differ 64x in work); the history reproduces 4,948,945 stored rows, the other 51,055 are newer; old job (baseline) about 140 s, 3.2-3.4 GB WAL per run, killed at 80% it restarts from user 1 (256 s per cycle) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 15 / 17, 94.83% / 88.04% |
 | I3a P2 Shard planner sized by measured cost | done: calibration measured about 27 µs per user and 0.35 µs per order (the write dominates; R² 0.93-0.94; a full pass predicted within 9%); cost-based plans covering every key; at 1,000 shards the worst shard fell from 680 ms (equal user counts, 5.44x median) to 444 ms (the heaviest user alone, the floor); default 1,000 shards | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 29, 94.42% / 93.07% |
 | I3a P3 Worker pool with leases | done: claim by one UPDATE over FOR UPDATE SKIP LOCKED (16 racing claimers, each of 200 shards handed out once); renewal by progress inside every write batch with a fencing epoch (a too-slow worker's batch rolls back); a killed process's 4 shards taken over one ttl (about 10.1 s) later, cycle complete; 2 workers 1.8x faster than 1, flat beyond (the store's page writes) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 41, 94.35% / 92.24% |
-| I3a P4-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
+| I3a P4 Checkpoint table | done: state PENDING/RUNNING/DONE/FAILED, `last_key` and heartbeat written by the lease renewal inside each batch's own transaction (exactly the committed work); resume strictly after the key; FAILED after 3 failures, `--work.retry-failed`; killed at 80%, the restart did only the open 20% in 19 s (the old job: 137 s from user 1), no user written twice | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 48, 94.88% / 92.90% |
+| I3a P5-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -4723,13 +4728,132 @@ ranking of 4, 8 and 16.
 
 ## Initiative 3a, Phase 4: Checkpoint table
 
-> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+Each shard now records where it is, so a crash costs one batch per worker instead of the whole run. Files:
+- Flyway V4: `refresh.shards` becomes the checkpoint table: `state` (PENDING, RUNNING, DONE, FAILED), `last_key`,
+  `heartbeat_at`, `failures`, `last_error`, `failed_at`; existing rows get their state from the lease columns; checks
+  keep state, lease and checkpoint consistent.
+- `worker/LeaseStore`: claim returns the checkpoint; the renewal writes it; `complete`, `fail` (bounded),
+  `release`, `failedShards`, `retryFailed`; progress counts failed and claimable shards.
+- `process/RangeProcessor`, `RangeWork`, `BatchGuard`: resume strictly after a key; the guard receives each batch's
+  last user.
+- `worker/Worker`, `WorkCommand`: resume from the checkpoint, record failures, stop when only FAILED shards are left,
+  `--work.retry-failed=true`, exit 1 with the failed shards listed. `infra/refresh/work_restart.sh`: the experiment.
 
-**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
-1. First module run: `WorkerIT.aWorkerTooSlowForItsLeaseIsFencedOutAndTheTakeoverRedoesTheShard:103 expected: 2000L
-   but was: 1900L`. The expected change, caught by the Phase 3 test: worker B now resumes after A's checkpoint (A's
-   committed first batch of 100 users) instead of redoing the whole shard. The test now expects 100 rows written by A
-   and 1,900 by B.
+### Why it exists
+The plan: "Record each shard's state (pending, running, done, failed), the last processed key and a heartbeat
+timestamp." The old job's defining failure is that "a run fails at 80% and has to restart from zero". Leases (Phase 3)
+already let another worker take over a shard, but it restarted the shard from its first user; and nothing stopped a
+shard that always fails from consuming workers forever.
+
+### How it works
+**One table, not two.** `refresh.shards` already has one row per shard per cycle, with the lease; the checkpoint
+columns go on the same row. A separate table would need the same key and a join in every claim.
+
+**The checkpoint commits with the work it describes.** A write batch (1,000 users) is one transaction. Its first
+statement renews the lease AND records the checkpoint:
+```
+UPDATE shard SET lease_expires_at = now + ttl, heartbeat_at = now, last_key = <the batch's last user>
+WHERE still held by me at my epoch                       -- else LeaseLostException, the batch rolls back
+... then the batch's 1,000 upserts ... COMMIT
+```
+The checkpoint and the writes are in one transaction, so they are both committed or both not. There is no moment
+where the checkpoint says "done up to X" but X is not written, or the other way round.
+
+**Resume.** A claim returns `last_key`; the range is then read with `user_id > last_key` instead of
+`user_id >= start_key`. A user is written whole (one row, one fold over all its orders), so nothing is skipped and
+nothing is written twice. A crash after the last batch but before the completion is harmless: the next owner resumes
+after the last user, finds nothing, and completes.
+
+**States.**
+```
+PENDING --claim--> RUNNING --complete--> DONE
+                      |  \--fail, failures < 3--> PENDING   (claimable at once, from the checkpoint)
+                      |   \-fail, failures = 3--> FAILED    (out of the cycle until --work.retry-failed=true)
+                      \--lease expires (owner dead or stuck)--> still RUNNING, claimable, from the checkpoint
+```
+Failures are counted separately from claims (`attempts`): a lease taken over or released because the write strategy
+refused is not the shard's fault. A worker that hits an unexpected error records the failure and stops. When nothing
+is claimable and nothing is leased, workers stop; if FAILED shards remain, `work` exits 1 and lists them with their
+last error.
+
+**Heartbeat.** `heartbeat_at` is the time of the shard's last committed batch: the same "progress, not liveness"
+signal as the lease (Phase 3), kept visibly for operators (a RUNNING shard with an old heartbeat is stalled).
+
+### Decisions and alternatives we rejected
+| Decision | Why | Rejected |
+|---|---|---|
+| Checkpoint columns on `refresh.shards` | One row per shard already holds the lease; the claim reads both in one statement | A separate checkpoint table (same key, a join in every claim) |
+| Checkpoint written in the batch's own transaction, by the lease renewal | Exactly the committed work, by construction; one extra column write per batch | Checkpointing after the commit (a crash between the two loses or overstates progress); a checkpoint every N seconds (unrelated to what committed) |
+| Checkpoint = the last user written (a key) | Users are processed in key order and written whole, so "everything up to this key" is exact | A row count or an offset (shifts if users are added; needs a scan to find the place) |
+| Resume strictly after the key (`>`) | The checkpointed user is already written | `>=` (rewrites one user per resume; harmless but wrong by design) |
+| `failures` separate from `attempts`; FAILED at 3 | A takeover or a refusal is not the shard's fault; a shard that fails three times is more likely bad data than a bad worker | Counting claims (refusals would fail shards); unlimited retries (a poison shard consumes workers forever) |
+| A failing worker records the failure and stops | Bounded on both sides: a poison shard is retired after 3 failures, a broken worker stops after 1 | Continuing (a broken worker would push many shards to FAILED) |
+| FAILED shards come back only on `--work.retry-failed=true`, checkpoint kept | A human decides the cause is fixed; work already done is not redone | Automatic retry after a delay (would hide a real data problem) |
+| The database refuses contradictory states (CHECKs) | A bug in the code cannot mark a shard DONE without a completion time or RUNNING without a lease | Trusting the application alone |
+
+### Wrong assumptions and what actually happened
+- None of the design's assumptions failed in this phase. The Phase 3 test of the slow worker failed as expected
+  (2,000 expected, 1,900 written), because the takeover now resumes after the slow worker's committed batch; the test
+  was updated to the new behaviour (Errors, item 1).
+
+### Errors and problems faced
+1. `WorkerIT.aWorkerTooSlowForItsLeaseIsFencedOutAndTheTakeoverRedoesTheShard:103 expected: 2000L but was: 1900L`: the
+   expected change described above.
+2. Branch coverage at 90.62% against the 0.92 floor after the first green run (all 80 tests passing). The uncovered
+   branches included real operator paths, now tested: a FAILED shard makes `work` exit 1 while the rest completes, and
+   `--work.retry-failed=true` finishes the cycle; a worker that finishes after its lease expired does not complete the
+   shard; a failure recorded by a former holder is ignored; long and missing error messages. Branches 92.90%.
+
+### Failure experiments
+**The plan's failure, the old job against the pipeline** (`work_restart.sh 16 2`, data file below). Two workers on
+1,000 shards; the JVM was killed with SIGKILL when 801 shards were DONE (70 s in); two shards were RUNNING (shard 4
+with a checkpoint at `usr-0012115`, shard 44 without one). The same command started again processed only the 199
+shards not DONE (985,368 users) and finished in 19 s; shard 4 resumed after its checkpoint (3,084 of its 5,084 users).
+No user was written twice. The whole cycle took 89 s against about 80 s uninterrupted. The old job in the same
+experiment (Phase 1): its rerun started at user 1 and took 137 s, 256 s for the cycle, with 3,949,927 rows written
+again.
+
+**Tested deterministically** (`CheckpointIT`): a crash inside the 4th batch leaves the checkpoint at the 3rd batch's
+last user and exactly 300 rows written; the next owner writes only the other 1,700. A crash after the last batch:
+the next owner writes nothing and completes. A poison shard: FAILED after 3 failures, workers stop with "only FAILED
+shards left", `retryFailed` brings it back and a healthy worker finishes the cycle. The database refuses DONE without
+a completion and RUNNING without a lease.
+
+### Measurements
+Apple M4, Docker Desktop VM (10 CPUs, 8 GB), postgres:16-alpine with default settings, ON BATTERY (69%), app
+stopped, 2026-12-05 13:55-13:58 IST, jar 3d40b0f. Data file: `docs/data/i3a-phase-4-restart-2026-12-05.txt`.
+
+| What | Result |
+|---|---|
+| Flyway V4 on the live database | 0.102 s; states derived for 15 existing cycles (run ones DONE, planned ones PENDING) |
+| Killed at 80% (801 of 1,000 shards DONE, 70 s in) | restart 19 s from the kill (16.9 s in the JVM, incl. the dead leases' 10 s expiry), 199 shards, 985,368 users |
+| Resumed shard | shard 4: 3,084 of 5,084 users after its checkpoint |
+| One cycle with the crash | 89 s wall (86.8 s by the database), against about 80 s without (Phase 3: 79.0, 84.4 s) |
+| The old job, same experiment | rerun from user 1: 137 s; 256 s per cycle; 3,949,927 rows written twice |
+
+The work lost to a crash is at most one uncommitted batch per worker (1,000 users, about 30 ms of work here) plus the
+lease ttl for its shards to be taken over.
+
+### Where it differs from production
+- The ttl wait (10 s) dominates the restart here because the whole run is 80 s; at 100 million users the same 10 s is
+  noise next to the cycle, while the loss bound (one batch per worker) stays the same.
+- FAILED shards are found in the command's exit code and log; production would alert on them (Phase 8's runbook).
+- One experiment, one run, on battery: the 19 s and 89 s are one sample each.
+
+### Defend it
+- **What does a crash cost now?** At most one uncommitted batch per worker (1,000 users) plus one lease ttl before
+  another worker takes the shard. Measured: killed at 80%, the restart did only the remaining 20% and took 19 s; the old
+  job redid everything (137 s).
+- **How can the checkpoint never be wrong?** It is written by the same transaction as the batch it describes. Either
+  both commit or neither does, so "written up to user X" is exactly true.
+- **Why is a key enough to resume?** Users are processed in key order and each is written whole in one row; everything
+  up to the checkpoint key is written, nothing after it is. The resume reads `user_id > last_key`.
+- **What about a shard that always fails?** Failures are counted per shard; after 3 the shard is FAILED and leaves the
+  cycle, the workers finish everything else, and `work` exits 1 listing it. After the cause is fixed,
+  `--work.retry-failed=true` brings it back, keeping its checkpoint.
+- **What is the heartbeat for if the lease already expires?** The lease decides who may write; the heartbeat lets an
+  operator see when a RUNNING shard last made progress, without reasoning about ttls.
 
 ---
 
@@ -4752,7 +4876,7 @@ ranking of 4, 8 and 16.
 | Caffeine | An in-process Java cache library; here used for single-flight loading and the rule cache |
 | Calibration (cost model) | Timing real work on sample inputs and fitting a formula to it, so a planner can predict the cost of inputs it has not run (I3a Phase 2: `time = c0 + a*users + b*orders`, about 27 µs per user, 0.35 µs per order) |
 | Canary | Serving a new code path to a small share of real users first (1%, then 5%, ...) and watching errors, latency and mismatches before going further |
-| Checkpoint | The saved position of a long job (here: last key and row count), written after the work it records, so a restart continues instead of starting over |
+| Checkpoint | The saved position of a long job (here: last key and row count), written after the work it records, so a restart continues instead of starting over. I3a Phase 4: a shard's `last_key`, written in each write batch's own transaction, so it is exactly the committed work |
 | Circuit breaker | Stops calling a dependency for a while after it fails repeatedly, then tries again; not built here (only a bulkhead and timeouts) |
 | Closed model (load test) | A fixed number of virtual users, each waiting for its reply before the next request; it sends less when the server slows down |
 | Collation | The rules a database uses to sort text. This one is `en_US.utf8`, not byte order, so "key order" means the collation's order (it matters for key-ordered paging) |
@@ -4946,6 +5070,7 @@ ranking of 4, 8 and 16.
 | Random one-off slow shards (up to 51% over the same shard's other run; correlation between runs -0.10) | No plan can predict them; dynamic assignment (many shards, workers pulling the next) must absorb them | I3a Phase 2 -> Phase 3 |
 | Calibration and measure-plan write real rows (idempotent, `updated_at` only) | More WAL and dead rows on the lab store; production would calibrate from each cycle's own shard timings or a dry run | I3a Phase 2 |
 | More workers do not finish sooner: 2 workers 1.8x faster than 1, flat from there (74-95 s), PostgreSQL backends writing data pages themselves (`IO:DataFileWrite` 12% -> 30% of samples) | The store's write path is the ceiling; cause [UNVERIFIED] (buffer eviction with 128 MB `shared_buffers` is the usual one, not tested) | I3a Phase 3 -> Phases 6 and 8 |
-| A worker stops on an unexpected failure; no bounded retries, no "failed" shard state | A poison shard stops one worker per attempt until no worker is left | I3a Phase 3 -> Phase 4 |
+| ~~A worker stops on an unexpected failure; no bounded retries, no "failed" shard state~~ Resolved in I3a Phase 4: FAILED after 3 failures, `--work.retry-failed` | A poison shard stops at most 3 workers, then leaves the cycle | I3a Phase 3 -> Phase 4 (done) |
 | Lease ttl and poll interval are laptop values; no jitter on idle polling | Many idle workers would poll in step | I3a Phase 3 |
 | No metrics endpoint for the pipeline yet (the record is `refresh.shards`) | No live dashboard of a running cycle | I3a Phase 3 -> Phase 8 |
+| FAILED shards are reported only by `work`'s exit code and log | Nobody is paged; a cycle can sit RUNNING with FAILED shards | I3a Phase 4 -> Phase 8 (runbook, alerting) |
