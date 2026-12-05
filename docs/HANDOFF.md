@@ -1,9 +1,11 @@
 # Handoff
 
-**Status (2026-12-03):** Initiative 1 and Initiative 2 (Phases 1-8) are done, and so is the Initiative 2 completion
-audit (section "Initiative 2 completion audit" after the I2 retrospective: 46 of 49 VERIFIED, 3 PARTIAL; plan steps 7
-and 8 built and run live as drill 5). **Waiting for the user's "go"** before Initiative 3a (data
-pipelines). Ask before the stretch modules 3b and 3c. Initiative 4 comes after 3a.
+**Status (2026-12-05):** Initiative 1 and Initiative 2 (Phases 1-8) are done, and so are the Initiative 2 completion
+audit (section "Initiative 2 completion audit" after the I2 retrospective: 46 of 49 VERIFIED, 3 PARTIAL), the
+Initiative 2 study book (`docs/initiative-2-notes/`, 66 pages, identifier checker clean) and the Initiative 2 interview
+guide (`docs/initiative-2-interview-guide/`, 40 pages, check PASS). All pushed; CI green on 720c0fe (run 47357300945).
+**Waiting for the user's "go"** before Initiative 3a (data pipelines). Ask before the stretch modules 3b and 3c.
+Initiative 4 comes after 3a.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
@@ -12,8 +14,8 @@ Study books: `docs/initiative-1-notes/` and `docs/initiative-2-notes/` (each reb
 Interview guides: `docs/initiative-1-interview-guide/` and `docs/initiative-2-interview-guide/` (each rebuilt and
 checked by its `build.sh`; no code names, every number traceable).
 
-**State of the code** (full `mvn -B clean verify` at aef2098 in a clean worktree: see the HANDBOOK status line for
-counts and coverage):
+**State of the code** (last full `mvn -B clean verify` at e7c5ce7 in a clean worktree, 2026-12-03: 0 failures; see the
+HANDBOOK status line for counts and coverage):
 - `migration-core`: `EntitlementRow` (IllegalArgumentException for every invalid row), `RowComparison` (6 classes incl.
   `INVALID_IN_NEW`), `ScyllaEntitlementStore` (`find(userId, timeout)`), CQL V1-V3 (V3: backfill safe point), the
   migrator (idempotent `ALTER TABLE ks.t ADD (...)`).
@@ -41,6 +43,10 @@ equal to PostgreSQL (CQL V3; final parity-scan PASS of drill 5 run-2), redis, dr
 OLD_ONLY, new-store-reads 0% shadow off, cache-writes REDIS_ONLY. Tombstones exist for stray IDs `drill-*`,
 `drill8-*-stray-*` (never reuse). Never `down -v`. Do not commit the user's `.vscode/settings.json`. The laptop ran
 on battery for drills 3-4 and the final runs (recorded in the data files).
+
+**Rebuilding a book:** `build.sh` re-stamps the PDF, so its bytes change on every run; if nothing else changed,
+restore it with `git checkout -- <pdf>`. Never `pgrep -f` for a drill from a loop whose own command line contains the
+same text (it matches itself and never ends).
 
 **Build outside VS Code's reach:** tests on a scratchpad copy (`rsync ... --exclude target --exclude .git` then `mvn`),
 drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
