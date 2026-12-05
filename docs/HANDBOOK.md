@@ -5405,6 +5405,20 @@ AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean 
 >   start_key) AND ...`): 21.7 s on cycle 46, slower than the full check (about 12 s), because an OR with IS NULL
 >   hides the primary-key index. Third version: closed bounds (`''` and the highest key plus a letter) and a LATERAL
 >   range scan per sampled shard: 2.6 s for 14 shards, 69,478 users (run while the old job was writing).
+>
+> - 2026-12-05 23:35-00:05 IST, step 3, the read-side ceiling (open issue, [UNVERIFIED] since Phase 3). Unchanged
+>   cycles (`capacity_run.sh u1 unchanged 1 2 4 8 16`): 30.2 / 17.1 / 15.5 / 14.5 s of worker time; postgres 0.68-1.56
+>   cores, JVM 0.35-0.80 cores; 16 workers refused by design (16 x 1,000 rows at the 2,000 rows/s floor = 8 s > half
+>   the lease). Hypotheses tested and REJECTED: (a) Docker Desktop's port forwarding: the JVM inside the Compose network
+>   (`IN_DOCKER=1`) is faster at 1 worker (18.3 s) but just as flat from 2 workers (10.5 / 10.3 / 10.2 / 11.5 s);
+>   (b) WAL flushes per batch commit: 5x larger batches (9.9 s at 8 workers) and `synchronous_commit=off` (10.5 s)
+>   change nothing. Per-shard times showed a saturated shared resource (median shard 15 / 16 / 32 / 62 / 140 ms at
+>   1 / 2 / 4 / 8 / 16 workers), and thread dumps of the 8 workers showed them waiting on PostgreSQL's socket about
+>   85% of the time. The cause: `docker inspect` shows the postgres container pinned to `cpuset 1-2` (TWO cores), set
+>   by I1 Phase 8's CPU layout in `infra/docker-compose.yml`; the `--cpus 10` of I3a Phase 6 is only a quota on top.
+>   Over the workers' 10.2 s, cycle 63 used 18.9 core-seconds of postgres CPU = 1.86 of its 2 cores. WRONG
+>   ASSUMPTIONS: Phase 3's "flat beyond 2 workers (the store's page writes)" and the handoff's "postgres has all 10
+>   CPUs". Every refresh measurement since I1 Phase 8 ran against a 2-core PostgreSQL.
 
 ---
 
