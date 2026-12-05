@@ -1,0 +1,81 @@
+# Initiative 3a, Phase 5: idempotent, cycle-stamped writes on the 5,000,000 SYNTHETIC users (1,000-shard COST plans)
+# Date: 2026-12-05 14:30-14:41 IST. Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop VM (10 CPUs, 8 GB);
+#   postgres:16-alpine, default settings. ON BATTERY (58% -> 54%, discharging), Low Power Mode off, caffeinate -i.
+#   App stopped except for the V16 start below; write strategy OLD_ONLY.
+# Scripts: infra/refresh/cycle_run.sh, infra/refresh/drift.sql (committed with this file).
+#
+# == 1. discount-service Flyway V16 on the live database (jar 3329398 started once with the local profile, then SIGTERM)
+#   Migrating schema "public" to version "16 - entitlements refresh cycle"
+#   Successfully applied 1 migration to schema "public", now at version v16 (execution time 00:01.005s)
+#   Entitlements changed during that run (updated_at in the last 10 minutes, checked right after): 0.
+#
+# == 2. One cycle in which nothing changes (cycle_run.sh <workers> <name>)
+# -- cycle 17, 2 workers, jar 3329398 (stamp + WHERE rule, unchanged rows still sent to the upsert)
+#   START 2026-12-05 14:33:00 IST cycle=17 workers=2 58%; discharging
+#   BEFORE lsn|ins|upd|hot_upd|dead = 17/46F1E188|21199924|114574234|3091581|0
+#   exit=0
+#   AFTER  lsn|ins|upd|hot_upd|dead = 17/6D6FB630|21199924|114574234|3091581|0
+#   RESULT work cycle_id=17 workers=2 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=55257 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#   WAL 616 MB
+#   rows stamped with cycle 17: 0
+#   cycle DONE in 55.3 s
+#   Then: SELECT count(*) FILTER (WHERE xmax <> '0'), count(*) FROM (SELECT xmax FROM entitlements WHERE user_id LIKE
+#   'usr-00001%') t  ->  100 | 100: every compared row was LOCKED by the upsert (xmax set, xmin old), though none
+#   was updated. A row lock rewrites the row header: the 616 MB of WAL.
+# -- cycle 18, 2 workers, jar 4704cee (unchanged rows left out of the batch by WriteRule)
+#   START 2026-12-05 14:36:44 IST cycle=18 workers=2 56%; discharging
+#   BEFORE lsn|ins|upd|hot_upd|dead = 17/6D763EB0|21199924|114574234|3091581|0
+#   exit=0
+#   AFTER  lsn|ins|upd|hot_upd|dead = 17/6D98E700|21199924|114574234|3091581|0
+#   RESULT work cycle_id=18 workers=2 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=13603 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#   WAL 2218 kB
+#   rows stamped with cycle 18: 0
+#   cycle DONE in 13.6 s
+# -- cycles 19-21, jar 4704cee, 1 / 4 / 8 workers
+#   START 2026-12-05 14:37:25 IST cycle=19 workers=1 56%; discharging
+#   RESULT work cycle_id=19 workers=1 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=20882 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#   WAL 2084 kB
+#   cycle DONE in 20.9 s
+#   START 2026-12-05 14:38:06 IST cycle=20 workers=4 55%; discharging
+#   RESULT work cycle_id=20 workers=4 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=12861 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#   WAL 2384 kB
+#   cycle DONE in 12.9 s
+#   START 2026-12-05 14:38:39 IST cycle=21 workers=8 55%; discharging
+#   RESULT work cycle_id=21 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=12486 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#   WAL 3072 kB
+#   cycle DONE in 12.5 s
+# Summary, one unchanged cycle (5,000,000 users, 20,000,300 orders):
+#   rewrite every row (Phase 3, cycles 6/12, 2 workers):  79.0 / 84.4 s, about 3.3 GB WAL, 4.9 million dead rows
+#   stamp + skip in SQL (cycle 17, 2 workers):             55.3 s, 616 MB WAL, 0 rows updated, rows still locked
+#   stamp + skip before sending (cycles 18-21):            1 worker 20.9 s, 2: 13.6 s, 4: 12.9 s, 8: 12.5 s; 2-3 MB WAL
+#   (the old job, Phase 1: 135-145 s, 3.2-3.4 GB WAL per run)
+#
+# == 3. Drift repair (drift.sql, then cycle_run.sh 4 drift)
+#   UPDATE 5016
+#   DELETE 5016
+#   UPDATE 5016
+#    set_no | users | differs_from_history | stored_newer_than_history 
+#   --------+-------+----------------------+---------------------------
+#         1 |  5016 |                 4967 |                        49
+#         2 |  5016 |                 5016 |                         0
+#         3 |  5016 |                 4960 |                        56
+#   
+#   -> the rule must change 4,967 + 5,016 + 4,960 = 14,943 rows (stored rows newer than the history are kept)
+#   START 2026-12-05 14:39:46 IST cycle=22 workers=4 54%; discharging
+#   BEFORE lsn|ins|upd|hot_upd|dead = 17/72D010B8|21199924|114584266|3097085|10488
+#   exit=0
+#   AFTER  lsn|ins|upd|hot_upd|dead = 17/7414C480|21204940|114594193|3105019|17914
+#   RESULT work cycle_id=22 workers=4 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=14183 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#   WAL 20 MB
+#   rows stamped with cycle 22: 14943
+#   cycle DONE in 14.2 s
+#   drift.sql check after the cycle:
+#    set_no | users | differs_from_history | stored_newer_than_history 
+#   --------+-------+----------------------+---------------------------
+#         1 |  5016 |                    0 |                        49
+#         2 |  5016 |                    0 |                         0
+#         3 |  5016 |                    0 |                        56
+#   
+#   stamped 14943, of them outside the three sets: 0
+#   n_tup_ins +5,016 (set 2 re-inserted), n_tup_upd +9,927 (sets 1 and 3: 4,967 + 4,960). Exactly the expected rows
+#   were changed and stamped; every set equals the history again; the 105 newer rows were kept.
