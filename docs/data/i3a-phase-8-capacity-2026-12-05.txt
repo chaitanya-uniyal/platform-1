@@ -1,0 +1,357 @@
+Initiative 3a, Phase 8: capacity measurements at 5,000,000 SYNTHETIC users / 20,000,300 SYNTHETIC orders, and the
+extrapolation to 100 million users. EVERY number at 100 million below is an EXTRAPOLATION, not a measurement.
+Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop VM (10 CPUs, 8 GB); postgres:16-alpine defaults
+(shared_buffers 128 MB, max_wal_size 1 GB); the postgres container is pinned to cpuset 1-2 (TWO cores) by
+infra/docker-compose.yml unless a run says STORE_CPUSET (docker update, restored to 1-2 after each series).
+Laptop ON BATTERY for all runs (pmset: 57% -> 39% discharging; Low Power Mode 0); app stopped; 2026-12-05 23:34 to
+2026-12-06 00:24 IST. Jar af50f13 (clean worktree; code identical through 539f9cf); scripts infra/refresh/capacity_run.sh
+(27b45e3) and throttle_run.sh. Sizes: entitlements 1,527 MB (bloated by earlier rewrites), refresh.order_history 1,925 MB.
+Columns: wall_s = the script's clock (includes JVM start, about 2 s); the worker time is RESULT wall_ms.
+pg_cores = postgres container CPU (cgroup usage_usec) / wall_s; jvm_cores = the work JVM's CPU / wall_s.
+The 200 ms session sampler itself costs about 0.07 postgres cores (calibrated idle: 7 vs 75 ms CPU per s, 66 samples
+in 20 s): included in pg_cores.
+
+== 1. Read side: unchanged cycles (every row already equals its history; nothing is written)
+--- series u1
+START 2026-12-05 23:34:29 IST capacity u1 kind=unchanged workers=[1 2 4 8 16] work_args=[] 57%; discharging
+RUN workers=1 cycle=55 exit=0 wall_s=32.1 users_per_s=155,763 rows_changed=0 rows_per_s=0 pg_cores=0.68 jvm_cores=0.35 wal_mb=3 plan_s=16.5
+     55.1%  idle_in_transaction|Client|ClientRead
+     29.2%  active|CPU|-
+      7.0%  active|IO|DataFileRead
+      5.9%  active|IO|WALSync
+      1.6%  idle_in_transaction|CPU|-
+      0.5%  idle_in_transaction|IO|WALSync
+RUN workers=2 cycle=56 exit=0 wall_s=19.0 users_per_s=263,158 rows_changed=0 rows_per_s=0 pg_cores=1.11 jvm_cores=0.63 wal_mb=3 plan_s=16.5
+     67.2%  idle_in_transaction|Client|ClientRead
+     23.0%  active|CPU|-
+      4.9%  active|IO|DataFileRead
+      1.6%  active|IO|WALSync
+      1.6%  active|Client|ClientRead
+      1.1%  idle_in_transaction|CPU|-
+RUN workers=4 cycle=57 exit=0 wall_s=17.3 users_per_s=289,017 rows_changed=0 rows_per_s=0 pg_cores=1.39 jvm_cores=0.75 wal_mb=3 plan_s=15.9
+     68.3%  idle_in_transaction|Client|ClientRead
+     16.5%  active|CPU|-
+      5.7%  active|IO|DataFileRead
+      5.1%  active|IO|WALSync
+      1.9%  active|LWLock|WALWrite
+      1.6%  active|Client|ClientRead
+RUN workers=8 cycle=58 exit=0 wall_s=16.4 users_per_s=304,878 rows_changed=0 rows_per_s=0 pg_cores=1.56 jvm_cores=0.80 wal_mb=3 plan_s=16.3
+     69.8%  idle_in_transaction|Client|ClientRead
+     10.1%  active|CPU|-
+      7.1%  active|IO|DataFileRead
+      5.5%  active|LWLock|WALWrite
+      4.6%  active|IO|WALSync
+      1.4%  active|Client|ClientRead
+RUN workers=16 cycle=59 exit=2 wall_s=1.9 users_per_s=2,631,579 rows_changed=0 rows_per_s=0 pg_cores=0.09 jvm_cores=2.12 wal_mb=0 plan_s=16.0
+  worker time (RESULT wall_ms): workers=1 =30216 workers=2 =17140 workers=4 =15467 workers=8 =14495
+--- series d1
+START 2026-12-05 23:49:18 IST capacity d1 kind=unchanged workers=[1 2 4 8 16] work_args=[--throttle.min-rows-per-second=4000] in_docker=1 55%; discharging
+RUN workers=1 cycle=60 exit=0 wall_s=20.8 users_per_s=240,385 rows_changed=0 rows_per_s=0 pg_cores=0.81 jvm_cores=0.50 wal_mb=2 plan_s=16.2
+     41.1%  idle_in_transaction|Client|ClientRead
+     41.1%  active|CPU|-
+     10.7%  active|IO|DataFileRead
+      2.7%  active|IO|WALSync
+      2.7%  active|Client|ClientRead
+      1.8%  idle_in_transaction|CPU|-
+RUN workers=2 cycle=61 exit=0 wall_s=12.7 users_per_s=393,701 rows_changed=0 rows_per_s=0 pg_cores=1.35 jvm_cores=0.83 wal_mb=2 plan_s=16.4
+     61.3%  idle_in_transaction|Client|ClientRead
+     23.5%  active|CPU|-
+      6.7%  active|IO|DataFileRead
+      4.2%  active|IO|WALSync
+      1.7%  idle_in_transaction|CPU|-
+      1.7%  active|LWLock|WALWrite
+RUN workers=4 cycle=62 exit=0 wall_s=12.9 users_per_s=387,597 rows_changed=0 rows_per_s=0 pg_cores=1.42 jvm_cores=0.95 wal_mb=2 plan_s=15.8
+     64.8%  idle_in_transaction|Client|ClientRead
+     19.0%  active|CPU|-
+      5.7%  active|IO|WALSync
+      5.2%  active|IO|DataFileRead
+      2.9%  active|LWLock|WALWrite
+      1.0%  idle_in_transaction|CPU|-
+RUN workers=8 cycle=63 exit=0 wall_s=12.8 users_per_s=390,625 rows_changed=0 rows_per_s=0 pg_cores=1.48 jvm_cores=1.01 wal_mb=2 plan_s=16.3
+     71.5%  idle_in_transaction|Client|ClientRead
+     11.8%  active|CPU|-
+      6.2%  active|LWLock|WALWrite
+      4.6%  active|IO|WALSync
+      4.4%  active|IO|DataFileRead
+      0.8%  idle_in_transaction|CPU|-
+RUN workers=16 cycle=64 exit=0 wall_s=14.5 users_per_s=344,828 rows_changed=0 rows_per_s=0 pg_cores=1.50 jvm_cores=1.05 wal_mb=2 plan_s=17.7
+     70.2%  idle_in_transaction|Client|ClientRead
+     11.1%  active|LWLock|WALWrite
+      9.4%  active|CPU|-
+      3.6%  active|IO|DataFileRead
+      2.9%  active|IO|WALSync
+      0.8%  active|Client|ClientRead
+  worker time (RESULT wall_ms): workers=1 =18283 workers=2 =10462 workers=4 =10251 workers=8 =10184 workers=16 =11468
+--- series c4
+START 2026-12-05 23:58:12 IST capacity c4 kind=unchanged workers=[2 4 8 16] work_args=[--throttle.min-rows-per-second=4000] in_docker=0 postgres_cpuset=1-4 50%; discharging
+RUN workers=2 cycle=72 exit=0 wall_s=25.3 users_per_s=197,628 rows_changed=0 rows_per_s=0 pg_cores=1.23 jvm_cores=0.52 wal_mb=2 plan_s=22.9
+     62.0%  idle_in_transaction|Client|ClientRead
+     22.9%  active|CPU|-
+      9.4%  active|IO|DataFileRead
+      1.6%  idle_in_transaction|CPU|-
+      1.6%  active|Client|ClientRead
+      0.8%  active|LWLock|WALWrite
+RUN workers=4 cycle=73 exit=0 wall_s=18.4 users_per_s=271,739 rows_changed=0 rows_per_s=0 pg_cores=1.93 jvm_cores=0.64 wal_mb=2 plan_s=16.9
+     63.1%  idle_in_transaction|Client|ClientRead
+     24.6%  active|CPU|-
+      6.0%  active|IO|DataFileRead
+      2.4%  active|IO|WALSync
+      1.8%  idle_in_transaction|CPU|-
+      0.9%  active|Client|ClientRead
+RUN workers=8 cycle=74 exit=0 wall_s=17.9 users_per_s=279,330 rows_changed=0 rows_per_s=0 pg_cores=2.49 jvm_cores=0.72 wal_mb=2 plan_s=16.4
+     63.5%  idle_in_transaction|Client|ClientRead
+     18.2%  active|CPU|-
+      9.4%  active|IO|DataFileRead
+      3.6%  active|IO|WALSync
+      2.4%  active|LWLock|WALWrite
+      1.0%  active|Client|ClientRead
+RUN workers=16 cycle=75 exit=0 wall_s=17.4 users_per_s=287,356 rows_changed=0 rows_per_s=0 pg_cores=2.72 jvm_cores=0.82 wal_mb=2 plan_s=16.7
+     71.8%  idle_in_transaction|Client|ClientRead
+     11.5%  active|CPU|-
+      6.8%  active|IO|DataFileRead
+      3.1%  active|LWLock|WALWrite
+      2.3%  active|LWLock|BufferMapping
+      1.6%  active|IO|WALSync
+postgres cpuset restored to 1-2
+  worker time (RESULT wall_ms): workers=2 =23210 workers=4 =16499 workers=8 =15973 workers=16 =15549
+--- series c8
+START 2026-12-06 00:00:57 IST capacity c8 kind=unchanged workers=[2 4 8 16] work_args=[--throttle.min-rows-per-second=4000] in_docker=0 postgres_cpuset=1-8 48%; discharging
+RUN workers=2 cycle=76 exit=0 wall_s=21.3 users_per_s=234,742 rows_changed=0 rows_per_s=0 pg_cores=1.15 jvm_cores=0.62 wal_mb=2 plan_s=15.6
+     55.7%  idle_in_transaction|Client|ClientRead
+     30.6%  active|CPU|-
+      5.9%  active|IO|DataFileRead
+      3.2%  active|IO|WALSync
+      2.3%  idle_in_transaction|CPU|-
+      1.8%  active|Client|ClientRead
+RUN workers=4 cycle=77 exit=0 wall_s=17.5 users_per_s=285,714 rows_changed=0 rows_per_s=0 pg_cores=1.95 jvm_cores=0.78 wal_mb=2 plan_s=15.0
+     61.2%  idle_in_transaction|Client|ClientRead
+     28.4%  active|CPU|-
+      4.4%  active|IO|DataFileRead
+      3.1%  active|Client|ClientRead
+      1.6%  active|IO|WALSync
+      1.2%  idle_in_transaction|CPU|-
+RUN workers=8 cycle=78 exit=0 wall_s=15.0 users_per_s=333,333 rows_changed=0 rows_per_s=0 pg_cores=2.82 jvm_cores=0.94 wal_mb=2 plan_s=14.6
+     65.1%  idle_in_transaction|Client|ClientRead
+     22.4%  active|CPU|-
+      6.0%  active|IO|DataFileRead
+      1.8%  idle_in_transaction|CPU|-
+      1.8%  active|IO|WALSync
+      1.4%  active|LWLock|WALWrite
+RUN workers=16 cycle=79 exit=0 wall_s=14.5 users_per_s=344,828 rows_changed=0 rows_per_s=0 pg_cores=3.16 jvm_cores=1.08 wal_mb=3 plan_s=15.0
+     70.7%  idle_in_transaction|Client|ClientRead
+     14.1%  active|CPU|-
+      5.1%  active|IO|DataFileRead
+      4.3%  active|LWLock|WALWrite
+      1.8%  active|IO|WALSync
+      1.6%  active|LWLock|BufferMapping
+postgres cpuset restored to 1-2
+  worker time (RESULT wall_ms): workers=2 =19486 workers=4 =15665 workers=8 =13170 workers=16 =12600
+--- series dc8
+START 2026-12-06 00:03:29 IST capacity dc8 kind=unchanged workers=[2 4 8 16] work_args=[--throttle.min-rows-per-second=4000] in_docker=1 postgres_cpuset=1-8 47%; discharging
+RUN workers=2 cycle=80 exit=0 wall_s=13.0 users_per_s=384,615 rows_changed=0 rows_per_s=0 pg_cores=1.37 jvm_cores=0.86 wal_mb=2 plan_s=15.2
+     45.7%  idle_in_transaction|Client|ClientRead
+     40.5%  active|CPU|-
+      6.0%  active|IO|DataFileRead
+      3.4%  active|IO|WALSync
+      2.6%  active|Client|ClientRead
+      1.7%  idle_in_transaction|CPU|-
+RUN workers=4 cycle=81 exit=0 wall_s=10.5 users_per_s=476,190 rows_changed=0 rows_per_s=0 pg_cores=2.31 jvm_cores=1.42 wal_mb=2 plan_s=15.5
+     49.2%  idle_in_transaction|Client|ClientRead
+     39.5%  active|CPU|-
+      4.5%  active|IO|DataFileRead
+      3.4%  active|IO|WALSync
+      2.3%  idle_in_transaction|CPU|-
+      0.6%  idle_in_transaction|LWLock|WALWrite
+RUN workers=8 cycle=82 exit=0 wall_s=8.6 users_per_s=581,395 rows_changed=0 rows_per_s=0 pg_cores=3.32 jvm_cores=1.82 wal_mb=2 plan_s=15.3
+     46.3%  idle_in_transaction|Client|ClientRead
+     33.5%  active|CPU|-
+      7.4%  active|IO|DataFileRead
+      4.5%  active|IO|WALSync
+      4.1%  active|LWLock|WALWrite
+      2.9%  idle_in_transaction|CPU|-
+RUN workers=16 cycle=83 exit=0 wall_s=10.6 users_per_s=471,698 rows_changed=0 rows_per_s=0 pg_cores=3.83 jvm_cores=1.78 wal_mb=2 plan_s=18.0
+     47.0%  idle_in_transaction|Client|ClientRead
+     26.6%  active|CPU|-
+      9.6%  active|LWLock|WALWrite
+      7.8%  active|IO|DataFileRead
+      2.9%  active|IO|WALSync
+      2.3%  active|LWLock|BufferMapping
+postgres cpuset restored to 1-2
+  worker time (RESULT wall_ms): workers=2 =10546 workers=4 =8003 workers=8 =6168 workers=16 =7886
+--- series d-b5000
+START 2026-12-05 23:52:31 IST capacity d-b5000 kind=unchanged workers=[1 2 8] work_args=[--process.batch-size=5000 --throttle.min-rows-per-second=8000] in_docker=1 53%; discharging
+RUN workers=1 cycle=65 exit=0 wall_s=21.9 users_per_s=228,311 rows_changed=0 rows_per_s=0 pg_cores=0.80 jvm_cores=0.60 wal_mb=1 plan_s=17.4
+     44.0%  idle_in_transaction|Client|ClientRead
+     37.1%  active|CPU|-
+     12.9%  active|IO|DataFileRead
+      2.6%  active|IO|WALSync
+      1.7%  idle_in_transaction|CPU|-
+      1.7%  active|Client|ClientRead
+RUN workers=2 cycle=66 exit=0 wall_s=12.3 users_per_s=406,504 rows_changed=0 rows_per_s=0 pg_cores=1.37 jvm_cores=0.87 wal_mb=1 plan_s=17.2
+     50.5%  idle_in_transaction|Client|ClientRead
+     30.5%  active|CPU|-
+     13.3%  active|IO|DataFileRead
+      4.8%  active|IO|WALSync
+      1.0%  idle_in_transaction|IO|WALSync
+RUN workers=8 cycle=67 exit=0 wall_s=12.4 users_per_s=403,226 rows_changed=0 rows_per_s=0 pg_cores=1.50 jvm_cores=1.03 wal_mb=16 plan_s=16.9
+     55.6%  idle_in_transaction|Client|ClientRead
+     24.4%  active|CPU|-
+     10.6%  active|IO|DataFileRead
+      3.2%  active|LWLock|BufferMapping
+      2.6%  active|LWLock|WALWrite
+      2.4%  active|IO|WALSync
+  worker time (RESULT wall_ms): workers=1 =18621 workers=2 =10044 workers=8 =9877
+--- series d-async
+START 2026-12-05 23:54:18 IST capacity d-async kind=unchanged workers=[1 2 8] work_args=[--spring.datasource.hikari.data-source-properties.options=-csynchronous_commit=off --throttle.min-rows-per-second=4000] in_docker=1 52%; discharging
+RUN workers=1 cycle=68 exit=0 wall_s=23.0 users_per_s=217,391 rows_changed=0 rows_per_s=0 pg_cores=0.83 jvm_cores=0.53 wal_mb=3 plan_s=17.2
+     45.7%  idle_in_transaction|Client|ClientRead
+     40.3%  active|CPU|-
+     11.6%  active|IO|DataFileRead
+      1.6%  active|Client|ClientRead
+      0.8%  idle_in_transaction|CPU|-
+RUN workers=2 cycle=69 exit=0 wall_s=14.1 users_per_s=354,610 rows_changed=0 rows_per_s=0 pg_cores=1.36 jvm_cores=0.89 wal_mb=2 plan_s=16.4
+     61.9%  idle_in_transaction|Client|ClientRead
+     28.0%  active|CPU|-
+      6.8%  active|IO|DataFileRead
+      1.7%  active|Client|ClientRead
+      0.8%  idle_in_transaction|IO|DataFileRead
+      0.8%  idle_in_transaction|CPU|-
+RUN workers=8 cycle=70 exit=0 wall_s=12.9 users_per_s=387,597 rows_changed=0 rows_per_s=0 pg_cores=1.53 jvm_cores=1.00 wal_mb=2 plan_s=17.0
+     81.8%  idle_in_transaction|Client|ClientRead
+     11.4%  active|CPU|-
+      5.7%  active|IO|DataFileRead
+      0.9%  idle_in_transaction|CPU|-
+      0.3%  active|Client|ClientRead
+  worker time (RESULT wall_ms): workers=1 =20489 workers=2 =11393 workers=8 =10467
+
+Per-shard times of those cycles (median measured_ms) and parallelism = sum(measured_ms) / cycle duration:
+ cycle_id | shards | sum_shard_s | parallelism | p50_ms | max_ms 
+----------+--------+-------------+-------------+--------+--------
+       55 |   1000 |        27.9 |        0.92 |     24 |    510
+       56 |   1000 |        30.7 |        1.79 |     28 |    625
+       57 |   1000 |        54.3 |        3.50 |     49 |    837
+       58 |   1000 |       100.7 |        6.94 |     93 |   1210
+       60 |   1000 |        16.9 |        0.93 |     15 |    432
+       61 |   1000 |        18.5 |        1.76 |     16 |    431
+       62 |   1000 |        35.2 |        3.43 |     32 |    578
+       63 |   1000 |        69.7 |        6.84 |     62 |   1275
+       64 |   1000 |       157.1 |       13.68 |  139.5 |   1918
+       65 |   1000 |        17.2 |        0.92 |     15 |    461
+       66 |   1000 |        17.6 |        1.75 |     15 |    472
+       67 |   1000 |        67.1 |        6.79 |     60 |   1464
+       68 |   1000 |        18.8 |        0.92 |     16 |    381
+       69 |   1000 |        20.3 |        1.78 |     17 |    471
+       70 |   1000 |        74.4 |        7.10 |     66 |   1342
+       71 |   1000 |       118.4 |        7.01 |    109 |   1358
+       72 |   1000 |        42.1 |        1.81 |     35 |    878
+       73 |   1000 |        59.2 |        3.58 |     52 |    996
+       74 |   1000 |       113.3 |        7.09 |    104 |   1508
+       75 |   1000 |       218.4 |       14.03 |    193 |   2315
+       76 |   1000 |        35.2 |        1.81 |     33 |    653
+       77 |   1000 |        56.1 |        3.57 |     52 |    744
+       78 |   1000 |        92.6 |        7.02 |     86 |   1064
+       79 |   1000 |       173.0 |       13.71 |    159 |   1510
+       80 |   1000 |        18.6 |        1.76 |     16 |    426
+       81 |   1000 |        27.8 |        3.47 |     25 |    539
+       82 |   1000 |        41.2 |        6.67 |     37 |    742
+       83 |   1000 |       104.8 |       13.26 |     85 |   1149
+(28 rows)
+
+Thread dumps of a host-run unchanged cycle (8 workers, 2 store cores, 16 jcmd Thread.print 0.5 s apart, 128 worker
+stacks), by the frame the thread waits in and the first frame of our code:
+  38.3%  socket poll  in RangeProcessor$Batch.currentRows   (the batch's SELECT of the stored rows)
+  23.4%  socket poll  in RangeProcessor$Batch.flush         (guard, commit)
+  19.5%  socket poll  in RangeProcessor.process             (the streaming read's next fetch)
+   4.7%  socket poll  in LeaseStore.renew; 3.9% SessionTimeoutDataSource; 2.3% claim; 1.6% complete
+  about 5% on CPU in the JVM (array building, hashing, strings)
+
+== 2. Write side: a SYNTHETIC 25% rule change before each cycle (1,237,207 rows to change, 50,999 newer kept)
+JVM inside the Compose network (IN_DOCKER=1). Unthrottled = --throttle.adaptive=false --throttle.max-rows-per-second=1000000.
+START 2026-12-06 00:05:43 IST capacity w2 kind=changed workers=[2 8] work_args=[--throttle.adaptive=false --throttle.max-rows-per-second=1000000] in_docker=1 postgres_cpuset=1-2 45%; discharging
+RUN workers=2 cycle=84 exit=0 wall_s=31.0 users_per_s=161,290 rows_changed=1,237,207 rows_per_s=39,910 pg_cores=1.49 jvm_cores=0.44 wal_mb=883 plan_s=17.6
+RUN workers=8 cycle=85 exit=0 wall_s=33.1 users_per_s=151,057 rows_changed=1,237,207 rows_per_s=37,378 pg_cores=1.65 jvm_cores=0.52 wal_mb=909 plan_s=17.0
+postgres cpuset restored to 1-2
+workers=2 wall_ms=27711 throttle_lowest=1000000 throttle_cuts=0 cycle_changed_rows=1237207 workers=8 wall_ms=29576 throttle_lowest=1000000 throttle_cuts=0 cycle_changed_rows=1237207
+START 2026-12-06 00:09:09 IST capacity w8 kind=changed workers=[2 8 16] work_args=[--throttle.adaptive=false --throttle.max-rows-per-second=1000000] in_docker=1 postgres_cpuset=1-8 43%; discharging
+RUN workers=2 cycle=86 exit=0 wall_s=32.7 users_per_s=152,905 rows_changed=1,237,207 rows_per_s=37,835 pg_cores=1.59 jvm_cores=0.46 wal_mb=696 plan_s=16.2
+RUN workers=8 cycle=87 exit=0 wall_s=18.0 users_per_s=277,778 rows_changed=1,237,207 rows_per_s=68,734 pg_cores=4.14 jvm_cores=1.13 wal_mb=762 plan_s=15.5
+RUN workers=16 cycle=88 exit=0 wall_s=19.0 users_per_s=263,158 rows_changed=1,237,207 rows_per_s=65,116 pg_cores=4.25 jvm_cores=1.15 wal_mb=899 plan_s=17.1
+postgres cpuset restored to 1-2
+workers=2 wall_ms=29442 throttle_lowest=1000000 throttle_cuts=0 cycle_changed_rows=1237207 workers=8 wall_ms=14491 throttle_lowest=1000000 throttle_cuts=0 cycle_changed_rows=1237207 workers=16 wall_ms=15580 throttle_lowest=1000000 throttle_cuts=0 cycle_changed
+START 2026-12-06 00:13:22 IST capacity t8 kind=changed workers=[8] work_args=[] in_docker=1 postgres_cpuset=1-8 41%; discharging
+RUN workers=8 cycle=89 exit=0 wall_s=127.3 users_per_s=39,277 rows_changed=1,237,207 rows_per_s=9,719 pg_cores=0.46 jvm_cores=0.14 wal_mb=722 plan_s=16.5
+postgres cpuset restored to 1-2
+workers=8 wall_ms=124215 throttle_lowest=10000 throttle_cuts=0 cycle_changed_rows=1237207
+now cpuset=1-2
+
+[exited with code 0]
+For comparison (earlier today, JVM on the host, 2 store cores, default throttle, 8 workers): cycles 46, 50, 54 took
+124.8 / 129.6 / 126.0 s of worker time (rollout data file).
+
+== 3. Readers' harm: an unchanged cycle under the read probe (pgbench in the postgres container, 4 clients, 1,000
+point reads/s, latency from the scheduled start), JVM on the host
+--- harm-w1 (1 workers, store cpuset 1-2)
+cycle DONE in 26.1 s
+PROBE harm-w1 before   reads= 19727 p50_ms=0.490 p99_ms=1.612 p999_ms=2.639 max_ms=7.897
+PROBE harm-w1 during   reads= 28207 p50_ms=0.219 p99_ms=2.841 p999_ms=7.765 max_ms=24.552
+PROBE harm-w1 after    reads= 27241 p50_ms=0.457 p99_ms=1.685 p999_ms=6.596 max_ms=23.125
+--- harm-w2 (2 workers, store cpuset 1-2)
+cycle DONE in 17.1 s
+PROBE harm-w2 before   reads= 20031 p50_ms=0.487 p99_ms=1.733 p999_ms=5.861 max_ms=10.085
+PROBE harm-w2 during   reads= 18014 p50_ms=0.326 p99_ms=3.898 p999_ms=8.899 max_ms=18.153
+PROBE harm-w2 after    reads= 36768 p50_ms=0.461 p99_ms=2.733 p999_ms=17.137 max_ms=35.066
+--- harm-w4 (4 workers, store cpuset 1-2)
+cycle DONE in 16.2 s
+PROBE harm-w4 before   reads= 20197 p50_ms=0.499 p99_ms=1.701 p999_ms=3.434 max_ms=7.532
+PROBE harm-w4 during   reads= 17935 p50_ms=0.442 p99_ms=6.518 p999_ms=16.346 max_ms=29.029
+PROBE harm-w4 after    reads= 37331 p50_ms=0.459 p99_ms=1.678 p999_ms=3.928 max_ms=10.065
+--- harm-c2 (8 workers, store cpuset 1-2)
+cycle DONE in 15.4 s
+PROBE harm-c2 before   reads= 19911 p50_ms=0.482 p99_ms=1.583 p999_ms=3.560 max_ms=5.289
+PROBE harm-c2 during   reads= 17175 p50_ms=0.530 p99_ms=10.716 p999_ms=21.295 max_ms=37.176
+PROBE harm-c2 after    reads= 23164 p50_ms=0.464 p99_ms=3.531 p999_ms=19.089 max_ms=39.190
+--- harm-c8 (8 workers, store cpuset 1-8)
+cycle DONE in 12.7 s
+PROBE harm-c8 before   reads= 19440 p50_ms=0.568 p99_ms=2.311 p999_ms=7.655 max_ms=11.062
+PROBE harm-c8 during   reads= 15025 p50_ms=0.510 p99_ms=12.550 p999_ms=22.597 max_ms=28.614
+PROBE harm-c8 after    reads= 25535 p50_ms=0.548 p99_ms=8.529 p999_ms=107.056 max_ms=126.914
+
+== 4. Planning and verification at 5,000,000 users
+plan (two full aggregates of the order history: the totals, then the per-user stream): 39 plans in sections 1-3,
+  plan_s min 14.6, median 16.4, max 22.9
+verify_cycle.sql (every user recomputed in SQL): 10.33 s; verify_sample.sql 1% of shards: 0.73-0.99 s (rollout file)
+old job (every user rewritten, one stream): 137 s (rollout drill r2, undisturbed)
+
+== 5. EXTRAPOLATION to 100,000,000 users (x20). Model and assumptions:
+  A1 the same population shape: Zipf s = 1.0 order counts, mean 4 orders per user, 400 million orders
+  A2 the same cost per user read and per row written as measured here, i.e. linear in users and rows. This assumes
+     the data stays in memory. FALSE on this machine: about 3.4 GB here (with bloat) becomes about 68 GB against an
+     8 GB Docker VM, so reads would go to disk and cost more; by how much is [UNVERIFIED]
+  A3 the same store (2 or 8 cores) and the same shard size (about 20,000 shards instead of 1,000)
+  A4 one work process, unless stated; the throttle cap (10,000 rows/s) is per process
+  A5 planning stays the same two sequential aggregates (linear)
+EXTRAPOLATION (x20; not measured)                     at 5M (measured)    at 100M
+  planning                                             16.4 s            328 s =    5.5 min
+  unchanged cycle, 2 cores, JVM on host                14.5 s            290 s =    4.8 min
+  unchanged cycle, 2 cores, JVM in network             10.2 s            204 s =    3.4 min
+  unchanged cycle, 8 cores, JVM in network              6.2 s            123 s =    2.1 min
+    1% of users change, 2 cores unthrottled           1.1 s             22 s =    0.4 min
+    1% of users change, 8 cores unthrottled           0.6 s             12 s =    0.2 min
+    1% of users change, throttle cap, 1 process       5.0 s            100 s =    1.7 min
+   25% of users change, 2 cores unthrottled          28.0 s            560 s =    9.3 min
+   25% of users change, 8 cores unthrottled          14.6 s            293 s =    4.9 min
+   25% of users change, throttle cap, 1 process     125.0 s           2500 s =   41.7 min
+  100% of users change, 2 cores unthrottled         112.0 s           2240 s =   37.3 min
+  100% of users change, 8 cores unthrottled          58.6 s           1171 s =   19.5 min
+  100% of users change, throttle cap, 1 process     500.0 s          10000 s =  166.7 min
+  old job (every user, one stream)                    137.0 s           2740 s =   45.7 min
+  full verify_cycle.sql                                10.3 s            207 s =    3.4 min
+  WAL: 696-909 MB per 1,237,207 changed rows (560-735 B per row): a 25% change at 100M = 14-18 GB;
+       the old job writes 3.2-3.4 GB per run here = 64-68 GB per run at 100M
+
+EXTRAPOLATION, a whole cycle at 100M (planning + work), one process:
+  no rule change, 2 cores (JVM on host)          618 s =   10.3 min =  0.17 h; planning   53% of it; of a 24 h interval   0.7%, of a 1 h interval   17.2%
+  no rule change, 8 cores (JVM in network)       451 s =    7.5 min =  0.13 h; planning   73% of it; of a 24 h interval   0.5%, of a 1 h interval   12.5%
+  25% change at the throttle cap                2828 s =   47.1 min =  0.79 h; planning   12% of it; of a 24 h interval   3.3%, of a 1 h interval   78.6%
+  25% change unthrottled, 8 cores                621 s =   10.3 min =  0.17 h; planning   53% of it; of a 24 h interval   0.7%, of a 1 h interval   17.2%
+  100% change at the throttle cap              10328 s =  172.1 min =  2.87 h; planning    3% of it; of a 24 h interval  12.0%, of a 1 h interval  286.9%
