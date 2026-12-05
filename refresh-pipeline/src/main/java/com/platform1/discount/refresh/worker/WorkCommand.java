@@ -93,7 +93,10 @@ public class WorkCommand implements PipelineCommand {
                     + "against this database (Flyway V16), then run work again");
             return REFUSED;
         }
-        LeaseStore leases = new LeaseStore(dataSource, work.leaseTtl());
+        // Every session of the workers ends if left idle in a transaction for a lease (Phase 7): a worker frozen inside
+        // its batch cannot keep its shard (or the write-strategy row) locked past its lease.
+        DataSource sessions = new SessionTimeoutDataSource(dataSource, work.leaseTtl());
+        LeaseStore leases = new LeaseStore(sessions, work.leaseTtl());
         boolean cycleStarted;
         try {
             cycleStarted = leases.start(work.cycleId());
@@ -113,7 +116,7 @@ public class WorkCommand implements PipelineCommand {
         AdaptiveThrottle writeThrottle = new AdaptiveThrottle(throttle);
         log.info("write throttle: {} rows/s per process (adaptive {}: floor {}, cut above {} us/row)",
                 throttle.maxRowsPerSecond(), throttle.adaptive(), throttle.minRowsPerSecond(), throttle.targetMicrosPerRow());
-        RangeProcessor processor = new RangeProcessor(dataSource, process, clock, work.cycleId(), writeThrottle);
+        RangeProcessor processor = new RangeProcessor(sessions, process, clock, work.cycleId(), writeThrottle);
         String processName = processId();
         long started = System.nanoTime();
         ExecutorService pool = Executors.newFixedThreadPool(work.workers(), r -> new Thread(r, "refresh-worker"));

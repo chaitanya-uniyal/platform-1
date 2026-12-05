@@ -22,7 +22,10 @@ import org.slf4j.MDC;
  *   <li>Write strategy no longer OLD_ONLY: it releases the lease (not a failure of the shard) and stops; so will every
  *       other worker.</li>
  *   <li>Anything else: the attempt is recorded as a failure of the shard (PENDING again, or FAILED after
- *       {@code maxFailures}), and this worker stops, so a broken worker does not keep failing shards.</li>
+ *       {@code maxFailures}), and this worker stops, so a broken worker does not keep failing shards. Unless the lease
+ *       was already gone: then the error is the consequence of losing it (a worker frozen inside its batch had its
+ *       session ended by the server's idle-in-transaction timeout, I3a Phase 7), not a fault of the shard; it counts
+ *       as a lost lease and the worker goes on.</li>
  * </ul>
  */
 public final class Worker implements Callable<Worker.Report> {
@@ -96,8 +99,14 @@ public final class Worker implements Callable<Worker.Report> {
                     log.error("stopping: {}", e.getMessage());
                     return new Report(owner, completed, lost, users, orders, "refused: " + e.getMessage());
                 } catch (RuntimeException e) {
-                    String state = leases.fail(lease, String.valueOf(e.getMessage()), maxFailures).orElse("lease lost");
-                    log.error("stopping after a failure on shard {} (now {})", lease.shardNo(), state, e);
+                    Optional<String> state = leases.fail(lease, String.valueOf(e.getMessage()), maxFailures);
+                    if (state.isEmpty()) {
+                        lost++;
+                        log.warn("shard {} dropped: its lease was gone when it failed ({})", lease.shardNo(),
+                                e.getMessage());
+                        continue;
+                    }
+                    log.error("stopping after a failure on shard {} (now {})", lease.shardNo(), state.get(), e);
                     return new Report(owner, completed, lost, users, orders, "failed: " + e.getMessage());
                 }
             }
