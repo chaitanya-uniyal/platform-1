@@ -101,6 +101,30 @@ class WorkCommandIT {
                 + "WHERE setting_key = 'entitlement-write-strategy'");
     }
 
+    /**
+     * Phase 6. A throttle that could keep a worker waiting longer than half its lease is refused before anything runs
+     * (8 workers x 1,000 rows at 1,000 rows/s = 8 s > 10 s / 2); a throttled cycle completes at its rate.
+     */
+    @Test
+    void aThrottleThatCouldOutwaitTheLeaseIsRefusedAndAThrottledCycleCompletes() throws SQLException {
+        long cycle = TestPopulation.count(dataSource, "SELECT max(cycle_id) FROM refresh.cycles");
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=8", "--throttle.min-rows-per-second=1000"))
+                .isEqualTo(PipelineCommand.USAGE);
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=2", "--throttle.adaptive=false",
+                "--throttle.max-rows-per-second=100", "--throttle.min-rows-per-second=100"))
+                .isEqualTo(PipelineCommand.USAGE);   // not adaptive: the fixed cap is the lowest rate
+        assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.cycles WHERE cycle_id = " + cycle
+                + " AND status = 'PLANNED'")).isEqualTo(1);
+
+        TestPopulation.execute(dataSource, "DELETE FROM entitlements");   // 2,000 rows to write
+        long t0 = System.nanoTime();
+        assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=2", "--throttle.adaptive=false",
+                "--throttle.max-rows-per-second=4000")).isEqualTo(PipelineCommand.OK);
+        assertThat(System.nanoTime() - t0).isGreaterThanOrEqualTo(450_000_000L);   // 2,000 rows at 4,000/s from empty
+        assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM entitlements WHERE refresh_cycle_id = " + cycle))
+                .isEqualTo(2_000);
+    }
+
     private static int run(String... commandArgs) {
         PostgreSQLContainer<?> pg = TestDatabase.postgres();
         List<String> args = new ArrayList<>(List.of(commandArgs));

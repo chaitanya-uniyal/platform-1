@@ -3,6 +3,8 @@ package com.platform1.discount.refresh.worker;
 import com.platform1.discount.refresh.PipelineCommand;
 import com.platform1.discount.refresh.process.ProcessProperties;
 import com.platform1.discount.refresh.process.RangeProcessor;
+import com.platform1.discount.refresh.throttle.AdaptiveThrottle;
+import com.platform1.discount.refresh.throttle.ThrottleProperties;
 import com.zaxxer.hikari.HikariDataSource;
 import java.lang.management.ManagementFactory;
 import java.net.InetAddress;
@@ -26,7 +28,8 @@ import org.springframework.stereotype.Component;
 /**
  * {@code work --work.cycle-id=N --work.workers=W}: runs W workers on a planned cycle until every shard is completed.
  * Start the same command in more processes (or on more machines) to add workers; they coordinate only through the
- * leases in the database.
+ * leases in the database. The workers of one process share one write throttle ({@link AdaptiveThrottle}, Phase 6):
+ * its cap is per process.
  */
 @Component
 public class WorkCommand implements PipelineCommand {
@@ -36,12 +39,15 @@ public class WorkCommand implements PipelineCommand {
     private final DataSource dataSource;
     private final WorkProperties work;
     private final ProcessProperties process;
+    private final ThrottleProperties throttle;
     private final Clock clock;
 
-    public WorkCommand(DataSource dataSource, WorkProperties work, ProcessProperties process, Clock clock) {
+    public WorkCommand(DataSource dataSource, WorkProperties work, ProcessProperties process, ThrottleProperties throttle,
+                       Clock clock) {
         this.dataSource = dataSource;
         this.work = work;
         this.process = process;
+        this.throttle = throttle;
         this.clock = clock;
     }
 
@@ -70,6 +76,18 @@ public class WorkCommand implements PipelineCommand {
                     work.workers(), 3 * work.workers(), hikari.getMaximumPoolSize());
             return USAGE;
         }
+        // A worker waits for its batch's rows while holding its shard's lease. In the worst case every worker has a full
+        // batch queued before it: workers x batch-size rows at the lowest rate. That wait must end well inside the
+        // lease ttl (half of it, leaving the rest for the batch's read and write), or throttled workers lose their
+        // shards to each other and redo work.
+        double worstWaitSeconds = (double) work.workers() * process.batchSize() / throttle.lowestRowsPerSecond();
+        if (worstWaitSeconds > work.leaseTtl().toMillis() / 2_000.0) {
+            log.error("{} workers x {} rows per batch at {} rows/s can wait {} s for the throttle, more than half the "
+                            + "lease ttl ({}): raise throttle.min-rows-per-second (or the fixed max), or use fewer workers, "
+                            + "smaller batches or a longer work.lease-ttl", work.workers(), process.batchSize(),
+                    throttle.lowestRowsPerSecond(), String.format("%.1f", worstWaitSeconds), work.leaseTtl());
+            return USAGE;
+        }
         if (!hasStampColumn()) {
             log.error("entitlements has no refresh_cycle_id column: discount-service owns that table; start it once "
                     + "against this database (Flyway V16), then run work again");
@@ -92,7 +110,10 @@ public class WorkCommand implements PipelineCommand {
             log.info("retry-failed: {} FAILED shards of cycle {} back to PENDING", leases.retryFailed(work.cycleId()),
                     work.cycleId());
         }
-        RangeProcessor processor = new RangeProcessor(dataSource, process, clock, work.cycleId());
+        AdaptiveThrottle writeThrottle = new AdaptiveThrottle(throttle);
+        log.info("write throttle: {} rows/s per process (adaptive {}: floor {}, cut above {} us/row)",
+                throttle.maxRowsPerSecond(), throttle.adaptive(), throttle.minRowsPerSecond(), throttle.targetMicrosPerRow());
+        RangeProcessor processor = new RangeProcessor(dataSource, process, clock, work.cycleId(), writeThrottle);
         String processName = processId();
         long started = System.nanoTime();
         ExecutorService pool = Executors.newFixedThreadPool(work.workers(), r -> new Thread(r, "refresh-worker"));
@@ -126,12 +147,15 @@ public class WorkCommand implements PipelineCommand {
             log.error("shard {} is FAILED after {} failures: {} (fix the cause, then work --work.retry-failed=true)",
                     f.shardNo(), f.failures(), f.lastError());
         }
+        AdaptiveThrottle.Summary t = writeThrottle.summary();
         log.info("RESULT work cycle_id={} workers={} shards_by_this_process={} users_by_this_process={} "
-                        + "leases_lost={} wall_ms={} cycle_done={} cycle_completed={}/{} failed_shards={}",
+                        + "leases_lost={} wall_ms={} cycle_done={} cycle_completed={}/{} failed_shards={} "
+                        + "throttle_max={} throttle_final={} throttle_lowest={} throttle_cuts={} throttle_wait_ms={}",
                 work.cycleId(), work.workers(), reports.stream().mapToInt(Worker.Report::completed).sum(),
                 reports.stream().mapToLong(Worker.Report::users).sum(),
                 reports.stream().mapToInt(Worker.Report::leasesLost).sum(), millis, done, p.completed(), p.total(),
-                p.failed());
+                p.failed(), throttle.maxRowsPerSecond(), t.finalRowsPerSecond(), t.lowestRowsPerSecond(), t.decreases(),
+                t.waitedNanos() / 1_000_000);
         boolean refused = reports.stream().anyMatch(r -> r.stoppedBy().startsWith("refused"));
         return done ? OK : refused ? REFUSED : FAILED;
     }

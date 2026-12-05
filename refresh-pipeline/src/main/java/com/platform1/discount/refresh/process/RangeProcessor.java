@@ -34,6 +34,11 @@ import javax.sql.DataSource;
  * <p>Every batch transaction first runs the caller's {@link BatchGuard} (a worker's lease and checkpoint), then
  * re-reads the write strategy {@code FOR SHARE} and stops unless it is OLD_ONLY. The old job keeps its own, earlier
  * write rule (it is the frozen baseline).
+ *
+ * <p><b>Paced writes</b> (Phase 6). Before a batch's write transaction opens, the rows it will write are taken from
+ * the {@link WriteThrottle} (which may wait); the time the store then takes for the upserts and the commit goes back to
+ * it as the latency signal. The wait holds no transaction: no lease row, no strategy row, no entitlement is locked
+ * while a worker waits.
  */
 public final class RangeProcessor implements RangeWork {
 
@@ -63,9 +68,19 @@ public final class RangeProcessor implements RangeWork {
     private final ProcessProperties properties;
     private final Clock clock;
     private final long cycleId;
+    private final WriteThrottle throttle;
 
-    /** @param cycleId the stamp of every row this processor changes ({@link #NO_CYCLE} for calibration) */
+    /** Unpaced ({@link WriteThrottle#NONE}): calibration and measure-plan measure the store's full-speed cost. */
     public RangeProcessor(DataSource dataSource, ProcessProperties properties, Clock clock, long cycleId) {
+        this(dataSource, properties, clock, cycleId, WriteThrottle.NONE);
+    }
+
+    /**
+     * @param cycleId  the stamp of every row this processor changes ({@link #NO_CYCLE} for calibration)
+     * @param throttle paces the rows written; shared by every worker of the process
+     */
+    public RangeProcessor(DataSource dataSource, ProcessProperties properties, Clock clock, long cycleId,
+                          WriteThrottle throttle) {
         if (cycleId < 0) {
             throw new IllegalArgumentException("cycleId must be >= 0, was " + cycleId);
         }
@@ -73,6 +88,7 @@ public final class RangeProcessor implements RangeWork {
         this.properties = properties;
         this.clock = clock;
         this.cycleId = cycleId;
+        this.throttle = throttle;
     }
 
     /**
@@ -123,7 +139,8 @@ public final class RangeProcessor implements RangeWork {
             }
             batch.flush();
             read.commit();
-            return new RangeResult(users, orders, batch.written, batch.skipped, batch.nanos, System.nanoTime() - start);
+            return new RangeResult(users, orders, batch.written, batch.skipped, batch.nanos, System.nanoTime() - start,
+                    batch.throttleNanos);
         } catch (SQLException e) {
             throw new IllegalStateException("range [" + startKey + ", " + endKey + ") failed: " + e.getMessage(), e);
         }
@@ -151,6 +168,7 @@ public final class RangeProcessor implements RangeWork {
         long written;
         long skipped;
         long nanos;
+        long throttleNanos;
 
         Batch(Connection c, BatchGuard guard) throws SQLException {
             this.c = c;
@@ -167,14 +185,27 @@ public final class RangeProcessor implements RangeWork {
         }
 
         /**
-         * One transaction: the guard (lease, checkpoint) with the batch's last user, the strategy check, the current
-         * rows of the batch's users (a plain read, no lock), then upserts for the rows that change, and the commit.
+         * The current rows of the batch's users (a plain read, no lock; its transaction ends before any wait), the rows
+         * that change ({@link WriteRule}), the throttle's permission for them (may wait, holding nothing), then ONE
+         * transaction: the guard (lease, checkpoint) with the batch's last user, the strategy check, the upserts and
+         * the commit. A batch that changes nothing still runs the guard: the checkpoint moves and the lease is renewed.
          */
         void flush() throws SQLException {
             if (pending.isEmpty()) {
                 return;
             }
             long t = System.nanoTime();
+            Map<String, WriteRule.Stored> stored = currentRows();
+            c.commit();   // ends the read's transaction: nothing stays open while the throttle waits
+            List<RecomputedEntitlement> changing = new ArrayList<>();
+            for (RecomputedEntitlement e : pending) {
+                if (WriteRule.changes(stored.get(e.userId()), e, cycleId)) {
+                    changing.add(e);
+                }
+            }
+            if (!changing.isEmpty()) {
+                throttleNanos += throttle.acquire(changing.size());
+            }
             try {
                 guard.check(c, pending.get(pending.size() - 1).userId());
             } catch (SQLException | RuntimeException e) {
@@ -190,13 +221,8 @@ public final class RangeProcessor implements RangeWork {
                             + " rows of this range were written before this batch");
                 }
             }
-            Map<String, WriteRule.Stored> stored = currentRows();
             Timestamp now = Timestamp.from(clock.instant().truncatedTo(ChronoUnit.MICROS));
-            int sent = 0;
-            for (RecomputedEntitlement e : pending) {
-                if (!WriteRule.changes(stored.get(e.userId()), e, cycleId)) {
-                    continue;
-                }
+            for (RecomputedEntitlement e : changing) {
                 upsert.setString(1, e.userId());
                 upsert.setBoolean(2, e.firstOrderEligible());
                 upsert.setString(3, e.repeatTier());
@@ -204,15 +230,18 @@ public final class RangeProcessor implements RangeWork {
                 upsert.setTimestamp(5, now);
                 upsert.setLong(6, cycleId);
                 upsert.addBatch();
-                sent++;
             }
             long changed = 0;
-            if (sent > 0) {
+            long w = System.nanoTime();
+            if (!changing.isEmpty()) {
                 for (int n : upsert.executeBatch()) {
                     changed += n;   // 0 if a concurrent change made the SQL WHERE refuse it
                 }
             }
             c.commit();
+            if (!changing.isEmpty()) {
+                throttle.record(changing.size(), System.nanoTime() - w);
+            }
             written += changed;
             skipped += pending.size() - changed;
             pending.clear();
