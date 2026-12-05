@@ -9,6 +9,10 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import javax.sql.DataSource;
 
 /**
@@ -24,7 +28,8 @@ import javax.sql.DataSource;
  * A written row gets {@code refresh_cycle_id = cycleId}. So replaying a shard (a takeover, a resume, a rerun) writes
  * nothing that is already right and never duplicates anything; an equal row is not rewritten (no WAL, no dead tuple,
  * {@code updated_at} keeps meaning "last changed"); a row a newer cycle changed is never set back by an older one; a
- * row an order event made newer than the history is kept.
+ * row an order event made newer than the history is kept. Unchanged rows are left out before the upsert
+ * ({@link WriteRule}): an upsert that skips still locks the row, which rewrites its header.
  *
  * <p>Every batch transaction first runs the caller's {@link BatchGuard} (a worker's lease and checkpoint), then
  * re-reads the write strategy {@code FOR SHARE} and stops unless it is OLD_ONLY. The old job keeps its own, earlier
@@ -46,6 +51,8 @@ public final class RangeProcessor implements RangeWork {
                    AND (entitlements.first_order_eligible, entitlements.repeat_tier)
                        IS DISTINCT FROM (EXCLUDED.first_order_eligible, EXCLUDED.repeat_tier)
                    AND coalesce(entitlements.refresh_cycle_id, 0) <= EXCLUDED.refresh_cycle_id)""";
+    static final String CURRENT_SQL = "SELECT user_id, first_order_eligible, repeat_tier, version, refresh_cycle_id "
+            + "FROM entitlements WHERE user_id = ANY (?)";
     private static final String STRATEGY_SQL =
             "SELECT setting_value FROM migration_settings WHERE setting_key = 'entitlement-write-strategy' FOR SHARE";
 
@@ -139,8 +146,8 @@ public final class RangeProcessor implements RangeWork {
         private final Connection c;
         private final BatchGuard guard;
         private final PreparedStatement upsert;
-        private int pending;
-        private String lastKey;
+        private final PreparedStatement current;
+        private final List<RecomputedEntitlement> pending = new ArrayList<>();
         long written;
         long skipped;
         long nanos;
@@ -149,29 +156,27 @@ public final class RangeProcessor implements RangeWork {
             this.c = c;
             this.guard = guard;
             this.upsert = c.prepareStatement(UPSERT_SQL);
+            this.current = c.prepareStatement(CURRENT_SQL);
         }
 
         void add(RecomputedEntitlement e) throws SQLException {
-            upsert.setString(1, e.userId());
-            upsert.setBoolean(2, e.firstOrderEligible());
-            upsert.setString(3, e.repeatTier());
-            upsert.setLong(4, e.version());
-            upsert.setTimestamp(5, Timestamp.from(clock.instant().truncatedTo(ChronoUnit.MICROS)));
-            upsert.setLong(6, cycleId);
-            upsert.addBatch();
-            lastKey = e.userId();
-            if (++pending >= properties.batchSize()) {
+            pending.add(e);
+            if (pending.size() >= properties.batchSize()) {
                 flush();
             }
         }
 
+        /**
+         * One transaction: the guard (lease, checkpoint) with the batch's last user, the strategy check, the current
+         * rows of the batch's users (a plain read, no lock), then upserts for the rows that change, and the commit.
+         */
         void flush() throws SQLException {
-            if (pending == 0) {
+            if (pending.isEmpty()) {
                 return;
             }
             long t = System.nanoTime();
             try {
-                guard.check(c, lastKey);
+                guard.check(c, pending.get(pending.size() - 1).userId());
             } catch (SQLException | RuntimeException e) {
                 c.rollback();
                 throw e;
@@ -185,16 +190,45 @@ public final class RangeProcessor implements RangeWork {
                             + " rows of this range were written before this batch");
                 }
             }
-            for (int n : upsert.executeBatch()) {
-                if (n == 0) {
-                    skipped++;
-                } else {
-                    written++;
+            Map<String, WriteRule.Stored> stored = currentRows();
+            Timestamp now = Timestamp.from(clock.instant().truncatedTo(ChronoUnit.MICROS));
+            int sent = 0;
+            for (RecomputedEntitlement e : pending) {
+                if (!WriteRule.changes(stored.get(e.userId()), e, cycleId)) {
+                    continue;
+                }
+                upsert.setString(1, e.userId());
+                upsert.setBoolean(2, e.firstOrderEligible());
+                upsert.setString(3, e.repeatTier());
+                upsert.setLong(4, e.version());
+                upsert.setTimestamp(5, now);
+                upsert.setLong(6, cycleId);
+                upsert.addBatch();
+                sent++;
+            }
+            long changed = 0;
+            if (sent > 0) {
+                for (int n : upsert.executeBatch()) {
+                    changed += n;   // 0 if a concurrent change made the SQL WHERE refuse it
                 }
             }
             c.commit();
-            pending = 0;
+            written += changed;
+            skipped += pending.size() - changed;
+            pending.clear();
             nanos += System.nanoTime() - t;
+        }
+
+        private Map<String, WriteRule.Stored> currentRows() throws SQLException {
+            Map<String, WriteRule.Stored> rows = new HashMap<>();
+            current.setArray(1, c.createArrayOf("text", pending.stream().map(RecomputedEntitlement::userId).toArray()));
+            try (ResultSet rs = current.executeQuery()) {
+                while (rs.next()) {
+                    rows.put(rs.getString(1), new WriteRule.Stored(rs.getBoolean(2), rs.getString(3), rs.getLong(4),
+                            rs.getObject(5, Long.class)));
+                }
+            }
+            return rows;
         }
     }
 }

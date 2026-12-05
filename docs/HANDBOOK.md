@@ -4864,6 +4864,13 @@ lease ttl for its shards to be taken over.
 **Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
 1. First build: `WorkCommand.java:[97,14] variable started is already defined`: my new `boolean started` (did the
    cycle start) clashed with the existing `long started` (the run's start time). Renamed to `cycleStarted`.
+2. Wrong assumption: "an upsert whose `ON CONFLICT ... DO UPDATE ... WHERE` rejects the update writes nothing". The
+   first unchanged cycle (cycle 17, 2 workers, `infra/refresh/cycle_run.sh 2 unchanged`, jar 3329398) updated 0 rows
+   (`n_tup_upd` 114,574,234 before and after, 0 dead rows) but still wrote 616 MB of WAL. `SELECT xmax FROM
+   entitlements WHERE user_id LIKE 'usr-00001%'`: 100 of 100 rows had a non-zero `xmax` with their old `xmin`: the
+   upsert LOCKS every conflicting row even when the WHERE then skips it, and a row lock is written into the row's
+   header (a dirty page, a WAL record). Fix: each batch first reads its users' current rows (a plain SELECT, no lock)
+   and sends only the rows that would change; the SQL WHERE stays as the authority for a concurrent change.
 
 ---
 

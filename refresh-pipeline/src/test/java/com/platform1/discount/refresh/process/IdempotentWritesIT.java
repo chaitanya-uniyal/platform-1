@@ -43,6 +43,9 @@ class IdempotentWritesIT {
         }
         assertThat(count("SELECT count(*) FROM entitlements WHERE refresh_cycle_id IS NOT NULL OR updated_at = '" + NOW + "'"))
                 .isZero();
+        // Not even locked: an upsert that skips still locks the row, which rewrites its header (WAL, a dirty page).
+        // Phase 5 measured 616 MB of WAL for an unchanged cycle before unchanged rows were left out of the batch.
+        assertThat(count("SELECT count(*) FROM entitlements WHERE xmax <> '0'")).isZero();
     }
 
     /** Drift (a wrong row, a missing row, an older row) is repaired and stamped; nothing else is touched. */
