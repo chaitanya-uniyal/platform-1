@@ -93,7 +93,10 @@ plan:
 # Workers (Initiative 3a, Phase 3): `work --work.cycle-id=N`. Run the same command in more processes to add workers.
 work:
   cycle-id: 0
-  workers: 8
+  # 2 (was 8 until I3a Phase 8): on this store (PostgreSQL pinned to 2 cores) an unchanged cycle takes 17.1 s with 2
+  # workers and 15.4 s with 8, but readers' p99 rises to 3.9 ms instead of 10.7 ms (idle 1.7); unthrottled writes are
+  # no faster with 8 (27.7 vs 29.6 s). Size workers to the STORE's cores, not the job's (docs/data/i3a-phase-8-*).
+  workers: 2
   lease-ttl: 10s                # a lease not renewed by progress (a write batch) for this long can be taken over
   poll-interval: 500ms          # an idle worker asks again while others hold the remaining shards
   max-failures: 3               # a shard that failed this many times is FAILED (out of the cycle until retry-failed)
