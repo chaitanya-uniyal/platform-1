@@ -4163,6 +4163,11 @@ G = code or document read today; C = CI on GitHub.
    them the toolkit's unchanged code is at 92.76% (423/456; migration-core rose to 96.91%). The local check of the move
    ran with `-Djacoco.skip=true`, so the floor never ran. Fixed: the toolkit's branch floor is 0.92 (just below the
    measured value, the floors' rule), with the reason in its pom. Lesson: check a refactor with the coverage floors on.
+5. Read-latency probe for the old job (`pgbench -n -h localhost -U discount -d discount -f probe.sql -c 4 -j 2 -R 1000
+   -T 60 -l`): the 60 s run took over 200 s and wrote 17 MB of `pgbench: client 2 receiving ...` lines. In pgbench `-d`
+   is `--debug`, not the database (that is the last, positional argument; it defaulted to the user name, `discount`,
+   so the right database was hit by luck). The debug output inflated the numbers (idle p99 110.5 ms, schedule lag up to
+   308.6 ms); that run is discarded. Fixed: no `-d`, database name positional.
 
 ---
 

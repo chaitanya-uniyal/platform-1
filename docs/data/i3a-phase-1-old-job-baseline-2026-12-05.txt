@@ -1,0 +1,48 @@
+# Initiative 3a, Phase 1: the OLD refresh job (old-job), measured on the local stack: the baseline the pipeline replaces
+# Date: 2026-12-05, 11:26-11:43 IST. Code: e04a839 (jar built in a clean git worktree). All data SYNTHETIC.
+# Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop (8 GB VM); postgres:16-alpine (16.16). ON BATTERY
+#   (43% -> 37%, discharging), Low Power Mode off; every run under caffeinate -i. App (discount-service) stopped, so the
+#   probe below is the only other load on PostgreSQL. Write strategy OLD_ONLY, new-store-reads 0%.
+# Data: 5,000,000 usr- users, 20,000,300 orders (docs/data/i3a-phase-1-order-history-profile-2026-12-05.txt);
+#   entitlements 5,599,962 rows (+ the 599,962 lt- rows the job never touches).
+# Scripts: infra/refresh/old_job_run.sh, old_job_kill80.sh, probe.sh (committed with this file; the runs used the same
+#   scripts from a scratch directory with the jar path fixed; the committed probe.sh was smoke-checked: 5 s, 4,969 reads).
+# Read probe: pgbench, 4 clients, a fixed 1,000 point reads/s of entitlements by a random usr- key, 60 s; latency from
+#   each read's scheduled start (pgbench -R). "during" starts 20 s into the job.
+#
+# == 1. Full runs (old_job_run.sh <name>), in order: full1, then the kill test (section 2), then idle2, full2, idle3, full3
+# run    duration_ms users/s  written    skipped_newer  WAL      n_tup_upd delta  HOT delta  n_dead_tup before -> after
+# full1  144460      34611    4948945    51055          3361 MB  4948945          13         1875 -> 4937519
+# rerun  135343      36943    4948945    51055          (not measured: kill test)
+# full2  136330      36675    4948945    51055          3286 MB  4948945          61         4984522 -> 4964406
+# full3  136936      36513    4948945    51055          3219 MB  4948945          66         4964378 -> 4931235
+# Every run read 20,000,300 orders for 5,000,000 users. written + skipped = 5,000,000; skipped = the 51,055 rows the
+# profile found NEWER than the history (I2 drill events). Content changed for no row: the history reproduces the
+# stored rows (profile section 6), so each run rewrote 4,948,945 equal rows with only updated_at new.
+#
+# Table after the five runs (11:43): entitlements heap 811 MB, indexes 602 MB, total 1414 MB, n_live_tup 5,614,937,
+#   n_dead_tup 4,931,235. Before (I2 Phase 1 profile, after VACUUM FULL): heap 364 MB, indexes 168 MB, total 532 MB.
+#
+# == 2. The plan's failure: SIGKILL at 80%, then the rerun (old_job_kill80.sh)
+# START 2026-12-05 11:32:16 IST 42%; discharging
+# KILLED (SIGKILL) at 80% after 119 s, exit=137
+#   last progress: 4000000 users (34031 users/s), 16260661 orders read, 3949927 written, 50073 skipped newer, at usr-4000001
+# RERUN exit=0 after 137 s
+#   old-job starting: OldJobProperties[batchSize=1000, fetchSize=10000, progressEveryUsers=250000] (no checkpoint: this run starts from the first user)
+#   old-job: 250000 users (35642 users/s), 1832677 orders read, 214653 written, 35347 skipped newer, at usr-0250001
+#   RESULT old-job users=5000000 orders=20000300 written=4948945 skipped_newer=51055 duration_ms=135343 users_per_s=36943
+# TOTAL wall for one successful cycle: 256 s (a clean run: 135-145 s)
+# The rerun's first progress line is identical to full1's (214,653 written at usr-0250001): it started from user 1.
+# The 3,949,927 rows written before the kill were committed (1,000-row batches) and were written again.
+#
+# == 3. Read probe (ms), interleaved idle / during
+# run            reads  p50    p99    p99.9   max
+# idle1          59881  0.479  1.709  24.915  75.637
+# during_full1   59595  0.226  3.301  11.995  70.773
+# idle2          59699  0.497  3.035  38.072  135.925
+# during_full2   59649  0.233  3.693  33.859  78.516
+# idle3          59837  0.443  2.405   8.065  21.718
+# during_full3   59948  0.252  3.853  40.415  88.489
+# Reading: p99 during (3.30-3.85) is above every idle p99 (1.71-3.04), a modest, consistent effect at 1,000 reads/s.
+# p99.9 and max overlap: no claim. p50 is LOWER during the job in all three pairs; cause not measured ([UNVERIFIED]
+# guess: a busy VM keeps CPUs out of deep idle). A first idle probe ran with pgbench -d (= --debug) and is discarded.
