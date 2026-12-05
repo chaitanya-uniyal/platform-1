@@ -4144,6 +4144,11 @@ G = code or document read today; C = CI on GitHub.
 | Capacity model, extrapolated to 100 million, first bottleneck named; "adding workers makes the job fail faster" | 8 |
 | Dry-run mode compared with the old job's output; a small slice, then everyone; the old job kept as a fallback; a runbook; the runtime trend on a dashboard | 8 |
 
+**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
+1. `mvn -B -pl refresh-pipeline -am verify ...` (first build of the new module): `OrderHistorySeederIT.java:[97,25]
+   unreported exception java.sql.SQLException; must be caught or declared to be thrown`. A test method called the
+   `count` helper without `throws SQLException`. Fixed in the test.
+
 ---
 
 ## Glossary

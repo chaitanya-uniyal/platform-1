@@ -53,6 +53,7 @@
     <module>migration-core</module>
     <module>discount-service</module>
     <module>migration-toolkit</module>
+    <module>refresh-pipeline</module>
   </modules>
 
   <!-- Shared test and coverage setup (moved here from discount-service in Initiative 2, Phase 1). pluginManagement

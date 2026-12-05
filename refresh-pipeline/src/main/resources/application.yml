@@ -1,0 +1,42 @@
+# Credentials come from the environment (no defaults, no secrets in code). For local use the "local" profile
+# (application-local.yml, infra/docker-compose.yml).
+spring:
+  main:
+    web-application-type: none   # a batch tool: no HTTP server, the process ends when the command ends
+    banner-mode: off
+  application:
+    name: refresh-pipeline
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 4
+      connection-timeout: 5000
+      data-source-properties:
+        # pgjdbc, seconds. The order-history seed writes about 20 million rows in one transaction and the server
+        # answers only at the end of the COPY; still bounded, so a dead server cannot hang the tool forever.
+        socketTimeout: 900
+  # The pipeline's own tables live in schema "refresh", with their own Flyway history (refresh.flyway_schema_history).
+  # discount-service's Flyway (public.flyway_schema_history) owns entitlements and the other service tables; the two
+  # histories never see each other's migrations.
+  flyway:
+    schemas: refresh
+    locations: classpath:db/refresh
+
+logging:
+  pattern:
+    correlation: "[%X{runId:-}] "
+
+# The SYNTHETIC population whose order history `seed-orders` writes. These must be the parameters the toolkit's `seed`
+# used for known_users (the same keys and defaults as migration-toolkit's seed.*); the command checks a fingerprint of
+# known_users and refuses if they are not. as-of has no default on purpose: "today" is almost never the right one.
+seed:
+  users: 5000000
+  exponent: 1.0
+  mean-orders: 4.0
+  cancel-probability: 0.10
+  history-days: 730
+  random-seed: 20261130
+  # as-of: 2026-11-30T00:00:00Z   # required: --seed.as-of=...
+  replace: false                  # true replaces an existing order history (TRUNCATE in the same transaction)

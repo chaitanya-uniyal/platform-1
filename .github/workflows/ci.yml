@@ -68,4 +68,5 @@ jobs:
             discount-service/target/site/jacoco/
             migration-core/target/site/jacoco/
             migration-toolkit/target/site/jacoco/
+            refresh-pipeline/target/site/jacoco/
           if-no-files-found: ignore
