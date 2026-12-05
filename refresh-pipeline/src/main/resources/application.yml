@@ -40,3 +40,9 @@ seed:
   random-seed: 20261130
   # as-of: 2026-11-30T00:00:00Z   # required: --seed.as-of=...
   replace: false                  # true replaces an existing order history (TRUNCATE in the same transaction)
+
+# The OLD refresh job (Initiative 3a, Phase 1 baseline): `old-job`. Override any value: --old-job.batch-size=500
+old-job:
+  batch-size: 1000              # upserts per write transaction
+  fetch-size: 10000             # order rows per round trip of the single streaming read
+  progress-every-users: 250000

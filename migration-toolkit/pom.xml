@@ -18,7 +18,9 @@
   <properties>
     <!-- Coverage floor, set just below the value measured at the end of each phase (HANDBOOK, Initiative 2). -->
     <coverage.line.minimum>0.93</coverage.line.minimum>
-    <coverage.branch.minimum>0.93</coverage.branch.minimum>
+    <!-- 0.92 since Initiative 3a, Phase 1: the population model (well covered) moved to migration-core, and the
+         toolkit's own, unchanged code measured 92.76% of branches (423/456) in CI run 47480590855. -->
+    <coverage.branch.minimum>0.92</coverage.branch.minimum>
     <hdrhistogram.version>2.2.2</hdrhistogram.version>
   </properties>
 

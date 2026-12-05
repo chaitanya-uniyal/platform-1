@@ -4152,6 +4152,17 @@ G = code or document read today; C = CI on GitHub.
    `(eval):1: no such file or directory: docker compose -f infra/docker-compose.yml exec -T postgres psql ...`. zsh
    does not split an unquoted variable into words (bash does), so the whole string was taken as one command name. The
    seed itself ran (exit 0); its WAL volume was not measured. Later commands use a shell function instead.
+3. First run of `OldRefreshJobIT` (`mvn -B -pl refresh-pipeline -am verify -Dit.test='*IT'`): 4 errors,
+   `OldRefreshJobIT.seededPopulation:39 » PSQL ERROR: entitlements cannot be truncated under DUAL_OLD_PRIMARY:
+   PostgreSQL is still written and may serve reads`. The set-up truncated `entitlements` BEFORE resetting the write
+   strategy, so a test that had switched to DUAL_OLD_PRIMARY broke every later one. The I2 guard (V14) did its job on
+   a test database. Fixed: the set-up resets the strategy to OLD_ONLY first.
+4. Wrong assumption: "moving classes between modules changes no coverage". CI run 47480590855 (commit 4df220b)
+   failed: `Rule violated for bundle migration-toolkit: branches covered ratio is 0.92, but expected minimum is 0.93`,
+   with every test green (0 failures in all modules). The moved `SyntheticPopulation` had well-covered branches; without
+   them the toolkit's unchanged code is at 92.76% (423/456; migration-core rose to 96.91%). The local check of the move
+   ran with `-Djacoco.skip=true`, so the floor never ran. Fixed: the toolkit's branch floor is 0.92 (just below the
+   measured value, the floors' rule), with the reason in its pom. Lesson: check a refactor with the coverage floors on.
 
 ---
 
