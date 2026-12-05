@@ -94,3 +94,13 @@ END 2026-12-05 23:32:45 IST
 == 4. Verification cost on cycle 54 (after r2), 23:33 IST
   verify_sample.sql -v sample=100: 0.99 s (12 shards, 60,701 users, PASS); again 0.73 s (6 shards, 29,939 users, PASS)
   verify_cycle.sql (every user):   10.33 s (PASS)
+
+== 5. The FAILED-shard alert on the live stack, 2026-12-06 00:37-00:39 IST (infra/refresh/alert_drill.sh, jar e0091cf from a
+clean worktree, default 2 workers, an unchanged cycle; shard 5 marked FAILED by SQL: a SYNTHETIC poison shard)
+00:37:39 before: no Refresh alert
+00:38:19 work cycle 95 exit 1: shard 5 is FAILED after 3 failures: SYNTHETIC poison shard 
+  pushed: refresh_cycle_id{instance="",job="refresh_cycle"} 95 refresh_cycle_shards{instance="",job="refresh_cycle",state="failed"} 1 
+00:38:39 20 s after the exit: RefreshShardsFailed firing value=1e+00
+00:38:41 retry exit 0: retry-failed: 1 FAILED shards of cycle 95 back to PENDING
+  pushed: refresh_cycle_id{instance="",job="refresh_cycle"} 95 refresh_cycle_shards{instance="",job="refresh_cycle",state="failed"} 0 
+00:39:01 20 s after the retry: no Refresh alert
