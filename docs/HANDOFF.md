@@ -1,18 +1,26 @@
 # Handoff
 
-**Status (2026-12-05):** Initiative 1 and Initiative 2 (Phases 1-8) are done, and so are the Initiative 2 completion
-audit (section "Initiative 2 completion audit" after the I2 retrospective: 46 of 49 VERIFIED, 3 PARTIAL), the
-Initiative 2 study book (`docs/initiative-2-notes/`, 66 pages, identifier checker clean) and the Initiative 2 interview
-guide (`docs/initiative-2-interview-guide/`, 40 pages, check PASS). All pushed; CI green on 720c0fe (run 47357300945).
-**Waiting for the user's "go"** before Initiative 3a (data pipelines). Ask before the stretch modules 3b and 3c.
-Initiative 4 comes after 3a.
+**Status (2026-12-05):** Initiatives 1 and 2 are done (with their audits, study books and interview guides).
+**Initiative 3a, Phase 1 is done** (synthetic order histories and the old job, measured). **Waiting for the user's
+"go"** before Phase 2 (shard planner sized by measured cost). Ask before the stretch modules 3b and 3c. Initiative 4
+comes after 3a.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
-the "Initiative 1 completion audit"; Glossary; Open issues last). Data: `docs/data/` (`i2-phase-8-*` for this phase).
+the "Initiative 1 completion audit"; Initiative 3a sections after the "Initiative 2 completion audit"; Glossary; Open
+issues last). Data: `docs/data/` (`i3a-phase-1-*` for the latest phase).
 Study books: `docs/initiative-1-notes/` and `docs/initiative-2-notes/` (each rebuilt by its `build.sh`).
 Interview guides: `docs/initiative-1-interview-guide/` and `docs/initiative-2-interview-guide/` (each rebuilt and
 checked by its `build.sh`; no code names, every number traceable).
+
+**Initiative 3a so far** (HANDBOOK section "Initiative 3a, Phase 1", its narrative-to-phase map, data files
+`docs/data/i3a-phase-1-*`):
+- `refresh-pipeline` module (`com.platform1.discount.refresh`): commands `seed-orders`, `old-job`; Flyway schema
+  `refresh` (own history), V1 `refresh.order_history`; `compute/EntitlementRecompute` (reuse it in the pipeline);
+  `infra/refresh/` measurement scripts (`old_job_run.sh`, `old_job_kill80.sh`, `probe.sh`).
+- Moved to migration-core: `SyntheticPopulation`/`PopulationParameters`/`SyntheticUser` (package unchanged) and
+  `CountableOrders` (`FirstOrderPolicy` delegates). migration-toolkit branch floor is now 0.92 (reason in its pom).
+- Open items owned by Phase 5: the refresh rewrites unchanged rows (WAL, bloat) and does not evict Redis.
 
 **State of the code** (last full `mvn -B clean verify` at e7c5ce7 in a clean worktree, 2026-12-03: 0 failures; see the
 HANDBOOK status line for counts and coverage):
@@ -37,12 +45,15 @@ HANDBOOK status line for counts and coverage):
 <new-run-name>` (never edit a script while bash runs it; a run name must be new: event IDs are deduplicated). Drills
 start from and return to the baseline switches and restore them on failure (drills 2, 4 and 5).
 
-**Local stack** (2026-12-03): postgres (5,599,962 SYNTHETIC rows, Flyway V15; event versions up to 93,017,004: later
-events use `max(version) + 1`; snapshot 1 recorded by drill 5, kept until 2027-01-02, backs no deletion), ScyllaDB
-equal to PostgreSQL (CQL V3; final parity-scan PASS of drill 5 run-2), redis, dragonfly, kafka, prometheus, grafana running; app and toxiproxy stopped. Baseline switches:
-OLD_ONLY, new-store-reads 0% shadow off, cache-writes REDIS_ONLY. Tombstones exist for stray IDs `drill-*`,
+**Local stack** (2026-12-05): postgres (5,599,962 SYNTHETIC entitlement rows, Flyway V15; schema `refresh` V1 with
+20,000,300 SYNTHETIC orders; `entitlements` bloated to 1,414 MB by five old-job runs, autovacuum handles it; event
+versions up to 93,017,004: later events use `max(version) + 1`; snapshot 1 recorded by drill 5, kept until
+2027-01-02, backs no deletion), ScyllaDB (CQL V3; equal to PostgreSQL EXCEPT `updated_at` on about 4.9 million rows
+the old job rewrote under OLD_ONLY: run a backfill or reconcile before any I2 drill or parity scan), redis,
+dragonfly, kafka, prometheus, grafana running; app and toxiproxy stopped. Baseline switches: OLD_ONLY,
+new-store-reads 0% shadow off, cache-writes REDIS_ONLY. Tombstones exist for stray IDs `drill-*`,
 `drill8-*-stray-*` (never reuse). Never `down -v`. Do not commit the user's `.vscode/settings.json`. The laptop ran
-on battery for drills 3-4 and the final runs (recorded in the data files).
+on battery for the I3a Phase 1 measurements (recorded in the data files).
 
 **Rebuilding a book:** `build.sh` re-stamps the PDF, so its bytes change on every run; if nothing else changed,
 restore it with `git checkout -- <pdf>`. Never `pgrep -f` for a drill from a loop whose own command line contains the
@@ -52,8 +63,10 @@ same text (it matches itself and never ends).
 drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
 while a drill runs (8 GB Docker VM).
 
-**Next action:** wait for "go". On "go": read Initiative 3 (3a) in `docs/PLAN.md`, add its first phase section to the
-HANDBOOK with a `> WORK IN PROGRESS` marker, and follow the loop (announce, build, test, commit, push, CI green).
+**Next action:** wait for "go". On "go": Phase 2 of 3a (`docs/PLAN.md` "What you build" step 2): add its HANDBOOK
+section with a `> WORK IN PROGRESS` marker, and follow the loop (announce, build, test, commit, push, CI green). Input:
+the profile's section 5 (equal-count key ranges: the largest holds 64x the median's rows at 1,000 ranges; one user
+has 937,375 orders).
 
 **Run and test.**
 ```

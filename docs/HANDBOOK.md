@@ -79,7 +79,13 @@ Initiative 2 (done): migration-toolkit (command line) ── seed ──COPY, on
     switch-propagation (30 s) after the change;
     decommission-snapshot (verified file) -> decommission-delete (TRUNCATE, strategy locked at NEW_ONLY) ->
     decommission-restore (the way back) | decommission-purge (after the 30-day retention: no way back)
-  next: Initiative 3a (data pipelines)
+Initiative 3a (in progress): refresh-pipeline (command line; its own schema `refresh` and Flyway history)
+  seed-orders: 20,000,300 SYNTHETIC orders for the 5,000,000 I2 users -> refresh.order_history (fingerprint of
+    known_users first; one transaction, COPY in key order)
+  old-job (the baseline): ONE streaming read of the history -> fold per user (CountableOrders, RepeatTiers) ->
+    1,000-row upserts WHERE stored version <= history version; OLD_ONLY re-checked FOR SHARE in every batch;
+    no checkpoint, no rate limit (measured: about 140 s, 3.3 GB WAL per run; killed at 80% it restarts from user 1)
+  next: Phase 2 (shard planner sized by measured cost)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -175,12 +181,22 @@ $JAVA_HOME/bin/java -jar migration-toolkit/target/migration-toolkit-0.1.0-SNAPSH
   --toolkit.metrics.port=9465          # exit 0 = PASS; the sampler holds 9464
 docker run --rm --entrypoint promtool -v "$PWD/infra/prometheus:/etc/prometheus:ro" prom/prometheus:v3.5.0 test rules /etc/prometheus/rules_test.yml
 ```
+Refresh pipeline (Initiative 3a, Phase 1; checked 2026-12-05: seed 40.6 s, old job about 140 s). The Initiative 2
+population must be in `known_users` (seed above); the first command creates schema `refresh` (Flyway):
+```bash
+mvn -B -q -pl refresh-pipeline -am package -DskipTests
+$JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar seed-orders --spring.profiles.active=local \
+  --seed.as-of=2026-11-30T00:00:00Z          # the as-of the toolkit's seed used; --seed.replace=true to rewrite
+docker compose -f infra/docker-compose.yml exec -T postgres psql -U discount -d discount -f - < refresh-pipeline/sql/order-history-profile.sql
+$JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar old-job --spring.profiles.active=local   # OLD_ONLY only
+infra/refresh/old_job_run.sh <name>          # one run with WAL/tuple counters and a read probe; old_job_kill80.sh; probe.sh <name> <s>
+```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
 first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 MODE=steady RATE=1000 WARMUP=10s
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-12-03 21:32 IST, `mvn -B clean verify` at aef2098 in a clean git worktree, Apple M4, 10 cores, 16 GB)
+**Status** (last verified 2026-12-05 11:52 IST, `mvn -B clean verify` at da5143a in a clean git worktree, 7 min 54 s, Apple M4, 10 cores, 16 GB)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -202,7 +218,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I2 P7 Cache replacement (Redis to Dragonfly) | done: Dragonfly warmed as a replica (1,000,998 keys equal), 20% less memory per key, latency within noise at 2,000/s, staged switch by rows with dual writes and a 3.8 s warm rollback; the budget guard made server-neutral | discount-service 206 / 145 (+ 18 Python), 93.74% / 82.60%; migration-core 10 / 12, 96.10% / 97.73%; migration-toolkit 38 / 42, 94.49% / 93.22%; promtool SUCCESS; the IT suite also on Dragonfly: 137 / 0 failed / 1 skipped |
 | I2 P8 Failure drills | done: 4 drills (store killed mid-backfill, dual-write link cut + half-success, 10 corrupted rows found exactly, rollback at 1/10/50/100% + slow ScyllaDB); 6 defects found and fixed (lost acknowledged writes behind the checkpoint, half-success never healed, checker crash on an invalid row, reconcile copying corruption into PostgreSQL, nanosecond rounding, 1 s read timeout); Initiative 2 retrospective | migration-core 11 / 13; discount-service 208 / 146 (+ 18 Python), 93.82% lines / 82.75% branches; migration-toolkit 42 / 50, 94.65% / 93.07% |
 | I2 completion audit (2026-12-03, the user's request) | done: 46 of 49 plan requirements VERIFIED, 3 PARTIAL; plan steps 7 (flip with a safety window) and 8 (decommission) built (V14, V15, `decommission-*`) and run live (drill 5); 3 defects fixed (stale rollback from NEW_ONLY, deletable switch rows, a switch treated as instant) | migration-core 11 / 13, 95.29% / 95.37%; discount-service 208 / 149 (+ 18 Python), 93.78% / 82.64%; migration-toolkit 45 / 53, 94.88% / 93.43%; promtool SUCCESS |
-| Initiatives 3a, 4 (3b, 3c are stretch, ask first) | not started | – |
+| I3a P1 Synthetic order histories and the old job | done: 20,000,300 SYNTHETIC orders for the 5,000,000 I2 users (one user 937,375; 1,000 equal-count key ranges differ 64x in work); the history reproduces 4,948,945 stored rows, the other 51,055 are newer; old job (baseline) about 140 s, 3.2-3.4 GB WAL per run, killed at 80% it restarts from user 1 (256 s per cycle) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 15 / 17, 94.83% / 88.04% |
+| I3a P2-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -4128,8 +4145,6 @@ G = code or document read today; C = CI on GitHub.
 
 ## Initiative 3a, Phase 1: Synthetic users, order histories and the old job
 
-> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
-
 **Where the plan's 3a narrative is built** (the Initiative 2 audit's lesson: map every line, not only the numbered list):
 | Plan line | Phase |
 |---|---|
@@ -4144,30 +4159,215 @@ G = code or document read today; C = CI on GitHub.
 | Capacity model, extrapolated to 100 million, first bottleneck named; "adding workers makes the job fail faster" | 8 |
 | Dry-run mode compared with the old job's output; a small slice, then everyone; the old job kept as a fallback; a runbook; the runtime trend on a dashboard | 8 |
 
-**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
-1. `mvn -B -pl refresh-pipeline -am verify ...` (first build of the new module): `OrderHistorySeederIT.java:[97,25]
+### What we built
+The input of every refresh cycle, and the job the pipeline will replace. Files:
+- `refresh-pipeline/`: a new Maven module, the home of Initiative 3a. A command-line Spring Boot application like
+  migration-toolkit (`java -jar refresh-pipeline.jar <command>`, exit codes 0 ok, 1 failed, 2 bad usage, 3 refused,
+  a `runId` on every log line, JSON logs in the `prod` profile).
+- Its own tables in its own PostgreSQL schema, `refresh`, migrated by its own Flyway history
+  (`refresh.flyway_schema_history`). V1: `refresh.order_history`, one row per order.
+- `orders/OrderHistoryModel`: the SYNTHETIC orders of each Initiative 2 user, as a closed-form function of the user.
+- `orders/OrderHistorySeeder` and the `seed-orders` command: write all 20,000,300 orders in one transaction.
+- `compute/EntitlementRecompute`: folds one user's orders into the entitlement they imply. The pipeline will reuse it.
+- `oldjob/OldRefreshJob` and the `old-job` command: the OLD refresh job, the baseline.
+- `refresh-pipeline/sql/order-history-profile.sql`: a read-only report on the history. `infra/refresh/`: the old
+  job's measurement scripts (a full run with store counters, the kill at 80%, a pgbench read probe).
+- Shared code moved into `migration-core`: the population model (`SyntheticPopulation`, `PopulationParameters`,
+  `SyntheticUser`, same package) and the rule of which orders count (`CountableOrders`; `FirstOrderPolicy` in
+  discount-service now delegates to it).
+
+### Why it exists
+The plan's story starts with a job that recomputes every user's entitlement each cycle and is outgrowing its design.
+Before anything can be sharded, checkpointed or rate limited, two things must exist:
+- **The input.** A refresh reads each user's order history. The work per user is the number of rows read, so the
+  history must have the real-world shape: most users have a few orders, a few have a huge number. Without that spread,
+  Phase 2's question ("equal user counts are not equal work") never shows up.
+- **The "before".** The plan's symptoms (too long, no restart, hammers the store) belong to the old job. Building it
+  and measuring it gives every later phase something to beat, and Phase 8's dry-run needs an old output to compare with.
+
+### How it works
+**The users** are the 5,000,000 SYNTHETIC `usr-*` users of Initiative 2 (`known_users`), not a new population. Each
+user's order count comes from the same Zipf model, so the order history and the stored entitlements describe the same
+people.
+
+**The orders of one user** (n orders placed, c of them cancelled, both from `SyntheticUser`):
+```
+order i (1..n) is CANCELLED  iff  floor(i*c/n) > floor((i-1)*c/n)     exactly c cancellations, spread evenly
+state_version(i) = i + floor(i*c/n)                                   +1 per placement, +1 more per cancellation
+placed_at(i)     = registeredAt + (updatedAt - registeredAt) * i / n  the last order at the user's last activity
+```
+In plain words: walk through the orders one by one. Every order is one state change (the placement), and a cancelled
+one is a second change right after it. The counter after the last order is n + c, which is exactly the version the
+Initiative 2 seed stored. Because every value is a formula of (user, i), any user can be regenerated alone and checked.
+
+**The table** `refresh.order_history (user_id, order_seq, status, placed_at, state_version)`, primary key
+(user_id, order_seq). A user's orders sit together in the index, so a key range of users is one index range scan.
+`state_version` is "the user's version right after this order's latest change"; the largest one is the version of the
+entitlement the history implies.
+
+**The seed** (`seed-orders --seed.as-of=...`), on one connection, in one transaction:
+1. Refuse if the tables are missing.
+2. Take a transaction-scoped advisory lock, so two seeds cannot run at once.
+3. **Fingerprint check.** `known_users` must hold this population: the right number of `usr-` rows, and 100 sampled
+   users (the heaviest ranks, the last, evenly spaced ones) registered at exactly the time the model says. A history
+   built from other parameters would describe users who do not exist.
+4. Refuse if a history exists, or with `--seed.replace=true` empty the table with TRUNCATE (transactional, frees the
+   space at once; a DELETE would leave 20 million dead rows).
+5. COPY the rows in primary-key order, so each index insert lands on the right-most page (like an append).
+6. Commit, then VACUUM ANALYZE (planner statistics for the range scans to come).
+
+**The recompute** (`EntitlementRecompute`): for one user, count the orders that count (`CountableOrders`: PLACED and
+REFUNDED do, CANCELLED does not), take the highest `state_version`, and map the count to eligibility (0 = eligible) and
+tier (`RepeatTiers`). The same two shared classes decide the event path's answer, so both paths cannot disagree.
+
+**The old job** (`old-job`), deliberately naive in the plan's three ways:
+```
+one query: SELECT user_id, status, state_version FROM refresh.order_history ORDER BY user_id, order_seq
+  streamed (cursor, 10,000 rows per round trip) ──► fold rows into one user at a time ──► batch of 1,000 upserts
+  each batch = one transaction:  SELECT strategy ... FOR SHARE  (must be OLD_ONLY)  ──► upserts ──► COMMIT
+  no checkpoint (progress only in the log), no rate limit, one thread
+```
+It is correct otherwise:
+- **Version guard.** `INSERT ... ON CONFLICT (user_id) DO UPDATE ... WHERE entitlements.version <= EXCLUDED.version`.
+  A stored row with a HIGHER version was written by an order event after the history was taken; it is kept. An equal
+  version is rewritten (same history, possibly new rules).
+- **Write-strategy guard.** It writes PostgreSQL only, so it runs only under `OLD_ONLY`. The check is repeated inside
+  every batch transaction with `FOR SHARE`: an operator's switch to a dual strategy waits for that one batch to commit,
+  and the next batch sees the new value and stops. No batch is ever written to PostgreSQL alone after the switch.
+- **One run at a time.** A session advisory lock, released when the job's connection closes (also when it is killed).
+
+### Decisions and alternatives we rejected
+| Decision | Why | Rejected |
+|---|---|---|
+| Reuse the 5,000,000 I2 users; generate orders from the same model | The history then reproduces the stored entitlements exactly (measured: 4,948,945 equal, 0 contradictions), so Phase 8's dry-run comparison is exact, and 5 million is the plan's "designed for" scale | A new, larger population (no link to the stored rows; nothing to compare against) |
+| Move the population model to migration-core, same package | refresh-pipeline needs the same users; migration-toolkit is an executable jar no module can depend on; same package = no import changes | Copying the model (two copies drift); depending on the toolkit jar |
+| `CountableOrders` in migration-core, `FirstOrderPolicy` delegates | The batch path and the event path must count orders the same way; same pattern as `RepeatTiers` (I2) | Duplicating the rule in the pipeline |
+| Own schema `refresh` with its own Flyway history | The pipeline owns its tables (history now, shard plan and leases later) without touching discount-service's migration history; schema changes still only through versioned migrations | Adding the tables to discount-service's migrations (the service would own tables it never uses) |
+| The order history lives in the discount database, owned by the pipeline | There is no order service; in production this is a replica or a warehouse export owned by the order team | A second database container (more memory on the 8 GB Docker VM, nothing learned) |
+| No `linked` flag; no refunds and no guest orders in the data | An unlinked guest order has no user_id (linking puts it into a user's history, ADR 0001); the I2 population has no refunds, and adding them would break the exact match with the stored rows. The schema and the rule accept REFUNDED, and unit tests cover it | Inventing refunds (the comparison with the stored rows would no longer be exact) |
+| `--seed.as-of` required, fingerprint of `known_users` | The history must belong to the users that exist; the toolkit's default (today) is almost never right here. Shown live: a wrong as-of was refused | A default as-of (silently wrong history) |
+| One transaction and TRUNCATE for the seed | All or nothing; a failed seed leaves the old history; TRUNCATE frees space at once (I2 Phase 1 lesson) | Batches of commits (half a history after a crash); DELETE (doubles the table) |
+| Build the old job in Phase 1 | The plan's symptoms need a real "before"; the dry-run (Phase 8) needs its output; the plan keeps it as a fallback | Describing the symptoms without reproducing them |
+| Old job: naive only where the plan says, correct elsewhere (version guard, strategy guard, lock) | The plan's flaws are speed, restart and load, not wrong data; a baseline that corrupts rows would prove nothing about the pipeline | A job without the version guard (it would overwrite the 51,055 newer rows) |
+| Strategy re-checked `FOR SHARE` in every batch | A switch mid-run waits at most one batch; the next batch stops the job | Checking once at start (a switch during a 2-minute run would leave ScyllaDB behind); holding a lock for the whole run (blocks the operator for minutes) |
+| pgbench (inside the postgres container) as the read probe | Ships with PostgreSQL, fixed-rate (open model) with per-request latencies; no new dependency | Running the app plus k6 (more moving parts; the question is the store, not the service) |
+| `CommandRunner`/`PipelineCommand` duplicated from the toolkit (about 70 lines) | migration-core is a plain library without Spring components; a shared "cli" module for 70 lines is more structure than it saves | A new shared module |
+
+No new third-party dependency: Flyway, pgjdbc, Spring Boot and Testcontainers are all already in the build.
+
+### Wrong assumptions and what actually happened
+- **"Moving classes between modules changes no coverage."** CI run 47480590855 (commit 4df220b) failed with every
+  test green: `Rule violated for bundle migration-toolkit: branches covered ratio is 0.92, but expected minimum is
+  0.93`. The moved model had well-covered branches. The toolkit's unchanged code is at 92.76% (423/456); migration-core
+  rose to 96.91%. My local check of the move had run with `-Djacoco.skip=true`, so the floor never ran. Fixed: the
+  toolkit's branch floor is 0.92 (just below the measured value), with the reason in its pom. Lesson: check a refactor
+  with the coverage floors on.
+- **"The old job's cost to the store is slower reads."** It is mostly something else. Read p99 rose modestly
+  (section Measurements), but every run rewrote 4.9 million rows whose content did not change (only `updated_at`),
+  wrote 3.2-3.4 GB of WAL, left about 4.9 million dead rows, and almost none of the updates were HOT. After five runs
+  the table and its indexes were 2.7 times their size (532 MB to 1,414 MB). The load is in the write volume and the
+  bloat it leaves, which every replica and backup also pays for.
+- **"Rewriting equal rows is harmless."** Under OLD_ONLY, `updated_at` changes in PostgreSQL only, and the I2 parity
+  checker compares `updated_at`: after these runs ScyllaDB no longer equals PostgreSQL on about 4.9 million rows (all
+  `updated_at`). Expected under OLD_ONLY (ScyllaDB is not written) and reversible (backfill or reconcile), but it shows
+  that a refresh that writes unchanged rows costs a write in every store it feeds. Input for Phase 5 (idempotent writes).
+
+### Errors and problems faced
+1. First build of the new module (`mvn -B -pl refresh-pipeline -am verify ...`): `OrderHistorySeederIT.java:[97,25]
    unreported exception java.sql.SQLException; must be caught or declared to be thrown`. A test method called the
    `count` helper without `throws SQLException`. Fixed in the test.
 2. Measuring the WAL written by the live seed: `PSQL="docker compose ... psql ..."; L0=$($PSQL -c ...)` printed
    `(eval):1: no such file or directory: docker compose -f infra/docker-compose.yml exec -T postgres psql ...`. zsh
    does not split an unquoted variable into words (bash does), so the whole string was taken as one command name. The
-   seed itself ran (exit 0); its WAL volume was not measured. Later commands use a shell function instead.
-3. First run of `OldRefreshJobIT` (`mvn -B -pl refresh-pipeline -am verify -Dit.test='*IT'`): 4 errors,
-   `OldRefreshJobIT.seededPopulation:39 » PSQL ERROR: entitlements cannot be truncated under DUAL_OLD_PRIMARY:
-   PostgreSQL is still written and may serve reads`. The set-up truncated `entitlements` BEFORE resetting the write
-   strategy, so a test that had switched to DUAL_OLD_PRIMARY broke every later one. The I2 guard (V14) did its job on
-   a test database. Fixed: the set-up resets the strategy to OLD_ONLY first.
-4. Wrong assumption: "moving classes between modules changes no coverage". CI run 47480590855 (commit 4df220b)
-   failed: `Rule violated for bundle migration-toolkit: branches covered ratio is 0.92, but expected minimum is 0.93`,
-   with every test green (0 failures in all modules). The moved `SyntheticPopulation` had well-covered branches; without
-   them the toolkit's unchanged code is at 92.76% (423/456; migration-core rose to 96.91%). The local check of the move
-   ran with `-Djacoco.skip=true`, so the floor never ran. Fixed: the toolkit's branch floor is 0.92 (just below the
-   measured value, the floors' rule), with the reason in its pom. Lesson: check a refactor with the coverage floors on.
-5. Read-latency probe for the old job (`pgbench -n -h localhost -U discount -d discount -f probe.sql -c 4 -j 2 -R 1000
-   -T 60 -l`): the 60 s run took over 200 s and wrote 17 MB of `pgbench: client 2 receiving ...` lines. In pgbench `-d`
-   is `--debug`, not the database (that is the last, positional argument; it defaulted to the user name, `discount`,
-   so the right database was hit by luck). The debug output inflated the numbers (idle p99 110.5 ms, schedule lag up to
-   308.6 ms); that run is discarded. Fixed: no `-d`, database name positional.
+   seed ran (exit 0); its WAL volume was not measured. Later commands use a shell function.
+3. First run of `OldRefreshJobIT`: 4 errors, `OldRefreshJobIT.seededPopulation:39 » PSQL ERROR: entitlements cannot be
+   truncated under DUAL_OLD_PRIMARY: PostgreSQL is still written and may serve reads`. The set-up truncated
+   `entitlements` before resetting the write strategy, so one test that switched to DUAL_OLD_PRIMARY broke every later
+   one. The I2 guard (V14) did its job. Fixed: the set-up resets the strategy first.
+4. CI coverage floor on migration-toolkit (see Wrong assumptions).
+5. The first read probe (`pgbench -n -h localhost -U discount -d discount -f probe.sql -c 4 -j 2 -R 1000 -T 60 -l`)
+   took over 200 s for 60 s and wrote 17 MB of `pgbench: client 2 receiving ...`. In pgbench `-d` is `--debug`; the
+   database is the last, positional argument (it defaulted to the user name, `discount`, so the right database was hit
+   by luck). Its numbers (idle p99 110.5 ms, schedule lag up to 308.6 ms) are discarded. Fixed in `probe.sh`.
+
+### Failure experiments
+**The plan's failure, reproduced: a run that dies at 80% restarts from zero** (`infra/refresh/old_job_kill80.sh`,
+data file below). The old job was killed with SIGKILL when its log reported 4,000,000 of 5,000,000 users (119 s in).
+The rerun's first progress line was identical to the first run's (214,653 written at `usr-0250001`): it started from
+user 1, and took 137 s. One successful cycle cost 256 s instead of about 140 s; the 3,949,927 rows written before the
+kill were committed and written again. Before: no checkpoint. After: Phase 4's checkpoint table.
+
+**Guards on real data.** `seed-orders` without `--seed.as-of`: exit 2. With a wrong as-of
+(`2026-12-01T00:00:00Z`): exit 3, `known_users is not this population: usr-3305345 registered at
+2025-07-21T14:19:35.642Z, the model says ...`, nothing written.
+
+**Tested, not run live:** a strategy switch in the middle of a run stops the job after exactly the batches before it
+(400 rows with 100-row batches, `OldRefreshJobIT`); a newer stored row is kept, older, missing and wrong ones are
+repaired; a second run while one holds the lock is refused.
+
+### Measurements
+All on Apple M4 (10 cores), 16 GB, Docker Desktop (8 GB VM), postgres:16-alpine, on battery (46% to 37%), Low Power
+Mode off, 2026-12-05. Data files: `docs/data/i3a-phase-1-order-history-profile-2026-12-05.txt`,
+`docs/data/i3a-phase-1-old-job-baseline-2026-12-05.txt`.
+
+| What | Result |
+|---|---|
+| Seed: 20,000,300 orders for 5,000,000 users (jar 4df220b) | COPY 37.7 s (529,963 rows/s), VACUUM ANALYZE 1.9 s, 40.6 s wall |
+| Order history size | 1,925 MB (heap 1,323, indexes 602), 100.9 bytes per row |
+| Orders per user | p50 2, p90 3, p99 20, p99.9 188, max 937,375 (`usr-0000001`, 4.69% of all rows) |
+| Concentration | the top 1% of users hold 53.67% of the rows; the top 0.001% (50 users) hold 21.09% |
+| Users split by key into N ranges of equal user count, largest range / median range | N=16: 1.74; N=100: 6.45; N=1,000: 64.04 |
+| History vs stored entitlements | 4,948,945 equal; 51,055 stored rows NEWER (I2 drill events); 0 older, 0 same version with other content |
+| Old job, 4 full runs (jar e04a839) | 144.5, 135.3, 136.3, 136.9 s (34,611-36,943 users/s); each wrote 4,948,945 rows and kept 51,055 |
+| WAL per run | 3,361, 3,286, 3,219 MB |
+| HOT updates per run | 13, 61, 66 of 4,948,945 |
+| `entitlements` after five runs | 1,414 MB (heap 811, indexes 602); before: 532 MB (heap 364, indexes 168) |
+| Read probe, 1,000 point reads/s, p99 idle (3 runs) | 1.709, 3.035, 2.405 ms |
+| Same, during the old job (3 runs, interleaved) | 3.301, 3.693, 3.853 ms |
+| Kill at 80%, then rerun | 119 s lost, rerun 137 s, 256 s for one successful cycle |
+
+Reading the numbers:
+- The equal-count ranges are the Phase 2 problem in one line. With 1,000 ranges, one range holds 64 times the median's
+  work, because one user (`usr-0000001`) alone is 937,375 rows. No key range can be smaller than one user.
+- The old job runs at about 36,000 users/s. Linear scaling would give about 46 minutes for 100 million users; that is
+  an extrapolation, not a measurement, and Phase 8 does the capacity model properly.
+- p50 was LOWER during the job in all three pairs (about 0.23 ms against 0.44-0.50 ms). Cause not measured
+  ([UNVERIFIED] guess: a busy VM keeps its CPUs out of deep idle). p99.9 and max overlap between idle and job runs: no
+  claim. Why HOT updates stay rare even after autovacuum ran is [UNVERIFIED] (the guess, full pages after I2's VACUUM
+  FULL with fillfactor 100, was not tested).
+
+### Where it differs from production
+- The order history is a SYNTHETIC table in the service's own database. In production it is the order team's data
+  (a replica or a warehouse export) with its own load, lag and schema changes.
+- It was written in key order, so each user's orders sit on neighbouring pages. A real orders table grows in time
+  order, so one user's orders are spread over the whole table; a range scan by user would touch far more pages.
+- No refunds and no guest orders in the data (the rules cover them; the data does not exercise them).
+- The read probe is 1,000 point reads/s from inside the database container, with the app stopped. Production read
+  traffic is larger, goes through the service and its cache, and the store has other writers.
+- One laptop, on battery; one PostgreSQL with default settings (fillfactor 100, default autovacuum). The numbers show
+  the mechanism, not production capacity.
+- After this phase, the local ScyllaDB differs from PostgreSQL in `updated_at` on about 4.9 million rows (expected
+  under OLD_ONLY; a backfill or reconcile restores equality).
+
+### Defend it
+- **Why not just generate random order counts?** The work per user is the rows read, and real activity is skewed.
+  Here the top 1% of users hold 53.67% of the rows and one user holds 937,375. That skew is what makes shard sizing
+  hard, so the data must have it.
+- **How do you know the history is right?** Two ways. Unit test: every user's history implies exactly the seeded
+  entitlement. Live: 4,948,945 of 5,000,000 stored rows are equal to the history's answer, and the other 51,055 are
+  newer (written by events later), never older and never different at the same version.
+- **What is wrong with the old job?** Three things, all measured: one thread and one pass (about 140 s now, linear in
+  users); no checkpoint (killed at 80%, it restarted from the first user, 256 s for one cycle); no rate limit and
+  rewriting unchanged rows (3.2-3.4 GB of WAL per run, about 4.9 million dead rows, the table grew to 2.7 times its
+  size, read p99 3.3-3.9 ms during the job against 1.7-3.0 ms idle).
+- **Why does a stored row with a higher version win over the history?** The version counts order state changes. A
+  higher stored version means an order event arrived after the history was read; overwriting it would undo that
+  event. Equal versions are rewritten, which lets a refresh apply new rules.
+- **What if someone switches the write strategy while the job runs?** Each batch transaction re-reads the strategy
+  with `FOR SHARE`. The switch waits for that batch, and the next batch sees it and stops the job. Tested: exactly the
+  batches before the switch were written.
+- **Why a fingerprint before seeding?** A history must belong to the users in the database. Checking the count and
+  100 registration times costs milliseconds and caught a wrong `as-of` live.
 
 ---
 
@@ -4233,6 +4433,7 @@ G = code or document read today; C = CI on GitHub.
 | Hikari | The JDBC connection pool (max 10 connections here) |
 | Hinted handoff | A coordinator keeps writes for a down replica and replays them when it returns; narrows the stale window but guarantees nothing |
 | Hot key / hot partition | A key (or the partition holding it) that gets far more traffic than average, so one node, shard or cache slot does a disproportionate share of the work |
+| HOT update (heap-only tuple) | A PostgreSQL UPDATE that writes the new row version on the same page and changes no indexed column, so no index entry is added. Needs free space on that page; when it fails, every index gets a new entry too (I3a Phase 1: 13-66 of 4.9 million old-job updates were HOT) |
 | Idempotency key | A client-chosen ID for a request, so retries can be recognised |
 | Idempotent | Doing it twice has the same effect as doing it once |
 | Intent to treat | Count everyone who was assigned, whatever happened afterwards, so failures cannot change who is in an arm |
@@ -4261,6 +4462,7 @@ G = code or document read today; C = CI on GitHub.
 | Negative caching | Caching "this does not exist" so repeated misses skip the database |
 | Noise floor | How much the same build varies from run to run; a difference smaller than that is not evidence |
 | Offset (Kafka) | A consumer's position in a partition; committing it means "done up to here" |
+| Old job | Initiative 3a's baseline refresh (`old-job`): one pass, one thread, no checkpoint, no rate limit; correct (version and strategy guards). The pipeline must beat it, and the plan keeps it as a fallback |
 | Open model (load test) | Requests start at a fixed rate whatever the server does, like independent real users |
 | p-value | How likely a difference at least this large would be if there were really no difference |
 | p50 / p95 / p99 | Latency that 50% / 95% / 99% of requests are faster than |
@@ -4269,6 +4471,7 @@ G = code or document read today; C = CI on GitHub.
 | Partition key | The part of a CQL primary key that is hashed to choose the replicas; all rows with the same partition key live together |
 | Permutation by multiplication | `k -> k * P mod N` visits every number from 0 to N-1 exactly once when P and N share no factor; used to scatter hot users over the ID space |
 | Poison pill | A message that can never be processed and blocks its partition if not handled |
+| Population fingerprint | A cheap check that a table holds the population a tool assumes: the row count plus the exact values of a few sampled rows (I3a Phase 1: 100 registration times in `known_users`) |
 | Power | The chance a test detects a real effect of a given size (0.92 here for 10.0% vs 11.5% at 10,000 per arm) |
 | Problem details (RFC 7807) | A standard JSON error body: `type`, `title`, `status`, `detail` |
 | promtool | Prometheus's command-line checker: validates the configuration and runs unit tests of recording and alerting rules against synthetic series |
@@ -4315,6 +4518,7 @@ G = code or document read today; C = CI on GitHub.
 | Upsert / `ON CONFLICT` | Insert, or update if the key exists, in one statement |
 | Variant / arm | One version of the experience in an experiment (control is the unchanged one) |
 | Version guard | Apply a change only if its version is newer than the stored one |
+| WAL (write-ahead log) | PostgreSQL writes every change to its log before the data files; replicas, backups and crash recovery all read it, so WAL volume is a direct measure of how much a job makes the store write (I3a Phase 1: 3.2-3.4 GB per old-job run) |
 | Write skew | Two transactions each check a rule against the other's old value and both commit, together breaking it (NEW_ONLY plus reads below 100%). Prevented here by reading the other row `FOR SHARE` (I2 Phase 6) |
 | Workload characterisation | Measuring access patterns (query shapes, read/write ratio, key distribution, value size) before choosing a store |
 | Zipf distribution | A skewed distribution where the k-th most popular item gets a share proportional to 1/k^s; a few users are very hot |
@@ -4362,3 +4566,8 @@ G = code or document read today; C = CI on GitHub.
 | Under +500 ms ScyllaDB latency the old read path collapsed far beyond the expected concurrency (k6 p99 18.9 s, 223/s); with the 50 ms timeout p99 is about 3x the timeout (149 ms) | Both causes [UNVERIFIED] (thread dumps under the fault would show where requests wait); a circuit breaker on ScyllaDB reads stays an option | I2 Phase 8 |
 | `entitlement_store_new_connected` means "has a session", not "can reach ScyllaDB" (it stayed 1 for a 120 s outage) | A dashboard reader can be misled; the failed-writes and outbox panels show an outage. A reachability probe would be clearer | I2 Phase 8 |
 | `backfill.durability-window` (15 s) is tied to ScyllaDB's `commitlog_sync_period_in_ms` (10 s) | A changed sync period needs a changed window; nothing checks the two together | I2 Phase 8 |
+| A refresh rewrites rows whose content did not change (old job: 4,948,945 equal rows per run, only `updated_at` new) | 3.2-3.4 GB of WAL per run, about 4.9 million dead rows, `entitlements` 532 MB -> 1,414 MB on the local stack; under a dual strategy every such row would also be a ScyllaDB write | I3a Phase 1 -> Phase 5 (idempotent writes) |
+| The old job does not evict the Redis entry of a row it changes | A changed entitlement is served stale from the cache until its TTL. No row changed content in the measured runs, so nothing was stale; the pipeline must evict (or decide why not) | I3a Phase 1 -> Phase 5 |
+| Local ScyllaDB differs from PostgreSQL in `updated_at` on about 4.9 million rows after the old-job runs | Expected under OLD_ONLY (ScyllaDB is not written). An I2 drill or a parity scan now needs a backfill or reconcile first | I3a Phase 1 (local stack) |
+| Why HOT updates stay rare (13-66 of 4.9 million per run) even after autovacuum ran | [UNVERIFIED]; the guess (full pages: fillfactor 100 after I2's VACUUM FULL) was not tested | I3a Phase 1 |
+| Read p50 was lower while the old job ran (about 0.23 ms against 0.44-0.50 ms idle, 3 pairs) | Cause [UNVERIFIED] (guess: a busy VM keeps its CPUs out of deep idle); does not change the p99 reading | I3a Phase 1 |

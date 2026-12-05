@@ -18,8 +18,8 @@
 
   <properties>
     <!-- Coverage floor, set just below the value measured at the end of each phase (HANDBOOK, Initiative 3a). -->
-    <coverage.line.minimum>0.90</coverage.line.minimum>
-    <coverage.branch.minimum>0.85</coverage.branch.minimum>
+    <coverage.line.minimum>0.94</coverage.line.minimum>
+    <coverage.branch.minimum>0.88</coverage.branch.minimum>
   </properties>
 
   <dependencies>
