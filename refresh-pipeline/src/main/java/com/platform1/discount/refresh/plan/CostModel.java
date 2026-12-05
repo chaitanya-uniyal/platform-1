@@ -19,8 +19,12 @@ public record CostModel(long modelId, double perRangeMicros, double perUserMicro
         return perUserMicros + perOrderMicros * orders;
     }
 
-    /** The estimated cost of a range of users. */
+    /**
+     * The estimated cost of a range of users, never below 0. The per-range part is small against run-to-run noise and
+     * a fit can make it negative (I3a Phase 2: +15,957 us in one calibration, -899 us in the next); an estimate below
+     * zero means nothing and would break the shards table's CHECK for an empty range.
+     */
     public double rangeCost(long users, long orders) {
-        return perRangeMicros + perUserMicros * users + perOrderMicros * orders;
+        return Math.max(0, perRangeMicros + perUserMicros * users + perOrderMicros * orders);
     }
 }

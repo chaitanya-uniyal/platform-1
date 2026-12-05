@@ -16,6 +16,13 @@ class CostModelAndSummaryTest {
     }
 
     @Test
+    void aNegativeFittedInterceptNeverGivesANegativeEstimate() {
+        CostModel m = new CostModel(2, -899, 27, 0.39);
+        assertThat(m.rangeCost(0, 0)).isZero();
+        assertThat(m.rangeCost(100, 0)).isEqualTo(-899 + 2_700);
+    }
+
+    @Test
     void nonPositiveOrNonFiniteCoefficientsAreRefused() {
         assertThatThrownBy(() -> new CostModel(1, 0, 0, 1)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new CostModel(1, 0, 1, -1)).isInstanceOf(IllegalArgumentException.class);

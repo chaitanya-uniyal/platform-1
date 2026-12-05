@@ -4390,6 +4390,13 @@ Reading the numbers:
    per-range intercept, and no fit can tell a fixed cost per range from a cost per user then. The solver refused it
    (as designed). Fixed: the evenly spaced samples cycle through 1, 2 and 4 merged candidates, so user counts differ.
    The second failure (`aFitWithANonPositiveCoefficientIsRejectedAndNotStored:72`, wrong exception) had the same cause.
+4. Wrong assumption (Phase 1's reading of its own profile): "1,000 equal-count ranges differ 64x in rows, so 64x in
+   work". The live calibrations (models 1 and 2, `calibrate`, jar e764799) measured about 27 us per USER (mostly the
+   entitlement write) and only 0.32-0.39 us per ORDER row. The heaviest user's 937,375 orders cost about 0.33 s; a
+   64-shard range of about 78,000 users costs about 2.2 s. Rows are not the cost here; the write per user is.
+5. The fitted per-range cost is noise: +15,957 us (model 1), -899 us (model 2). A negative intercept would give an
+   empty range a negative estimate, which `shards.est_cost_us >= 0` refuses. Fixed before planning: `rangeCost` is
+   clamped at 0 (test `aNegativeFittedInterceptNeverGivesANegativeEstimate`).
 
 ---
 
