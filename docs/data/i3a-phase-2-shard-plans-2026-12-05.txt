@@ -1,0 +1,114 @@
+# Initiative 3a, Phase 2: calibration, shard plans and their measured cost on the 5,000,000 SYNTHETIC users
+# Date: 2026-12-05, 12:18-12:35 IST. Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop (8 GB VM);
+#   postgres:16-alpine (16.16); on AC power (charging, 40% -> 47%), Low Power Mode off, runs under caffeinate -i.
+#   App stopped; write strategy OLD_ONLY. Data: 5,000,000 users, 20,000,300 orders (Phase 1 data file).
+# Code: calibrations with the jar of e764799; plans and measure-plan with 9b8456c (only change: rangeCost clamped at
+#   0, which does not affect these plans). Jars built in a clean git worktree.
+# Commands (java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar <command> --spring.profiles.active=local):
+#   calibrate                                   (twice: models 1 and 2; defaults 1000 candidates, 48 samples, 4 heavy, 3 warm-up)
+#   plan --plan.strategy=COST|EQUAL_USERS --plan.shards=64|1000      (cycles 1-4, all with model 2)
+#   measure-plan --plan.cycle-id=N              (one process, shards in order; 64-shard plans twice, interleaved 2,1,2,1)
+# Writes are real and idempotent (version guard): every run rewrote the same rows (updated_at only).
+#
+# == 1. Calibrations
+# RESULT calibrate model_id=2 per_range_us=-899.4 per_user_us=26.981 per_order_us=0.3882 r2=0.9402 samples=51
+# RESULT calibrate model_id=1 per_range_us=15956.7 per_user_us=26.262 per_order_us=0.3157 r2=0.9306 samples=51
+#   wall: real 37.61
+#   wall: real 35.64
+# Model 2 (used by every plan), its 51 samples (total_us = read + recompute + write + commit of the range):
+#   SAMPLE range=1 users=5000 orders=951886 total_us=465730 write_us=83940
+#   SAMPLE range=21 users=10000 orders=29132 total_us=161481 write_us=148381
+#   SAMPLE range=42 users=20000 orders=61992 total_us=491972 write_us=457522
+#   SAMPLE range=63 users=5000 orders=16280 total_us=143352 write_us=129265
+#   SAMPLE range=84 users=10000 orders=29934 total_us=267413 write_us=246833
+#   SAMPLE range=105 users=20000 orders=59036 total_us=537736 write_us=505604
+#   SAMPLE range=126 users=5000 orders=14238 total_us=136372 write_us=125684
+#   SAMPLE range=146 users=10000 orders=27857 total_us=282977 write_us=263016
+#   SAMPLE range=167 users=20000 orders=61089 total_us=550185 write_us=510531
+#   SAMPLE range=188 users=5000 orders=16132 total_us=130876 write_us=118834
+#   SAMPLE range=209 users=10000 orders=29874 total_us=255969 write_us=238197
+#   SAMPLE range=230 users=20000 orders=64373 total_us=531984 write_us=487899
+#   SAMPLE range=237 users=5000 orders=326756 total_us=285263 write_us=137869
+#   SAMPLE range=251 users=5000 orders=14577 total_us=142680 write_us=129527
+#   SAMPLE range=271 users=10000 orders=86786 total_us=322242 write_us=270505
+#   SAMPLE range=292 users=20000 orders=59290 total_us=563254 write_us=526331
+#   SAMPLE range=313 users=5000 orders=13657 total_us=138427 write_us=128262
+#   SAMPLE range=334 users=10000 orders=30244 total_us=264942 write_us=243576
+#   SAMPLE range=355 users=20000 orders=63713 total_us=541573 write_us=500969
+#   SAMPLE range=376 users=5000 orders=16541 total_us=168548 write_us=157474
+#   SAMPLE range=396 users=10000 orders=55248 total_us=283888 write_us=253630
+#   SAMPLE range=417 users=20000 orders=130564 total_us=741455 write_us=654933
+#   SAMPLE range=438 users=5000 orders=13403 total_us=165937 write_us=155733
+#   SAMPLE range=459 users=10000 orders=28194 total_us=306780 write_us=276971
+#   SAMPLE range=480 users=20000 orders=62466 total_us=580900 write_us=538292
+#   SAMPLE range=501 users=5000 orders=16027 total_us=138498 write_us=126066
+#   SAMPLE range=521 users=10000 orders=30875 total_us=269046 write_us=248176
+#   SAMPLE range=542 users=20000 orders=89785 total_us=540540 write_us=484803
+#   SAMPLE range=563 users=5000 orders=107462 total_us=182996 write_us=126183
+#   SAMPLE range=584 users=10000 orders=27980 total_us=256573 write_us=238685
+#   SAMPLE range=605 users=20000 orders=60018 total_us=525731 write_us=491441
+#   SAMPLE range=619 users=5000 orders=483004 total_us=323790 write_us=128810
+#   SAMPLE range=626 users=5000 orders=16480 total_us=139375 write_us=127905
+#   SAMPLE range=646 users=10000 orders=30367 total_us=247845 write_us=227386
+#   SAMPLE range=667 users=20000 orders=59437 total_us=513972 write_us=475537
+#   SAMPLE range=688 users=5000 orders=14394 total_us=128056 write_us=118207
+#   SAMPLE range=709 users=10000 orders=161422 total_us=484723 write_us=406635
+#   SAMPLE range=730 users=20000 orders=59296 total_us=631095 write_us=586637
+#   SAMPLE range=751 users=5000 orders=13674 total_us=139372 write_us=128777
+#   SAMPLE range=771 users=10000 orders=29707 total_us=268112 write_us=248392
+#   SAMPLE range=792 users=20000 orders=58714 total_us=609647 write_us=563046
+#   SAMPLE range=813 users=5000 orders=14040 total_us=145404 write_us=136468
+#   SAMPLE range=834 users=10000 orders=31113 total_us=285068 write_us=261759
+#   SAMPLE range=855 users=5000 orders=248636 total_us=249330 write_us=140171
+#   SAMPLE range=855 users=20000 orders=292581 total_us=614633 write_us=500997
+#   SAMPLE range=876 users=5000 orders=13283 total_us=126753 write_us=120659
+#   SAMPLE range=896 users=10000 orders=29473 total_us=275723 write_us=251025
+#   SAMPLE range=917 users=20000 orders=63044 total_us=525352 write_us=482574
+#   SAMPLE range=938 users=5000 orders=14438 total_us=128510 write_us=117625
+#   SAMPLE range=959 users=10000 orders=30644 total_us=291195 write_us=266040
+#   SAMPLE range=980 users=20000 orders=59717 total_us=641478 write_us=594179
+# Reading: about 27 us per user (mostly the entitlement write) and 0.32-0.39 us per order row. The per-range term is
+# noise (+15,957 / -899 us). Model 2 predicts a full pass at 5,000,000 x 26.98 + 20,000,300 x 0.388 us = 142.6 s;
+# the old job measured 135-145 s (Phase 1).
+#
+# == 2. Plans (planning reads per-user counts: GROUP BY over the 20,000,300 rows)
+# RESULT plan cycle_id=3 strategy=EQUAL_USERS model_id=2 users=5000000 orders=20000300 target=5000 est_ms shards=1000 min=139 median=140 max=504 max/median=3.60 single_user_shards=0 est_total_ms=141770 plan_ms=16257
+# single-user shard 1: [null, usr-0000002) orders=937375 est_ms=363
+# single-user shard 619: [usr-3090172, usr-3090173) orders=468687 est_ms=181
+# RESULT plan cycle_id=4 strategy=COST model_id=2 users=5000000 orders=20000300 target=142669 est_ms shards=1000 min=73 median=142 max=363 max/median=2.56 single_user_shards=2 est_total_ms=141770 plan_ms=15701
+# RESULT plan cycle_id=1 strategy=COST model_id=2 users=5000000 orders=20000300 target=2229204 est_ms shards=65 min=11 median=2228 max=2228 max/median=1.00 single_user_shards=0 est_total_ms=142611 plan_ms=16083
+# RESULT plan cycle_id=2 strategy=EQUAL_USERS model_id=2 users=5000000 orders=20000300 target=78125 est_ms shards=64 min=2202 median=2212 max=2576 max/median=1.16 single_user_shards=0 est_total_ms=142612 plan_ms=15974
+#
+# == 3. measure-plan results (RESULT lines as printed; W-worker numbers are an LPT SIMULATION from measured shard times)
+# -- measure_2_a
+# RESULT measure-plan cycle_id=2 measured_ms shards=64 min=1791 median=2144 max=2965 max/median=1.38 total_ms=138205 est_total_ms=142612 measured/est=0.969
+# RESULT simulated-makespan-ms (LPT from measured shard times, NOT measured workers): w1=138205(bound 138205) w2=69106(bound 69102) w4=34666(bound 34551) w8=17484(bound 17276) w16=8978(bound 8638)
+# -- measure_1_a
+# RESULT measure-plan cycle_id=1 measured_ms shards=65 min=13 median=2011 max=3390 max/median=1.69 total_ms=132682 est_total_ms=142611 measured/est=0.930
+# RESULT simulated-makespan-ms (LPT from measured shard times, NOT measured workers): w1=132682(bound 132682) w2=66612(bound 66341) w4=33696(bound 33171) w8=17359(bound 16585) w16=9266(bound 8293)
+# -- measure_2_b
+# RESULT measure-plan cycle_id=2 measured_ms shards=64 min=1746 median=1998 max=2414 max/median=1.21 total_ms=129981 est_total_ms=142612 measured/est=0.911
+# RESULT simulated-makespan-ms (LPT from measured shard times, NOT measured workers): w1=129981(bound 129981) w2=65053(bound 64990) w4=32543(bound 32495) w8=16270(bound 16248) w16=8194(bound 8124)
+# -- measure_1_b
+# RESULT measure-plan cycle_id=1 measured_ms shards=65 min=13 median=2011 max=2596 max/median=1.29 total_ms=129541 est_total_ms=142611 measured/est=0.908
+# RESULT simulated-makespan-ms (LPT from measured shard times, NOT measured workers): w1=129541(bound 129541) w2=64771(bound 64770) w4=32467(bound 32385) w8=16336(bound 16193) w16=8315(bound 8096)
+# -- measure_3_a
+# RESULT measure-plan cycle_id=3 measured_ms shards=1000 min=84 median=126 max=680 max/median=5.40 total_ms=130650 est_total_ms=141770 measured/est=0.922
+# RESULT simulated-makespan-ms (LPT from measured shard times, NOT measured workers): w1=130650(bound 130650) w2=65366(bound 65325) w4=32719(bound 32662) w8=16383(bound 16331) w16=8202(bound 8166)
+# -- measure_4_a
+# RESULT measure-plan cycle_id=4 measured_ms shards=1000 min=65 median=126 max=445 max/median=3.52 total_ms=129165 est_total_ms=141770 measured/est=0.911
+# RESULT simulated-makespan-ms (LPT from measured shard times, NOT measured workers): w1=129165(bound 129165) w2=64601(bound 64583) w4=32334(bound 32291) w8=16190(bound 16146) w16=8098(bound 8073)
+#
+# == 4. Per-shard analysis of the same logs (python over the SHARD lines)
+# 64 shards, EQUAL_USERS (cycle 2): the shard with the most orders is #1 (78,125 users incl. usr-0000001, 1,206,968
+#   orders; est 2,576 ms): measured 2,965 / 2,414 ms (runs a / b), the slowest shard in BOTH runs; median 2,144 / 2,000.
+#   Without it: max/median 1.14 / 1.17. Same shard across runs: median |diff| 6.3%, max 22.5%, correlation 0.38.
+# 64 shards, COST (cycle 1): #1 (65,814 users incl. usr-0000001, 1,143,347 orders; est 2,219): measured 2,167 / 2,074,
+#   i.e. at the median (2,011.5). It also ran first, so a cold start does not explain the equal plan's slow #1.
+#   Slowest shards differ per run (#5 3,390 ms in a, 2,012 in b; #31 2,595 in b, 2,011 in a): correlation -0.10,
+#   median |diff| 4.5%, max 51.0%: random one-off spikes, not a property of the shard.
+# 1,000 shards, EQUAL_USERS (cycle 3): median 125 ms; #1 (5,000 users incl. usr-0000001, 951,886 orders; est 504)
+#   680 ms = 5.44x; #619 (incl. usr-3090172, 483,004 orders) 334 ms; p99 of shards 238 ms.
+# 1,000 shards, COST (cycle 4): median 126 ms; #1 = usr-0000001 alone (937,375 orders; est 363) 444 ms = 3.52x, the
+#   floor no plan can beat; multi-user shards max/median 2.40 (spikes: #688 302 ms, est 142), p99 185 ms.
+# Total of one sequential pass: 129.2-138.2 s for every plan, 64 or 1,000 shards: no measurable per-shard overhead.

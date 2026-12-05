@@ -62,5 +62,8 @@ calibrate:
 # Shard plan (Initiative 3a, Phase 2): `plan`, `measure-plan`.
 plan:
   strategy: COST                # or EQUAL_USERS (the naive plan, for comparison)
-  shards: 64                    # about this many; users heavier than one shard's target get a shard each
+  # About this many; users heavier than one shard's target get a shard each. 1,000 (about 130 ms of work each here):
+  # measured (I3a Phase 2) with no per-shard overhead against 64 shards, and the worst shard is then the heaviest user
+  # alone. Revisit when leases (Phase 3) add a cost per shard.
+  shards: 1000
   cycle-id: 0                   # measure-plan: --plan.cycle-id=N
