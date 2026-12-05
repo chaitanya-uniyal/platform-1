@@ -17,3 +17,16 @@ scrape_configs:
   - job_name: migration-toolkit
     static_configs:
       - targets: ["host.docker.internal:9464", "host.docker.internal:9465"]
+
+  # Initiative 3a, Phase 8: refresh-pipeline's work command serves /metrics while it runs (9466, a second process on
+  # the same host 9467). Down whenever no cycle runs.
+  - job_name: refresh-work
+    static_configs:
+      - targets: ["host.docker.internal:9466", "host.docker.internal:9467"]
+
+  # The cycle's outcome, pushed when a work process ends; it stays until the next push. honor_labels keeps the pushed
+  # job label (refresh_cycle) instead of this scrape's.
+  - job_name: pushgateway
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway:9091"]

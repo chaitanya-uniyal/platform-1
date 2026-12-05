@@ -6,6 +6,7 @@ import com.platform1.discount.refresh.PipelineCommand;
 import com.platform1.discount.refresh.RefreshPipelineApplication;
 import com.platform1.discount.refresh.TestDatabase;
 import com.platform1.discount.refresh.TestPopulation;
+import com.platform1.discount.refresh.TestPushgateway;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,9 +41,13 @@ class WorkCommandIT {
         assertThat(run("work", "--work.cycle-id=" + (cycle + 1))).isEqualTo(PipelineCommand.USAGE);
     }
 
-    /** The operator's path: a FAILED shard makes the run exit 1 (the rest completes); retry-failed then finishes it. */
+    /**
+     * The operator's path: a FAILED shard makes the run exit 1 (the rest completes); retry-failed then finishes it.
+     * Phase 8: each run's end pushes the cycle's state to the Pushgateway, where the alert reads it after the exit.
+     */
     @Test
-    void aFailedShardFailsTheRunAndRetryFailedFinishesTheCycle() throws SQLException {
+    void aFailedShardFailsTheRunAndRetryFailedFinishesTheCycle() throws Exception {
+        TestPushgateway.clear();
         long cycle = TestPopulation.count(dataSource, "SELECT max(cycle_id) FROM refresh.cycles");
         TestPopulation.execute(dataSource, "UPDATE refresh.shards SET state = 'FAILED', failures = 3, failed_at = now(), "
                 + "last_error = 'poison row' WHERE cycle_id = " + cycle + " AND shard_no = 5");
@@ -51,11 +56,18 @@ class WorkCommandIT {
         assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.shards WHERE cycle_id = " + cycle
                 + " AND state = 'DONE'")).isEqualTo(TestPopulation.count(dataSource,
                 "SELECT count(*) - 1 FROM refresh.shards WHERE cycle_id = " + cycle));
+        assertThat(TestPushgateway.metrics()).contains(
+                "refresh_cycle_shards{instance=\"\",job=\"refresh_cycle\",state=\"failed\"} 1",
+                "refresh_cycle_id{instance=\"\",job=\"refresh_cycle\"} " + cycle);
 
         assertThat(run("work", "--work.cycle-id=" + cycle, "--work.workers=2", "--work.retry-failed=true"))
                 .isEqualTo(PipelineCommand.OK);
         assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.cycles WHERE cycle_id = " + cycle
                 + " AND status = 'DONE'")).isEqualTo(1);
+        assertThat(TestPushgateway.metrics()).contains(
+                "refresh_cycle_shards{instance=\"\",job=\"refresh_cycle\",state=\"failed\"} 0",
+                "refresh_cycle_last_success_cycle_id{instance=\"\",job=\"refresh_cycle\"} " + cycle,
+                "refresh_cycle_interval_seconds{instance=\"\",job=\"refresh_cycle\"} 86400");
         assertThat(run("work", "--work.cycle-id=" + cycle, "--work.max-failures=0")).isEqualTo(PipelineCommand.USAGE);
     }
 
@@ -131,6 +143,8 @@ class WorkCommandIT {
         args.add("--spring.datasource.url=" + pg.getJdbcUrl());
         args.add("--spring.datasource.username=" + pg.getUsername());
         args.add("--spring.datasource.password=" + pg.getPassword());
+        args.add("--refresh.metrics.port=0");                           // a free port: the live endpoint runs too
+        args.add("--refresh.metrics.pushgateway=" + TestPushgateway.url());
         return SpringApplication.exit(SpringApplication.run(RefreshPipelineApplication.class, args.toArray(String[]::new)));
     }
 }

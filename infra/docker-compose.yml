@@ -194,6 +194,15 @@ services:
     volumes: ["./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "./prometheus/rules.yml:/etc/prometheus/rules.yml:ro",
               "promdata:/prometheus"]
 
+  # Initiative 3a, Phase 8: keeps the refresh cycle's outcome after the work process exits (a batch job has nothing
+  # left to scrape). Pushed by refresh-pipeline's work command, scraped by Prometheus (job refresh_cycle).
+  pushgateway:
+    profiles: [load]
+    image: prom/pushgateway:v1.11.1
+    cpuset: "4"
+    mem_limit: 64m
+    ports: ["127.0.0.1:9091:9091"]
+
   # Local only: anonymous read access, no login (see HANDBOOK Phase 8, "differs from production").
   grafana:
     profiles: [load]

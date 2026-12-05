@@ -29,6 +29,27 @@ logging:
   pattern:
     correlation: "[%X{runId:-}] "
 
+# Metrics (Initiative 3a, Phase 8). No web server: Spring Boot's metrics auto-configuration only; health contributors
+# are not needed by a batch tool.
+management:
+  health:
+    defaults:
+      enabled: false
+  metrics:
+    tags:
+      application: refresh-pipeline
+
+# What `work` reports. Live: http://<address>:<port>/metrics while it runs (Prometheus job refresh-work). At its end:
+# the cycle's outcome to a Pushgateway (job refresh_cycle), which keeps it after the process exits (the FAILED-shard
+# alert must outlive the process that saw the failure).
+refresh:
+  metrics:
+    address: 127.0.0.1          # local only; 0.0.0.0 in a container
+    port: 9466                  # migration-toolkit holds 9464/9465; a second work process: --refresh.metrics.port=9467; -1 = off
+    sample-every: 5s            # the cycle's shard counts from refresh.shards (one small query)
+    pushgateway: ${REFRESH_PUSHGATEWAY_URL:}   # blank = no outcome push
+    cycle-interval: 24h         # how often the scheduler starts a cycle; alerts compare the last duration with it
+
 # The SYNTHETIC population whose order history `seed-orders` writes. These must be the parameters the toolkit's `seed`
 # used for known_users (the same keys and defaults as migration-toolkit's seed.*); the command checks a fingerprint of
 # known_users and refuses if they are not. as-of has no default on purpose: "today" is almost never the right one.

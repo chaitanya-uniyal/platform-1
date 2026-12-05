@@ -42,14 +42,22 @@ public final class Worker implements Callable<Worker.Report> {
     private final RangeWork work;
     private final Duration pollInterval;
     private final int maxFailures;
+    private final WorkerEvents events;
 
     public Worker(String owner, long cycleId, LeaseStore leases, RangeWork work, Duration pollInterval, int maxFailures) {
+        this(owner, cycleId, leases, work, pollInterval, maxFailures, WorkerEvents.NONE);
+    }
+
+    /** @param events told about every completed shard, lost lease and failure (the work command's metrics) */
+    public Worker(String owner, long cycleId, LeaseStore leases, RangeWork work, Duration pollInterval, int maxFailures,
+                  WorkerEvents events) {
         this.owner = owner;
         this.cycleId = cycleId;
         this.leases = leases;
         this.work = work;
         this.pollInterval = pollInterval;
         this.maxFailures = maxFailures;
+        this.events = events;
     }
 
     @Override
@@ -83,16 +91,19 @@ public final class Worker implements Callable<Worker.Report> {
                             (c, lastKey) -> leases.renew(c, lease, lastKey));
                     if (leases.complete(lease, r.totalNanos() / 1_000_000, r.users(), r.orders())) {
                         completed++;
+                        events.shardCompleted(r);
                         users += r.users();
                         orders += r.orders();
                         log.debug("shard {} done: {} users in {} ms", lease.shardNo(), r.users(), r.totalNanos() / 1_000_000);
                     } else {
                         lost++;
+                        events.leaseLost();
                         log.warn("shard {} processed but the lease was lost before completion (epoch {}); "
                                 + "its new owner completes it", lease.shardNo(), lease.epoch());
                     }
                 } catch (LeaseLostException e) {
                     lost++;
+                    events.leaseLost();
                     log.warn("shard {} dropped: {}", lease.shardNo(), e.getMessage());
                 } catch (RefreshRefusedException e) {
                     leases.release(lease);
@@ -102,10 +113,12 @@ public final class Worker implements Callable<Worker.Report> {
                     Optional<String> state = leases.fail(lease, String.valueOf(e.getMessage()), maxFailures);
                     if (state.isEmpty()) {
                         lost++;
+                        events.leaseLost();
                         log.warn("shard {} dropped: its lease was gone when it failed ({})", lease.shardNo(),
                                 e.getMessage());
                         continue;
                     }
+                    events.shardFailed(state.get());
                     log.error("stopping after a failure on shard {} (now {})", lease.shardNo(), state.get(), e);
                     return new Report(owner, completed, lost, users, orders, "failed: " + e.getMessage());
                 }

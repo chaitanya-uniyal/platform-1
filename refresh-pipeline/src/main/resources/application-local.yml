@@ -4,3 +4,6 @@ spring:
     url: jdbc:postgresql://localhost:5432/discount
     username: discount
     password: discount
+refresh:
+  metrics:
+    pushgateway: http://localhost:9091   # infra/docker-compose.yml, profile load

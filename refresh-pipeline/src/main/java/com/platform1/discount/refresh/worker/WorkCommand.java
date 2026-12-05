@@ -1,6 +1,7 @@
 package com.platform1.discount.refresh.worker;
 
 import com.platform1.discount.refresh.PipelineCommand;
+import com.platform1.discount.refresh.metrics.WorkTelemetry;
 import com.platform1.discount.refresh.process.ProcessProperties;
 import com.platform1.discount.refresh.process.RangeProcessor;
 import com.platform1.discount.refresh.throttle.AdaptiveThrottle;
@@ -41,14 +42,16 @@ public class WorkCommand implements PipelineCommand {
     private final ProcessProperties process;
     private final ThrottleProperties throttle;
     private final Clock clock;
+    private final WorkTelemetry telemetry;
 
     public WorkCommand(DataSource dataSource, WorkProperties work, ProcessProperties process, ThrottleProperties throttle,
-                       Clock clock) {
+                       Clock clock, WorkTelemetry telemetry) {
         this.dataSource = dataSource;
         this.work = work;
         this.process = process;
         this.throttle = throttle;
         this.clock = clock;
+        this.telemetry = telemetry;
     }
 
     @Override
@@ -116,14 +119,23 @@ public class WorkCommand implements PipelineCommand {
         AdaptiveThrottle writeThrottle = new AdaptiveThrottle(throttle);
         log.info("write throttle: {} rows/s per process (adaptive {}: floor {}, cut above {} us/row)",
                 throttle.maxRowsPerSecond(), throttle.adaptive(), throttle.minRowsPerSecond(), throttle.targetMicrosPerRow());
-        RangeProcessor processor = new RangeProcessor(sessions, process, clock, work.cycleId(), writeThrottle);
+        try (WorkTelemetry.Session report = telemetry.open(sessions, leases, work.cycleId(), work.workers(), writeThrottle)) {
+            return runWorkers(sessions, leases, writeThrottle, report);
+        }
+    }
+
+    /** The workers until none can do more, then the cycle's end state and the RESULT line. */
+    private int runWorkers(DataSource sessions, LeaseStore leases, AdaptiveThrottle writeThrottle,
+                           WorkTelemetry.Session report) {
+        RangeProcessor processor = new RangeProcessor(sessions, process, clock, work.cycleId(),
+                report.metrics().meter(writeThrottle));
         String processName = processId();
         long started = System.nanoTime();
         ExecutorService pool = Executors.newFixedThreadPool(work.workers(), r -> new Thread(r, "refresh-worker"));
         List<Future<Worker.Report>> futures = new ArrayList<>();
         for (int i = 1; i <= work.workers(); i++) {
             futures.add(pool.submit(new Worker(processName + ":w" + i, work.cycleId(), leases, processor, work.pollInterval(),
-                    work.maxFailures())));
+                    work.maxFailures(), report.metrics())));
         }
         List<Worker.Report> reports = new ArrayList<>();
         try {
@@ -153,12 +165,13 @@ public class WorkCommand implements PipelineCommand {
         AdaptiveThrottle.Summary t = writeThrottle.summary();
         log.info("RESULT work cycle_id={} workers={} shards_by_this_process={} users_by_this_process={} "
                         + "leases_lost={} wall_ms={} cycle_done={} cycle_completed={}/{} failed_shards={} "
-                        + "throttle_max={} throttle_final={} throttle_lowest={} throttle_cuts={} throttle_wait_ms={}",
+                        + "throttle_max={} throttle_final={} throttle_lowest={} throttle_cuts={} throttle_wait_ms={} "
+                        + "rows_written={}",
                 work.cycleId(), work.workers(), reports.stream().mapToInt(Worker.Report::completed).sum(),
                 reports.stream().mapToLong(Worker.Report::users).sum(),
                 reports.stream().mapToInt(Worker.Report::leasesLost).sum(), millis, done, p.completed(), p.total(),
                 p.failed(), throttle.maxRowsPerSecond(), t.finalRowsPerSecond(), t.lowestRowsPerSecond(), t.decreases(),
-                t.waitedNanos() / 1_000_000);
+                t.waitedNanos() / 1_000_000, (long) report.metrics().rowsWritten());
         boolean refused = reports.stream().anyMatch(r -> r.stoppedBy().startsWith("refused"));
         return done ? OK : refused ? REFUSED : FAILED;
     }

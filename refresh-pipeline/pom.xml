@@ -54,6 +54,17 @@
       <groupId>com.platform1</groupId>
       <artifactId>migration-core</artifactId>
     </dependency>
+    <!-- Micrometer meters and a PrometheusMeterRegistry (I3a Phase 8): the work command's progress, throughput and
+         throttle, the same set as migration-toolkit (served by metrics/MetricsEndpoint; no web server). Actuator only
+         for Spring Boot's metrics auto-configuration (JVM and process CPU meters included). Versions from the BOM. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-registry-prometheus</artifactId>
+    </dependency>
 
     <dependency>
       <groupId>org.springframework.boot</groupId>

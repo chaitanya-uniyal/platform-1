@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,10 +54,11 @@ class WorkerIT {
         LeaseStore leases = new LeaseStore(dataSource, Duration.ofSeconds(30));
         assertThat(leases.start(cycle)).isTrue();
         RangeWork processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC), cycle);
+        RecordedEvents events = new RecordedEvents();
         ExecutorService pool = Executors.newFixedThreadPool(4);
         List<Future<Worker.Report>> futures = new ArrayList<>();
         for (int i = 1; i <= 4; i++) {
-            futures.add(pool.submit(new Worker("w" + i, cycle, leases, processor, Duration.ofMillis(50), 3)));
+            futures.add(pool.submit(new Worker("w" + i, cycle, leases, processor, Duration.ofMillis(50), 3, events)));
         }
         List<Worker.Report> reports = new ArrayList<>();
         for (Future<Worker.Report> f : futures) {
@@ -71,6 +73,9 @@ class WorkerIT {
         assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.shards WHERE cycle_id = " + cycle
                 + " AND (attempts <> 1 OR completed_at IS NULL OR measured_users <> users)")).isZero();
         assertThat(writtenAt(B_TIME)).isEqualTo(2_000);
+        assertThat(events.completed).hasSize(20);                      // the metrics see every completed shard once
+        assertThat(events.completed.stream().mapToLong(RangeResult::users).sum()).isEqualTo(2_000);
+        assertThat(events.lost).hasValue(0);
     }
 
     /**
@@ -99,12 +104,15 @@ class WorkerIT {
             }
             guard.check(c, lastKey);                                   // the lease check of A's 2nd batch
         });
-        Worker.Report a = new Worker("A", cycle, oneSecond, slowA, Duration.ofMillis(50), 3).call();
+        RecordedEvents aEvents = new RecordedEvents();
+        Worker.Report a = new Worker("A", cycle, oneSecond, slowA, Duration.ofMillis(50), 3, aEvents).call();
 
         assertThat(b[0].completed()).isEqualTo(1);
         assertThat(b[0].users()).isEqualTo(1_900);                    // since Phase 4: after A's checkpoint (batch 1)
         assertThat(a.completed()).isZero();
         assertThat(a.leasesLost()).isEqualTo(1);
+        assertThat(aEvents.lost).hasValue(1);
+        assertThat(aEvents.completed).isEmpty();
         assertThat(a.stoppedBy()).isEqualTo("all shards completed");
         assertThat(TestPopulation.count(dataSource, "SELECT lease_epoch FROM refresh.shards WHERE cycle_id = " + cycle
                 + " AND completed_by = 'B' AND attempts = 2")).isEqualTo(2);
@@ -183,9 +191,33 @@ class WorkerIT {
         RangeWork broken = (start, resume, end, guard) -> {
             throw new IllegalStateException("disk on fire");
         };
-        Worker.Report r = new Worker("w", cycle, leases, broken, Duration.ofMillis(50), 3).call();
+        RecordedEvents events = new RecordedEvents();
+        Worker.Report r = new Worker("w", cycle, leases, broken, Duration.ofMillis(50), 3, events).call();
         assertThat(r.stoppedBy()).isEqualTo("failed: disk on fire");
+        assertThat(events.failures).containsExactly("PENDING");
         assertThat(leases.progress(cycle)).isEqualTo(new LeaseStore.Progress(2, 0, 0, 0, 2));   // one failure: PENDING
+    }
+
+    /** What a worker reported, for the metrics' contract. */
+    static final class RecordedEvents implements WorkerEvents {
+        final List<RangeResult> completed = new CopyOnWriteArrayList<>();
+        final AtomicInteger lost = new AtomicInteger();
+        final List<String> failures = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void shardCompleted(RangeResult result) {
+            completed.add(result);
+        }
+
+        @Override
+        public void leaseLost() {
+            lost.incrementAndGet();
+        }
+
+        @Override
+        public void shardFailed(String newState) {
+            failures.add(newState);
+        }
     }
 
     private long plan(int shards) {

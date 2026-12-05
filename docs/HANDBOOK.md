@@ -5390,6 +5390,10 @@ AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean 
 > WORK IN PROGRESS (started 2026-12-05). Steps: (1) metrics, alerts and a dashboard for `work`; (2) dry run and a
 > comparison with the old job, then a small slice; (3) capacity measurements at 5,000,000 users and the extrapolation
 > to 100 million; (4) runbook. Errors and wrong assumptions are recorded here as they happen.
+>
+> - 2026-12-05 23:04 IST, step 1 live check (scratchpad script): `psql -c "SET max_parallel_maintenance_workers = 0;
+>   VACUUM entitlements;"` failed with `ERROR:  VACUUM cannot run inside a transaction block` (one `-c` string with
+>   two statements runs as one transaction). Fixed by passing each statement in its own `-c`.
 
 ---
 

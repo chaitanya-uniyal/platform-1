@@ -27,3 +27,32 @@ groups:
         labels: {severity: ticket}
         annotations:
           summary: "parity-sample is not comparing keys (not running, not scraped, or every round failing)"
+
+  # Initiative 3a, Phase 8: the refresh pipeline. refresh_cycle_shards comes from two places: a running work process
+  # (job refresh-work, every 5 s) and the outcome the last process pushed when it ended (job refresh_cycle, kept by
+  # the Pushgateway). max() over both: a FAILED shard keeps the alert firing after every process has exited, until a
+  # retry completes it and the next push says 0.
+  - name: refresh
+    rules:
+      - alert: RefreshShardsFailed
+        expr: max(refresh_cycle_shards{state="failed"}) > 0
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value }} shard(s) of the refresh cycle are FAILED and out of the cycle until retried"
+          description: "The cycle cannot finish (and no next cycle can start). Read refresh.shards.last_error, fix the cause, then work --work.cycle-id=N --work.retry-failed=true (runbook: HANDBOOK, I3a Phase 8)."
+
+      # The plan's first symptom: the runtime creeps toward the length of the cycle itself.
+      - alert: RefreshCycleNearInterval
+        expr: max(refresh_cycle_last_duration_seconds) > 0.8 * max(refresh_cycle_interval_seconds)
+        labels: {severity: ticket}
+        annotations:
+          summary: "The last refresh cycle took {{ $value | humanizeDuration }}, more than 80% of the cycle interval"
+          description: "One more step of growth and a run will not finish before the next is due. Add capacity where the capacity model says the bottleneck is (HANDBOOK, I3a Phase 8)."
+
+      # No cycle finished for 1.5 intervals: failed, stuck, or never started. Needs at least one pushed outcome.
+      - alert: RefreshCycleOverdue
+        expr: time() - max(refresh_cycle_last_success_timestamp_seconds) > 1.5 * max(refresh_cycle_interval_seconds)
+        labels: {severity: page}
+        annotations:
+          summary: "No refresh cycle has finished for {{ $value | humanizeDuration }}"
+          description: "Entitlements are going stale. Check the running cycle (runbook: watch it), FAILED or stuck shards; the old job is the fallback."

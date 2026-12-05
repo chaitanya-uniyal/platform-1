@@ -56,3 +56,64 @@ tests:
           - exp_labels: {severity: ticket}
             exp_annotations:
               summary: "parity-sample is not comparing keys (not running, not scraped, or every round failing)"
+
+  # Refresh (I3a Phase 8). A live process sees a FAILED shard at 5m and exits at 10m; its pushed outcome keeps the
+  # alert firing until a retry's push says 0 at 20m.
+  - interval: 1m
+    input_series:
+      - series: 'refresh_cycle_shards{job="refresh-work",instance="host.docker.internal:9466",state="failed"}'
+        values: '0x4 1x5 _x20'
+      - series: 'refresh_cycle_shards{job="refresh_cycle",state="failed"}'
+        values: '_x9 1x10 0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RefreshShardsFailed
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RefreshShardsFailed
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "1 shard(s) of the refresh cycle are FAILED and out of the cycle until retried"
+              description: "The cycle cannot finish (and no next cycle can start). Read refresh.shards.last_error, fix the cause, then work --work.cycle-id=N --work.retry-failed=true (runbook: HANDBOOK, I3a Phase 8)."
+      - eval_time: 15m
+        alertname: RefreshShardsFailed
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "1 shard(s) of the refresh cycle are FAILED and out of the cycle until retried"
+              description: "The cycle cannot finish (and no next cycle can start). Read refresh.shards.last_error, fix the cause, then work --work.cycle-id=N --work.retry-failed=true (runbook: HANDBOOK, I3a Phase 8)."
+      - eval_time: 25m
+        alertname: RefreshShardsFailed
+        exp_alerts: []
+
+  # Interval 1 h. Cycles of 40 then 50 minutes (83% of it); the last success at t=0 and none after: overdue past 90 m.
+  - interval: 10m
+    input_series:
+      - series: 'refresh_cycle_last_duration_seconds{job="refresh_cycle"}'
+        values: '2400x3 3000x9'
+      - series: 'refresh_cycle_interval_seconds{job="refresh_cycle"}'
+        values: '3600x12'
+      - series: 'refresh_cycle_last_success_timestamp_seconds{job="refresh_cycle"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RefreshCycleNearInterval
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: RefreshCycleNearInterval
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "The last refresh cycle took 50m 0s, more than 80% of the cycle interval"
+              description: "One more step of growth and a run will not finish before the next is due. Add capacity where the capacity model says the bottleneck is (HANDBOOK, I3a Phase 8)."
+      - eval_time: 80m
+        alertname: RefreshCycleOverdue
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: RefreshCycleOverdue
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "No refresh cycle has finished for 1h 40m 0s"
+              description: "Entitlements are going stale. Check the running cycle (runbook: watch it), FAILED or stuck shards; the old job is the fallback."
