@@ -79,7 +79,7 @@ Initiative 2 (done): migration-toolkit (command line) ── seed ──COPY, on
     switch-propagation (30 s) after the change;
     decommission-snapshot (verified file) -> decommission-delete (TRUNCATE, strategy locked at NEW_ONLY) ->
     decommission-restore (the way back) | decommission-purge (after the 30-day retention: no way back)
-Initiative 3a (in progress): refresh-pipeline (command line; its own schema `refresh` and Flyway history)
+Initiative 3a (done): refresh-pipeline (command line; its own schema `refresh` and Flyway history)
   seed-orders: 20,000,300 SYNTHETIC orders for the 5,000,000 I2 users -> refresh.order_history (fingerprint of
     known_users first; one transaction, COPY in key order)
   old-job (the baseline): ONE streaming read of the history -> fold per user (CountableOrders, RepeatTiers) ->
@@ -93,7 +93,7 @@ Initiative 3a (in progress): refresh-pipeline (command line; its own schema `ref
   work: W worker threads per process (more processes may join): claim = one UPDATE over FOR UPDATE SKIP LOCKED
     (expired or empty lease, most expensive first, lease_epoch + 1); every write batch renews the lease for this
     owner and epoch first, else it rolls back (a slow worker is fenced out); complete under the same condition;
-    database clock only; measured: 2 workers 1.8x faster than 1, flat beyond (the store's page writes set the pace)
+    database clock only; measured: 2 workers 1.8x faster than 1, flat beyond (Phase 8: the store had 2 cores)
   checkpoints (refresh.shards): state PENDING/RUNNING/DONE/FAILED, last_key + heartbeat written by the lease renewal
     in each batch's own transaction; a claim resumes after last_key; FAILED after 3 failures (--work.retry-failed);
     measured: killed at 80%, the restart did only the open 20% in 19 s (the old job: 137 s from user 1)
@@ -111,7 +111,15 @@ Initiative 3a (in progress): refresh-pipeline (command line; its own schema `ref
     SIGKILLed, every lease expired every 2 s (116 takeovers), a process frozen 40 s inside a batch: all PASS; the
     frozen batch had kept its shard and the write-strategy row locked past its lease -> every work session now has
     idle_in_transaction_session_timeout = the lease ttl (taken over within 20 s)
-  next: Phase 8 (capacity model: measure, extrapolate to 100 million users, the first bottleneck; dry run, runbook)
+  observability and rollout (Phase 8): work serves /metrics on 9466 while it runs (shards by state, rows/s, store
+    us/row, throttle, leases lost) -> Prometheus; at its exit it PUTs the cycle's outcome (from the DB) to a
+    Pushgateway, so RefreshShardsFailed keeps firing after the exit; RefreshCycleNearInterval (duration > 80% of the
+    interval), RefreshCycleOverdue; Grafana "Refresh pipeline". plan --plan.dry-run=true (a DRY_RUN cycle computes,
+    counts what would change with each checkpoint, writes nothing) and --plan.from-key/--plan.to-key (a slice);
+    measured: the dry run counted exactly the 1,237,207 differing rows, and 0 after the old job (same output for all
+    5,000,000 users); verify_sample.sql (1% of shards, about 1 s); runbook in the Phase 8 section
+  capacity (Phase 8): the first bottleneck is the store (its 2 cores saturate at 2 workers; the write cap readers
+    tolerate); EXTRAPOLATION to 100 million: unchanged cycle 7-10 min, 25% rule change about 47 min at the cap
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -232,6 +240,11 @@ infra/refresh/throttle_run.sh 8 <name> 240 [--throttle.adaptive=false --throttle
 SLOW_STORE="30 40 0.4" infra/refresh/throttle_run.sh 8 <name> 280   # postgres at 0.4 CPU from 30 to 70 s; rate_sweep.sh <pct> 8 <name> <rates...>
 # Phase 7 (checked 2026-12-05: each about 2.5 min including the 25% rule change): a fault, then the no-gaps/no-duplicates verdict
 AUDIT=1 infra/refresh/failure_run.sh kill <name>       # or: pause <name> 40 | expire <name> 15; AUDIT=1 counts committed writes exactly
+# Phase 8 (checked 2026-12-05/06): metrics need `--profile load up -d pushgateway prometheus grafana`; runbook in the Phase 8 section
+infra/refresh/alert_drill.sh                           # about 1.5 min: a FAILED shard alerts after the exit, clears after the retry
+infra/refresh/rollout_run.sh <name>                    # about 9 min: dry run, old job, dry run, 1% slice, everyone, each verified
+infra/refresh/capacity_run.sh <name> unchanged|changed 1 2 4 8   # IN_DOCKER=1, STORE_CPUSET=1-8, WORK_ARGS=...; python3 infra/refresh/extrapolate.py
+docker exec -i infra-postgres-1 psql -U discount -d discount -v cycle=N -v sample=100 -f - < infra/refresh/verify_sample.sql
 # Phase 5 needs discount-service's Flyway V16 (entitlements.refresh_cycle_id): start discount-service once, as for V9
 ```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
@@ -239,7 +252,7 @@ first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 M
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-12-05 21:01 IST, `mvn -B clean verify` at 8905157 in a clean git worktree, 8 min 32 s, Apple M4, 10 cores, 16 GB; Python 18 OK, promtool SUCCESS)
+**Status** (last verified 2026-12-06 00:31 IST, `mvn -B clean verify` at e0091cf in a clean git worktree, 9 min 17 s, Apple M4, 10 cores, 16 GB, on battery; 0 failures; Python 18 OK, promtool SUCCESS)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -268,7 +281,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I3a P5 Idempotent writes stamped with cycle_id | done: write only what a cycle changes, stamped `refresh_cycle_id` (discount-service V16); unchanged rows left out before the upsert (an upsert that skips still locks: 616 MB of WAL found and fixed); one RUNNING cycle (V5); an unchanged cycle 13.6 s and 2.2 MB WAL (Phase 3: 80 s, 3.3 GB); 14,943 drifted rows repaired and stamped exactly | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 38 / 54, 95.03% / 93.46% |
 | I3a P6 Backpressure and rate limiting | done: a token bucket on rows written shared by a process's workers (cap 10,000/s), taken outside every transaction; AIMD on the store's write latency per row (2 one-second windows in a row above 100 µs/row halve it, floor 2,000); `work` refuses a throttle that could outwait the lease; full-speed rewrite of 4.9 million rows raised read p99 2.4 -> 63 ms, at the cap 1.24 million rows kept it at 2.6 ms (124 s instead of 40 s); store slowed to 0.4 CPU: read p99 1.1 s adaptive vs 8.8 s fixed; a first adaptive rule that reacted to noise found and replaced | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 55 / 58, 95.43% / 93.58% |
 | I3a P7 Failure testing | done: `verify_cycle.sql` (no gaps: shards DONE and tiling the key space, every row equal to its history; no duplicates: committed writes = rows to change, none twice, counted with an audit trigger); kill (3 processes), expire (every live lease every 2 s: 116 takeovers) and pause drills all PASS; the pause found a hole: a worker frozen inside its batch kept its shard and the write-strategy row locked past its lease (40 s measured) -> `idle_in_transaction_session_timeout` = lease ttl on every work session (taken over within 20 s) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 55 / 65, 95.66% / 93.64% |
-| I3a P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
+| I3a P8 Capacity model | done: `/metrics` for `work`, the outcome pushed to a Pushgateway (a FAILED-shard alert fired 20 s after the process exited and cleared after the retry, live), 3 alerts, a 13-panel dashboard; dry-run cycles (counted exactly the 1,237,207 differing rows, 0 writes; 0 to change after the old job: same output for all 5,000,000 users), 1% slice, everyone, all verified PASS; a sampled verifier (about 1 s vs 10.3 s); the read ceiling at 2 workers traced to the store's 2-core cpuset (8 cores: 10.2 -> 6.2 s); readers' p99 3.9 vs 10.7 ms at 2 vs 8 workers -> default 2 workers; EXTRAPOLATION to 100 million: 7-10 min unchanged, about 47 min for a 25% change at the cap; first bottleneck the store; runbook; Initiative 3a retrospective | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.81% / 82.67%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 67 / 71, 96.12% / 93.97%; promtool SUCCESS |
+| Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -4674,6 +4688,10 @@ failure: release the lease (another worker can retry at once) and stop that work
   samples were `IO:DataFileWrite` (12.0% with 2 workers) and only 12.5% were on CPU (28.9% with 2): more workers moved
   the database's time from doing work to writing out data pages. The store's page writes set the pace. That the cause
   is buffer eviction with the default 128 MB `shared_buffers` is the usual explanation but [UNVERIFIED] here.
+  **Corrected in I3a Phase 8:** the postgres container was pinned to TWO cores (`cpuset 1-2` in
+  `infra/docker-compose.yml`, since I1 Phase 8). An unchanged cycle, which writes nothing, stopped scaling at 2
+  workers too, with the store at 1.86 of its 2 cores; with 8 store cores it went from 10.2 to 6.2 s. The ceiling was
+  the store's CPU; the page writes were what that CPU was busy with.
 
 ### Errors and problems faced
 1. First module run: all tests passed but both coverage floors failed (lines 0.93 vs 0.94, branches 0.91 vs 0.93).
@@ -5387,38 +5405,355 @@ AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean 
 
 ## Initiative 3a, Phase 8: Capacity model
 
-> WORK IN PROGRESS (started 2026-12-05). Steps: (1) metrics, alerts and a dashboard for `work`; (2) dry run and a
-> comparison with the old job, then a small slice; (3) capacity measurements at 5,000,000 users and the extrapolation
-> to 100 million; (4) runbook. Errors and wrong assumptions are recorded here as they happen.
->
-> - 2026-12-05 23:04 IST, step 1 live check (scratchpad script): `psql -c "SET max_parallel_maintenance_workers = 0;
->   VACUUM entitlements;"` failed with `ERROR:  VACUUM cannot run inside a transaction block` (one `-c` string with
->   two statements runs as one transaction). Fixed by passing each statement in its own `-c`.
->
-> - 2026-12-05 23:14 IST, step 2 rollout drill r1 (`infra/refresh/rollout_run.sh r1`, jar af50f13): the slice-aware
->   `verify_cycle.sql` failed on the dry run's cycle 47 with `ERROR:  column reference "status" is ambiguous` (the
->   new join with the `cycle` CTE, which also has a `status` column). The dry run itself had run: 19 s, 0 committed
->   row writes. Fixed by qualifying the order-history columns (`o.status`); the drill is run again (r2).
->
-> - 2026-12-05 23:20 IST, `verify_sample.sql` first version (sample users by `hashtext(user_id) % 100`): still reads
->   the whole order history. Second version (sample whole shards, join `ON (start_key IS NULL OR user_id >=
->   start_key) AND ...`): 21.7 s on cycle 46, slower than the full check (about 12 s), because an OR with IS NULL
->   hides the primary-key index. Third version: closed bounds (`''` and the highest key plus a letter) and a LATERAL
->   range scan per sampled shard: 2.6 s for 14 shards, 69,478 users (run while the old job was writing).
->
-> - 2026-12-05 23:35-00:05 IST, step 3, the read-side ceiling (open issue, [UNVERIFIED] since Phase 3). Unchanged
->   cycles (`capacity_run.sh u1 unchanged 1 2 4 8 16`): 30.2 / 17.1 / 15.5 / 14.5 s of worker time; postgres 0.68-1.56
->   cores, JVM 0.35-0.80 cores; 16 workers refused by design (16 x 1,000 rows at the 2,000 rows/s floor = 8 s > half
->   the lease). Hypotheses tested and REJECTED: (a) Docker Desktop's port forwarding: the JVM inside the Compose network
->   (`IN_DOCKER=1`) is faster at 1 worker (18.3 s) but just as flat from 2 workers (10.5 / 10.3 / 10.2 / 11.5 s);
->   (b) WAL flushes per batch commit: 5x larger batches (9.9 s at 8 workers) and `synchronous_commit=off` (10.5 s)
->   change nothing. Per-shard times showed a saturated shared resource (median shard 15 / 16 / 32 / 62 / 140 ms at
->   1 / 2 / 4 / 8 / 16 workers), and thread dumps of the 8 workers showed them waiting on PostgreSQL's socket about
->   85% of the time. The cause: `docker inspect` shows the postgres container pinned to `cpuset 1-2` (TWO cores), set
->   by I1 Phase 8's CPU layout in `infra/docker-compose.yml`; the `--cpus 10` of I3a Phase 6 is only a quota on top.
->   Over the workers' 10.2 s, cycle 63 used 18.9 core-seconds of postgres CPU = 1.86 of its 2 cores. WRONG
->   ASSUMPTIONS: Phase 3's "flat beyond 2 workers (the store's page writes)" and the handoff's "postgres has all 10
->   CPUs". Every refresh measurement since I1 Phase 8 ran against a 2-core PostgreSQL.
+### What we built
+The pieces that let a team run the pipeline in production, and the measurements that say how far it scales. Files:
+- `metrics/` (new package): `MetricsEndpoint` (live `/metrics` on port 9466 while `work` runs, the toolkit's pattern),
+  `WorkMetrics` (the meters), `WorkTelemetry` (one run's reporting: endpoint, a 5 s sampler of the cycle's shard
+  counts, the outcome push at the end), `CycleOutcome` + `OutcomePusher` (the cycle's outcome to a Prometheus
+  Pushgateway when a process ends). `worker/WorkerEvents`: how a worker reports completed shards, lost leases and
+  failures.
+- `infra/`: a `pushgateway` service (Compose profile `load`), Prometheus jobs `refresh-work` and `pushgateway`, three
+  alerts (`RefreshShardsFailed`, `RefreshCycleNearInterval`, `RefreshCycleOverdue`) with promtool tests, and the
+  Grafana dashboard `refresh-pipeline` (13 panels).
+- Dry-run cycles and slices: refresh Flyway V6 (`cycles.mode` WRITE | DRY_RUN, `cycles.from_key/to_key`,
+  `shards.changed_rows`), `plan --plan.dry-run=true` and `--plan.from-key/--plan.to-key` (`plan/KeyRange`), a dry-run
+  path in `RangeProcessor`, the changed-row count kept with the checkpoint (`BatchGuard` gets the batch's count).
+- Verification: `verify_cycle.sql` now knows slices and dry runs (check 9: the shards' counts); `verify_sample.sql`
+  checks a random 1% of the shards in about 1 s (the full check: 10.3 s here, minutes at 100 million).
+- Scripts: `rollout_run.sh` (the plan's rollout: dry run, old job, dry run again, a slice, everyone),
+  `capacity_run.sh` (one cycle per worker count with CPU, WAL and wait events; `IN_DOCKER=1`, `STORE_CPUSET=`),
+  `extrapolate.py` (the x20 extrapolation from the measured times).
+- `work.workers` now defaults to 2 (was 8): the measured knee on this store.
+- The runbook (subsection below).
+
+### Why it exists
+The plan's step 8: "Measure throughput at your real scale, then extrapolate to 100 million users. Label the result
+clearly as an extrapolation, and state which bottleneck you expect to appear first." And the plan's narrative, which
+the narrative-to-phase map gave to this phase: "The new pipeline first runs in dry-run mode ... its output is compared
+with the old job's. Then it runs for real on a small slice of users, then on all of them. The old job stays available
+... as a fallback", "Ship it with a dry-run mode and a runbook", and the first symptom: "the job's runtime trend on a
+dashboard creeps toward the length of the cycle itself". Earlier phases deferred three things here: a metrics endpoint
+(Phase 3), alerting on FAILED shards (Phase 4), and the unexplained read-side ceiling at about 2 workers (Phase 5).
+
+### How it works
+**1. Seeing a cycle: pull while it runs, push when it ends.** Prometheus PULLS metrics: it scrapes processes that are
+up. `work` serves `/metrics` on 9466 while it runs: the cycle's shards by state (read from `refresh.shards` every 5 s,
+so every process reports the same cycle-wide counts: aggregate with `max`, never `sum`), and this process's shards,
+users, rows written, the store's write time for them (the ratio is the throttle's own signal, microseconds per row),
+throttle rate, cuts and waits, lost leases, failures, plus Spring Boot's JVM meters. But a batch process that has
+exited has nothing left to scrape: its FAILED-shard gauge would vanish with it, and an alert on it would resolve the
+moment the process ended, which is exactly when someone must act. So at its end every `work` process PUSHES the
+cycle's outcome, read from the database, to a Pushgateway, which keeps the last value until the next push replaces it
+(the one use the Prometheus documentation recommends it for: the outcome of a service-level batch job):
+
+```
+work process (running)  ── scraped every 5 s ──►  Prometheus  ◄── scraped ──  Pushgateway (job refresh_cycle)
+      │ at exit: PUT the cycle's state from the DB ──────────────────────────────────►┘ keeps it after the exit
+alerts:  RefreshShardsFailed       max(refresh_cycle_shards{state="failed"}) > 0        live OR pushed
+         RefreshCycleNearInterval  last DONE cycle's duration > 80% of the cycle interval   the plan's symptom
+         RefreshCycleOverdue       no full WRITE cycle finished for 1.5 intervals
+```
+"Last success" counts only full WRITE cycles: a dry run refreshes nobody and a slice only some users.
+
+**2. Dry run.** A cycle is planned as DRY_RUN (`plan --plan.dry-run=true`); the mode belongs to the cycle, not to a
+process, so two processes on one cycle can never disagree about writing. A dry-run batch does everything a real one
+does up to the decision (read the history, fold each user, read the stored rows, apply the write rule) and then only
+runs its guard: lease renewal and checkpoint. No throttle permit, no write-strategy check, no upsert. It is resumable
+and fenced exactly like a real cycle. The count of rows that WOULD change is added to the shard's `changed_rows` by
+the same statement that moves the checkpoint, in the batch's own transaction, so like the checkpoint it is exactly the
+committed work, whoever completes the shard (a first version set it once at completion, which would have lost the
+part done before a takeover; changed before it was committed).
+
+**3. Comparing with the old job.** The dry run's output never reaches the table, so it is compared with the old job's
+by its counts: (a) after a SYNTHETIC rule change, a dry run must count exactly the rows that differ from their history
+(an independent SQL recomputation) and write nothing; (b) after the old job has rewritten everyone, a dry run must
+find 0 rows to change, which means the new pipeline computes the same value as the old job for every one of the
+5,000,000 users.
+
+**4. Slices.** `plan --plan.from-key=K1 --plan.to-key=K2` plans only `[K1, K2)`: the first shard starts at K1 and
+the last ends at K2 (before, shard 1 had to start below every key; V6 relaxes that to "only shard 1 may"). The
+contiguity checks in Java and SQL and `verify_cycle.sql` use the cycle's bounds.
+
+**5. The capacity model.** A cycle's time is planning plus work, and the work is bounded by whichever of these runs
+out first: the store's CPU for READING (every user, every cycle, even when nothing changes), the store's capacity for
+WRITING changed rows, the throttle's cap (the write budget readers tolerate), or the client (workers, network). We
+measured each one alone:
+
+| Resource | How it was isolated | Measured at 5,000,000 users |
+|---|---|---|
+| Store CPU, reading | unchanged cycle, JVM inside the Compose network, store on 2 then 8 cores | 10.2 s (2 cores, flat from 2 workers) -> 6.2 s (8 cores, 8 workers) |
+| Client path | the same cycle with the JVM on the host (Docker Desktop's port forwarding) | 14.5 s with 8 workers (+42%) |
+| Store, writing | 25% rule change (1,237,207 rows), unthrottled | about 44,600 rows/s on 2 cores, 85,400 on 8 |
+| The throttle cap | the same, default throttle | 124.2 s: 9,960 rows/s, whatever the store's cores |
+| Planning | 39 plans | median 16.4 s (two sequential aggregates of the history) |
+
+Then each time is multiplied by 20 (100,000,000 users, same population shape). **That is an extrapolation, not a
+measurement**, and it assumes the data stays in memory, which is false on this machine (section "Measurements").
+
+**The first bottleneck: the store, not the workers.** Reading everyone saturated the store's two cores at about 2
+workers; more workers only made each shard slower (median shard 16 -> 32 -> 62 -> 140 ms at 2 -> 4 -> 8 -> 16
+workers) and raised readers' p99 (3.9 -> 10.7 ms). That is the plan's sentence "adding workers makes the job fail
+faster, not finish sooner", now with the cause measured. For a cycle that changes many rows, the first limit is the
+throttle cap, the write budget the store's readers tolerate: at 100 million users a 25% rule change takes about 42
+minutes at the cap (EXTRAPOLATION) against about 5 minutes unthrottled on 8 cores. Raising the cap is a trade against
+read latency, so the real ceiling is the store's write capacity at an acceptable read latency. Second: planning, a
+single sequential pass that becomes most of an unchanged cycle at 100 million (5.5 of 7.5 minutes, EXTRAPOLATION).
+Third, not measured: memory, since 100 million users' data (about 68 GB with today's bloat) no longer fits the
+store's memory.
+
+### Runbook: the refresh cycle
+Commands use the local profile and the jar of `mvn -B -q -pl refresh-pipeline -am package -DskipTests`
+(`J="$JAVA_HOME/bin/java -jar refresh-pipeline/target/refresh-pipeline-0.1.0-SNAPSHOT.jar"`).
+
+**Before a cycle.**
+1. The write strategy is OLD_ONLY (`SELECT setting_value FROM migration_settings WHERE setting_key =
+   'entitlement-write-strategy'`); the pipeline refuses anything else (it writes PostgreSQL only).
+2. No other cycle is RUNNING (`SELECT cycle_id, status, mode FROM refresh.cycles WHERE status <> 'DONE'`); one at a
+   time (refresh V5). A cycle left RUNNING by a crash is finished by running `work` on it again.
+3. A cost model exists (`calibrate`, again when the data's shape changes); discount-service's Flyway V16 is applied.
+
+**Start a cycle.**
+1. `$J plan --plan.shards=1000 --spring.profiles.active=local` prints `RESULT plan cycle_id=N` (about 16 s here).
+2. New code or new rules: first a dry run (`plan ... --plan.dry-run=true`, then `work`), then a slice
+   (`--plan.from-key=usr-1000000 --plan.to-key=usr-1050000`), then everyone. The dry run's
+   `RESULT work ... cycle_changed_rows=` is the number of rows the real cycle will change: if it is far from what the
+   change should touch, stop here.
+3. `$J work --work.cycle-id=N --spring.profiles.active=local` (2 workers by default; size workers to the STORE's
+   cores, not the job's). More processes may join with the same command; give each one its own metrics port on one
+   host (`--refresh.metrics.port=9467`).
+
+**Watch it.** Grafana "Refresh pipeline (Initiative 3a)" (http://127.0.0.1:3000): shards by state, rows written per
+second against the throttle, the store's write latency per row (cuts happen above 100 us/row), lost leases and
+failures. The log prints the throttle status every 10 s. In SQL:
+`SELECT state, count(*), sum(changed_rows) FROM refresh.shards WHERE cycle_id = N GROUP BY state`.
+Expected here: an unchanged cycle 15-20 s, a 25% rule change about 125 s (the throttle cap).
+
+**A FAILED shard** (alert `RefreshShardsFailed`; `work` exits 1 and logs `shard S is FAILED after 3 failures: ...`).
+The cycle cannot finish and no next cycle can start until it is done. Read the error
+(`SELECT shard_no, failures, last_error FROM refresh.shards WHERE cycle_id = N AND state = 'FAILED'`), fix the cause
+(a bad row, a broken rule, the store), then `$J work --work.cycle-id=N --work.retry-failed=true`. It resumes from the
+shard's checkpoint; the rest of the cycle is already DONE. The alert clears when that run pushes 0 FAILED.
+
+**A stuck shard** (no progress: the dashboard's "done" line is flat, and
+`SELECT shard_no, lease_owner, lease_expires_at, heartbeat_at FROM refresh.shards WHERE cycle_id = N AND state =
+'RUNNING' ORDER BY heartbeat_at` shows an old heartbeat).
+- Lease expired and nobody claims it: no `work` process is running. Start one; it resumes from the checkpoint.
+- Lease live but no heartbeat for longer than the lease ttl: impossible by design (the lease is renewed only by
+  progress). A session frozen inside its batch is ended by the server after the lease ttl
+  (`idle_in_transaction_session_timeout`, Phase 7); look for it in `pg_stat_activity` (state `idle in transaction`,
+  `application_name` of the work process) and `SELECT pg_terminate_backend(pid)` if it is still there.
+- The write-strategy switch waits on a refresh batch: the same frozen session; the same remedy.
+
+**Fall back to the old job** (the cycle cannot finish before entitlements must be fresh, or the pipeline has a bug).
+1. Stop every `work` process (Ctrl-C or SIGTERM; a killed one is fine: its batch rolls back, its leases expire).
+2. `$J old-job --spring.profiles.active=local` (one pass over everyone; about 140 s here, about 46 minutes at 100
+   million by EXTRAPOLATION; no checkpoint: if it fails it starts again from the first user).
+3. The pipeline's cycle stays RUNNING. When the pipeline is fixed, `work` on it again: the old job already wrote the
+   right rows, so the remaining shards find nothing to change (a dry run after the old job found 0) and finish at
+   read speed.
+
+**Verify.** Every cycle: `docker exec -i infra-postgres-1 psql -U discount -d discount -v cycle=N -v sample=100 -f -
+< infra/refresh/verify_sample.sql` (about 1 s: the cycle DONE, its shards DONE and tiling its slice, and a random 1%
+of the shards recomputed in SQL). After a change of code or rules, or a disturbed cycle: the full
+`verify_cycle.sql` (every user; about 10 s here, about 3.5 minutes at 100 million by EXTRAPOLATION), which needs the
+expected counts from before the cycle (`rollout_run.sh` shows how).
+
+### Decisions and alternatives we rejected
+| Decision | Why | Rejected |
+|---|---|---|
+| Live metrics by pull (`/metrics` on 9466, JDK HttpServer, Micrometer Prometheus registry; new dependencies `spring-boot-starter-actuator` and `micrometer-registry-prometheus`, versions from the Spring Boot BOM) | The same tooling and format as discount-service and migration-toolkit; no web server for one read-only endpoint | A servlet container (heavier than the job's needs); logs only (no dashboard, no alert) |
+| Copy `MetricsEndpoint` from migration-toolkit instead of sharing it | 90 lines; sharing would need a new module or put an HTTP server into migration-core, which discount-service also uses | A shared metrics module (more structure than one class justifies) |
+| The cycle's OUTCOME pushed to a Pushgateway at every process exit (one group `job=refresh_cycle`, replaced by HTTP PUT; JDK HttpClient and the text format by hand, no client library) | A FAILED shard must keep alerting after the process that saw it has exited; the Pushgateway is Prometheus's documented answer for a batch job's outcome; the content is read from the database, so it is the cycle's state, whichever process pushes last | Push everything periodically (the Pushgateway is not meant as a metrics proxy: dead processes' series never expire); a PostgreSQL datasource in Grafana (gives the trend from `refresh.cycles` but no Prometheus alert, and database credentials in Grafana); an exporter running all the time (another process to own) |
+| The trend panel from the pushed duration (one step per DONE cycle) | The dashboard and the alert use the same series | Reading `refresh.cycles` in Grafana (above); the history before Phase 8 stays in that table |
+| Dry run as a cycle MODE set at plan time | Two processes on one cycle can never disagree; a DRY_RUN cycle can never write; its outcome is never a "last success" | A `--work.dry-run` flag per process (a second process without it would write half a dry run) |
+| The changed-row count added by the lease renewal inside each batch's transaction | Exact under takeovers, the same argument as the checkpoint (Phase 4) | Set once at completion (loses the part done before a takeover; the first version, never committed) |
+| Compare with the old job by counts (dry run = the rows that differ; 0 after the old job) | Exact and cheap; the old job's output and the dry run's decisions are both checked against an independent SQL recomputation | Writing the dry run's output to a shadow table and diffing (doubles the write load the dry run exists to avoid) |
+| Slices by key range | The planner, leases, checkpoints and verifier already work on key ranges; a slice is just bounds | Hash-sampled slices (a cohort across the key space; would need a different shard shape) |
+| Sampled verification by whole shards, closed bounds, a LATERAL range scan per shard | Reads about 1% of the data through the primary keys: about 1 s instead of 10.3 s | Hashing user ids (reads everything); a join with `IS NULL OR` bounds (no index: 21.7 s) |
+| Measure each resource alone (JVM inside the network; store cpuset 2 vs 8 cores; unthrottled vs capped) | A single "workers vs time" curve mixes them; the 2-core cap was found only this way | Trusting the Phase 3 explanation (page writes) |
+| Leave the Compose layout at 2 store cores; vary it per series with `docker update` and restore it | The Initiative 1 load tests and every earlier refresh measurement used it; changing it would make old and new numbers incomparable | Changing `infra/docker-compose.yml` (all earlier results would need rerunning) |
+| Default `work.workers` 2 | The knee: 90% of 8 workers' speed, about a third of their read harm, same unthrottled write speed | Keeping 8 (no gain, triple the harm) |
+| Extrapolate linearly (x20) and label every number | The plan asks for it; the assumptions are listed and the one known to fail (memory) is named | Fitting a curve to two points; leaving out the cases that do not fit |
+
+### Wrong assumptions and what actually happened
+- **"PostgreSQL has all 10 CPUs"** (HANDOFF; the Phase 6 `--cpus 10`). It had TWO: `infra/docker-compose.yml` pins
+  it to `cpuset 1-2` since I1 Phase 8, and `--cpus` is only a quota on top. Every refresh measurement since Phase 1
+  ran against a 2-core store.
+- **"Beyond 2 workers the store's page writes set the pace"** (Phase 3). Even with no writes at all the cycle stopped
+  scaling at 2 workers, and the store used 1.86 of its 2 cores over the workers' time: the store's CPU is the ceiling.
+  With 8 store cores the same cycle went from 10.2 to 6.2 s.
+- **"Docker Desktop's port forwarding is the read ceiling."** It costs about 30-40% (one worker: 30.2 s on the host,
+  18.3 s inside the network) but the curve is just as flat from 2 workers.
+- **"The WAL flush of each batch's commit serialises the workers."** 5x larger batches (9.9 s) and
+  `synchronous_commit=off` (10.5 s) changed nothing.
+- **"More store cores spare the readers."** Readers' p99 during an unchanged 8-worker cycle was 10.7 ms with 2 cores
+  and 12.6 ms with 8 (single runs). Fewer workers spare them; more cores do not. The cause is [UNVERIFIED] (candidates:
+  the probe's pages evicted from the 128 MB buffer pool, the VM's CPU scheduling).
+- **"At 100 million users the runtime creeps toward the cycle length"** (the plan's story). Not with a daily cycle: by
+  EXTRAPOLATION even a rule change that touches everyone takes about 2.9 hours at the cap (12% of 24 h). It does with an
+  hourly cycle: a 25% change takes 79% of the hour, past the alert's 80% with any growth.
+- **"Sampling users by a hash of the id makes verification cheap"** (above: it reads everything).
+
+### Errors and problems faced
+1. First module build of step 1: `branches covered ratio is 0.92, but expected minimum is 0.93`. Added tests for the
+   untested settings and for a sampler and a push that cannot reach the database (`WorkTelemetryTest`): 93.99%.
+2. `ERROR:  VACUUM cannot run inside a transaction block` from `psql -c "SET ...; VACUUM ..."` in a scratch script
+   (one `-c` with two statements is one transaction). Each statement now gets its own `-c`.
+3. Rollout drill r1: every `verify_cycle.sql` call failed with `ERROR:  column reference "status" is ambiguous` (the
+   new join with the `cycle` CTE). The cycles ran, the verdicts were lost; fixed (e010d0b) and the drill rerun (r2).
+4. r1's old job took 289 s instead of about 140 s: my own verification queries scanned the history while it ran. The
+   undisturbed r2 run took 137 s.
+5. `verify_sample.sql` took 21.7 s in its second version (no index use); the third version 0.7-1.0 s.
+6. The first live alert drill typed as one zsh command line: `no such file or directory: .../bin/java -jar ...` (zsh
+   does not split a `$J` variable into words), so nothing ran; rewritten as `alert_drill.sh` (bash).
+7. `capacity_run.sh ... 16` exited 2: 16 workers x 1,000 rows at the 2,000 rows/s floor could wait 8 s, more than
+   half the lease (the Phase 6 guard working as designed); the 16-worker runs pass `--throttle.min-rows-per-second=4000`.
+
+### Failure experiments
+- **A FAILED shard keeps alerting after the process exits, live** (`infra/refresh/alert_drill.sh`, cycle 95, a
+  SYNTHETIC poison shard): `work` exited 1 and pushed `failed 1`; 20 s after the exit Prometheus showed
+  `RefreshShardsFailed firing value=1`; `--work.retry-failed=true` exited 0 and pushed `failed 0`; 20 s later no
+  alert.
+- **The same, in tests.** `WorkCommandIT` (a real Pushgateway container): a run with
+  a FAILED shard exits 1 and pushes `refresh_cycle_shards{state="failed"} 1`; `--work.retry-failed=true` completes
+  the cycle and pushes 0 and the new last success. `rules_test.yml`: the live series ends at minute 10, the pushed one
+  keeps `RefreshShardsFailed` firing until the retry's push at minute 20.
+- **A dry-run shard taken over mid-way** (`DryRunAndSliceIT`): A counts and commits one batch, stalls past its lease, B
+  takes the shard and counts the rest, A's next batch rolls back with its count: the total is exact.
+- **A pusher that cannot push** (unreachable, 404, off) and **a database the sampler cannot read**: warnings, the
+  cycle goes on (`OutcomePusherIT`, `WorkTelemetryTest`).
+- **The read-side ceiling, chased to its cause** (Wrong assumptions): two hypotheses rejected by experiment, the third
+  confirmed by isolating the store's cores.
+
+### Measurements
+Apple M4, Docker Desktop VM (10 CPUs, 8 GB), postgres:16-alpine defaults (shared_buffers 128 MB) pinned to cpuset 1-2
+unless stated, 2026-12-05 23:04 to 2026-12-06 00:24 IST, ON BATTERY (67% -> 39%; Low Power Mode off), app stopped.
+Jars 7f72d3a (step 1) and af50f13 (clean worktree). Data: `docs/data/i3a-phase-8-rollout-2026-12-05.txt`,
+`docs/data/i3a-phase-8-capacity-2026-12-05.txt`. 5,000,000 SYNTHETIC users, SYNTHETIC rule changes.
+
+**The rollout drill** (r2, 8 workers, JVM on the host):
+
+| Step | Cycle | Time | Committed row writes | Verdict |
+|---|---|---|---|---|
+| Dry run after a 25% rule change | 51 | 15 s | 0 (counted 1,237,207 = the rows that differ) | PASS |
+| Old job | - | 137 s | 4,949,001 | - |
+| Dry run after the old job | 52 | 16 s | 0 (counted 0) | PASS |
+| Slice `[usr-1000000, usr-1050000)` after a second rule change | 53 | 4 s | 12,481 (the slice's differing rows; the rest untouched) | PASS |
+| Everyone | 54 | 128 s | 1,224,726 | PASS |
+
+**The read side** (unchanged cycle, worker time from `RESULT wall_ms`):
+
+| Workers | 2 cores, JVM on host | 2 cores, JVM in network | 8 cores, JVM on host | 8 cores, JVM in network |
+|---|---|---|---|---|
+| 1 | 30.2 s | 18.3 s | - | - |
+| 2 | 17.1 s | 10.5 s | 19.5 s | 10.5 s |
+| 4 | 15.5 s | 10.3 s | 15.7 s | 8.0 s |
+| 8 | 14.5 s | 10.2 s | 13.2 s | 6.2 s |
+| 16 | refused (by design) | 11.5 s | 12.6 s | 7.9 s |
+
+Postgres over the workers' time with 8 workers, 2 cores in network: 1.86 cores (of 2); 8 cores in network: about 4.6.
+Thread dumps (host, 8 workers, 2 cores): the workers wait on PostgreSQL's socket about 85% of the time, on CPU about 5%.
+
+**The write side** (25% rule change, 1,237,207 rows, JVM in network): 2 cores unthrottled 27.7 s (2 workers) and
+29.6 s (8); 8 cores unthrottled 29.4 / 14.5 / 15.6 s (2 / 8 / 16 workers); 8 cores at the default cap 124.2 s (9,960
+rows/s). WAL 696-909 MB per cycle (560-735 bytes per changed row).
+
+**Readers' harm** (unchanged cycle, read probe: 1,000 point reads/s; idle p99 1.6-2.3 ms): p99 during the cycle 2.8 /
+3.9 / 6.5 / 10.7 ms with 1 / 2 / 4 / 8 workers on 2 cores; 12.6 ms with 8 workers on 8 cores.
+
+**Other:** planning median 16.4 s (39 plans, 14.6-22.9); `verify_cycle.sql` 10.3 s, `verify_sample.sql` 0.7-1.0 s;
+live metrics during cycle 46: peak 10,014 rows/s, store at most 39.5 us/row, the work JVM at most 0.22 cores.
+
+**EXTRAPOLATION to 100,000,000 users** (x20, `infra/refresh/extrapolate.py`; NOT measured; assumes the same population
+shape, linear cost and the data in memory, which is false here: about 68 GB against an 8 GB VM):
+
+| Cycle at 100 million users (EXTRAPOLATION) | Planning + work | Share of a 24 h interval | Share of a 1 h interval |
+|---|---|---|---|
+| No rule change, 2 store cores (JVM on host) | about 10 minutes | 0.7% | 17% |
+| No rule change, 8 store cores | about 7.5 minutes (planning 73% of it) | 0.5% | 13% |
+| 25% of users change, at the throttle cap (one process) | about 47 minutes | 3.3% | 79% |
+| 25% change, unthrottled, 8 store cores | about 10 minutes | 0.7% | 17% |
+| 100% change, at the throttle cap | about 2.9 hours | 12% | 287% |
+
+Also by EXTRAPOLATION: the old job about 46 minutes per run and 64-68 GB of WAL; a 25% change 14-18 GB of WAL; the full
+verifier about 3.5 minutes.
+
+**Tests** (`mvn -B clean verify` at e0091cf in a clean worktree, 9 min 17 s, 0 failures): refresh-pipeline 67 unit /
+71 integration, 96.12% lines, 93.97% branches (Phase 7: 55 / 65); the other modules unchanged; promtool rule tests SUCCESS.
+
+### Where it differs from production
+- One laptop on battery; the store is one PostgreSQL pinned to 2 cores of a Docker Desktop VM, and the client talks to
+  it through Docker Desktop's port forwarding (30-40% of an unchanged cycle's time). Single runs; no confidence intervals.
+- The extrapolation is linear and assumes the data stays in memory. At 100 million users it would not on this machine;
+  production would size the store's memory or accept disk reads, and either way would measure at a larger scale
+  before trusting the numbers.
+- The throttle's cap (10,000 rows/s) was tuned in Phase 6 against the 2-core store; a production store needs its own
+  sweep, and the cap is per process.
+- No Alertmanager: alerts are visible at http://127.0.0.1:9090/alerts and nobody is paged. One Pushgateway group:
+  two processes that end at the same moment can push in either order (each push is the database's state at that
+  moment, and the next push corrects it). The cycle interval (24 h) is a setting, not a scheduler: nothing starts
+  cycles on time here.
+- The dry run is compared by counts; a production rollout would also keep a sample of the differing users per shard
+  for a person to read. The slice is a contiguous key range (users of one signup period here), not a random cohort.
+- Grafana shows the trend only from Phase 8's pushes; earlier cycles are in `refresh.cycles` only.
+
+### Defend it
+- **What is the capacity of your pipeline, and what limits it?** At 5 million users an unchanged cycle takes about 10
+  s of work and a 25% rule change about 2 minutes at the write throttle's cap. The first limit is the store, not the
+  workers: reading everyone saturated the store's two cores at two workers, and more workers only slowed each shard
+  and hurt readers. For big rule changes the limit is the write budget readers tolerate, which the throttle enforces.
+- **And at 100 million?** By extrapolation, labelled as such: an unchanged cycle in 7-10 minutes, of which planning
+  is most; a 25% change about 47 minutes at the cap; a change to everyone about 3 hours. Fine for a daily cycle, not
+  for an hourly one. I would not trust these until measured at a larger scale, because the data would no longer fit
+  in memory.
+- **How did you find the bottleneck?** By isolating one resource at a time. I moved the client inside the Docker
+  network (removes the host proxy), changed batch size and commit durability (removes WAL flushes), and gave the
+  store more cores. Only the last moved the ceiling; then I found the container had been pinned to two cores all
+  along. My earlier explanation (page writes) had been wrong.
+- **How do you roll a new pipeline out safely?** Dry run first: it computes everything and writes nothing, and its
+  count of rows to change must match an independent SQL check; after the old job runs, a dry run must find nothing to
+  change, which proves both compute the same result for every user. Then a 1% slice for real, verified, then everyone.
+  The old job stays as the fallback, and a RUNNING cycle can be finished later at read speed because the writes are
+  idempotent.
+- **How do you alert on a batch job that has already exited?** It pushes its outcome to a Pushgateway on exit; the
+  alert reads the pushed value, so it keeps firing until a retry succeeds and pushes zero.
+- **How many workers?** Size them to the store, not the job: two here. Eight were 10% faster and tripled readers' p99.
+
+### Initiative 3a retrospective
+**What we built.** A refresh pipeline that replaces a single-pass job, on 5,000,000 SYNTHETIC users and 20,000,300
+SYNTHETIC orders:
+- the old job as a measured baseline: about 140 s and 3.3 GB of WAL per run, back to user 1 after a failure (Phase 1);
+- a shard planner that sizes shards by measured cost, not user count (Phase 2);
+- workers that claim shards with leases and fencing epochs (Phase 3);
+- checkpoints committed with each batch, so a restart loses one batch, not the cycle (Phase 4);
+- idempotent writes stamped with the cycle, so a replay writes nothing (Phase 5);
+- a write throttle that backs off when the store slows (Phase 6);
+- failure drills with a no-gaps/no-duplicates verifier; they found one hole (a frozen batch keeping its shard) (Phase 7);
+- metrics, alerts, a dashboard, a dry run, slices, a runbook, and the capacity model (Phase 8).
+Every line of the plan's 3a narrative maps to a phase (the map at the start of Phase 1).
+
+**The plan's four questions** ("What you can defend"): how leases prevent two workers on one shard (Phase 3 and 7,
+"Defend it"); a slow but not dead worker (Phase 7: the frozen batch and its fix); why idempotent writes matter more
+than exactly-once processing (Phases 5 and 7); how shard size was chosen (Phase 2: by measured cost, 1,000 shards,
+the heaviest user as the floor).
+
+**What went well.**
+- Putting the checkpoint, and later the changed-row count, in the batch's own transaction kept every count exact
+  through kills, takeovers and frozen workers. One rule, applied three times.
+- Checking the RESULT against an independent SQL recomputation (Phase 7) caught a bad verifier edit at once in Phase 8,
+  and made the dry-run comparison with the old job exact for every user.
+- Keeping the old job runnable gave every phase a "before" and made the fallback real.
+
+**What went wrong.** For five phases I explained a ceiling with a story that was never isolated ("the store's page
+writes"), while the store container was pinned to two cores by a Compose setting from Initiative 1. The data was
+right; the explanation was wrong, and the [UNVERIFIED] mark was the only honest part of it. It was found only by
+removing one resource at a time (client placement, commit durability, store cores). Lesson: read the environment's
+actual limits (`docker inspect`, not the Compose file you remember) before explaining a plateau, and treat an
+unexplained plateau as a missing measurement.
+
+**Left open.** Why readers slow down during an unchanged cycle (more store cores did not help); planning time at scale;
+the capacity numbers at 100 million are an extrapolation that assumes the data fits in memory; the throttle's cap was
+tuned on a 2-core store; no Alertmanager. See Open issues.
 
 ---
 
@@ -5440,6 +5775,7 @@ AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean 
 | Cache-aside | The app reads the cache, on a miss reads the database, then fills the cache |
 | Caffeine | An in-process Java cache library; here used for single-flight loading and the rule cache |
 | Calibration (cost model) | Timing real work on sample inputs and fitting a formula to it, so a planner can predict the cost of inputs it has not run (I3a Phase 2: `time = c0 + a*users + b*orders`, about 27 µs per user, 0.35 µs per order) |
+| Capacity model | Cycle time from the resources it uses (per-user read cost, per-row write cost, planning), each measured alone, then scaled to a larger population. A number for a size that was not run is an EXTRAPOLATION and must say so (I3a Phase 8) |
 | Canary | Serving a new code path to a small share of real users first (1%, then 5%, ...) and watching errors, latency and mismatches before going further |
 | Checkpoint | The saved position of a long job (here: last key and row count), written after the work it records, so a restart continues instead of starting over. I3a Phase 4: a shard's `last_key`, written in each write batch's own transaction, so it is exactly the committed work |
 | Circuit breaker | Stops calling a dependency for a while after it fails repeatedly, then tries again; not built here (only a bulkhead and timeouts) |
@@ -5457,7 +5793,7 @@ AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean 
 | COPY (PostgreSQL) | Bulk load: rows are streamed as one CSV or binary stream instead of one INSERT each |
 | Correlation ID | An ID attached to one request and printed in every log line it produces |
 | Coverage floor | The minimum share of lines and branches the tests must execute, or the build fails (JaCoCo here: 93% / 78%) |
-| cpuset | Pinning a container to specific CPU cores, instead of a CPU-time limit (`cpus:`) that throttles in 100 ms periods |
+| cpuset | Pinning a container to specific CPU cores, instead of a CPU-time limit (`cpus:`) that throttles in 100 ms periods. It also caps the cores: the postgres container's `cpuset 1-2` limited the store to two cores whatever `--cpus` said (found in I3a Phase 8) |
 | CREATE INDEX CONCURRENTLY | Builds an index without blocking writes to the table, in several passes; it cannot run in a transaction and waits for every older transaction to finish |
 | Dead tuple / table bloat | Under MVCC an UPDATE or DELETE leaves the old row version behind until VACUUM. VACUUM makes the space reusable but does not shrink the file; `VACUUM FULL` rewrites the table under an exclusive lock |
 | Dead-letter topic (DLT) | Where messages go after they fail permanently, with the error in the headers |
@@ -5465,6 +5801,7 @@ AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean 
 | Decommission (old store) | Stop writing it, keep a verified snapshot for a defined period, delete it; restore is the way back until the snapshot is purged (I2 completion audit, `decommission-*`) |
 | Differential test | Runs the new code and the old code it replaces on the same inputs and requires identical answers |
 | Dropped iteration (k6) | A request an open-model test should have started on schedule but could not (no free virtual user); the run is then INVALID here |
+| Dry run | Running new code on real input with every decision made and nothing written; its counts are checked against an independent recomputation before it may write (I3a Phase 8: `plan --plan.dry-run=true`) |
 | Dual write | Writing every change to both the old and the new store during a migration, with one of them the source of truth |
 | Durability window, safe point | The backfill resumes from the newest checkpointed position at least `backfill.durability-window` (15 s) old, the "safe point", so pages a crashed store lost are copied again |
 | Epoch / fencing token | A number that identifies a version of some state; an action carrying an old one is refused |
@@ -5533,6 +5870,7 @@ AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean 
 | Problem details (RFC 7807) | A standard JSON error body: `type`, `title`, `status`, `detail` |
 | promtool | Prometheus's command-line checker: validates the configuration and runs unit tests of recording and alerting rules against synthetic series |
 | Proof-of-concept benchmark | A comparison of candidate technologies on production-shaped data and workload before choosing one |
+| Pushgateway | A Prometheus component that keeps the last metrics a short-lived job pushed, so they can be scraped and alerted on after the job has exited (I3a Phase 8: the refresh cycle's outcome) |
 | Quorum, R + W > RF | With RF replicas, reading R and writing W replicas where R + W > RF guarantees the read overlaps the latest acknowledged write (2 + 2 > 3) |
 | Ramp | Raising an experiment's traffic in steps (10% → 50% → 100%) |
 | Read committed | PostgreSQL's default isolation: each statement sees data committed before it began |
@@ -5635,22 +5973,27 @@ AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean 
 | Local ScyllaDB differs from PostgreSQL in `updated_at` on about 4.9 million rows after the old-job runs | Expected under OLD_ONLY (ScyllaDB is not written). An I2 drill or a parity scan now needs a backfill or reconcile first | I3a Phase 1 (local stack) |
 | Why HOT updates stay rare (13-66 of 4.9 million per run) even after autovacuum ran | [UNVERIFIED]; the guess (full pages: fillfactor 100 after I2's VACUUM FULL) was not tested | I3a Phase 1 |
 | Read p50 was lower while the old job ran (about 0.23 ms against 0.44-0.50 ms idle, 3 pairs) | Cause [UNVERIFIED] (guess: a busy VM keeps its CPUs out of deep idle); does not change the p99 reading | I3a Phase 1 |
-| Planning reads every user's order count (15.7-16.3 s for 20 million rows, linear: about 5 minutes at 100 million) | Fine at 5 million; at scale use table statistics, a sample, or the previous cycle's shard timings | I3a Phase 2 -> Phase 8 (capacity) |
+| Planning reads every user's order count (15.7-16.3 s for 20 million rows; Phase 8: median 16.4 s over 39 plans) | By EXTRAPOLATION about 5.5 minutes at 100 million, most of an unchanged cycle there (73% on an 8-core store); at scale use table statistics, a sample, or the previous cycle's shard timings | I3a Phase 2 -> Phase 8 (measured, kept open) |
 | The cost model underestimates one very heavy user (363 ms estimated, 444 measured for `usr-0000001` alone) | Its shard is the floor of a plan, so the floor is about 20% higher than planned; why exactly is [UNVERIFIED] | I3a Phase 2 |
 | Random one-off slow shards (up to 51% over the same shard's other run; correlation between runs -0.10) | No plan can predict them; dynamic assignment (many shards, workers pulling the next) must absorb them | I3a Phase 2 -> Phase 3 |
 | Calibration and measure-plan write real rows (idempotent, `updated_at` only) | More WAL and dead rows on the lab store; production would calibrate from each cycle's own shard timings or a dry run | I3a Phase 2 |
-| More workers do not finish sooner: 2 workers 1.8x faster than 1, flat from there (74-95 s), PostgreSQL backends writing data pages themselves (`IO:DataFileWrite` 12% -> 30% of samples) | The store's write path is the ceiling; cause [UNVERIFIED] (buffer eviction with 128 MB `shared_buffers` is the usual one, not tested) | I3a Phase 3 -> Phases 6 and 8 |
+| ~~More workers do not finish sooner: 2 workers 1.8x faster than 1, flat from there~~ Explained in I3a Phase 8: the postgres container is pinned to 2 cores (`cpuset 1-2`); the store's CPU is the ceiling (1.86 of 2 cores busy; 8 cores: 10.2 -> 6.2 s) | `work.workers` defaults to 2 (the knee); size workers to the store's cores | I3a Phase 3 -> Phase 8 (done) |
 | ~~A worker stops on an unexpected failure; no bounded retries, no "failed" shard state~~ Resolved in I3a Phase 4: FAILED after 3 failures, `--work.retry-failed` | A poison shard stops at most 3 workers, then leaves the cycle | I3a Phase 3 -> Phase 4 (done) |
 | Lease ttl and poll interval are laptop values; no jitter on idle polling | Many idle workers would poll in step | I3a Phase 3 |
-| No metrics endpoint for the pipeline yet (the record is `refresh.shards`) | No live dashboard of a running cycle | I3a Phase 3 -> Phase 8 |
-| FAILED shards are reported only by `work`'s exit code and log | Nobody is paged; a cycle can sit RUNNING with FAILED shards | I3a Phase 4 -> Phase 8 (runbook, alerting) |
-| With no writes, the pipeline still stops scaling after about 2 workers (1: 20.9 s, 2: 13.6 s, 4: 12.9 s, 8: 12.5 s) | The ceiling moved to the read side (order-history reads, the per-batch SELECT); cause [UNVERIFIED] | I3a Phase 5 -> Phase 8 (capacity) |
+| ~~No metrics endpoint for the pipeline yet~~ Resolved in I3a Phase 8: `/metrics` on 9466, the outcome pushed to a Pushgateway, Grafana "Refresh pipeline" | - | I3a Phase 3 -> Phase 8 (done) |
+| ~~FAILED shards are reported only by `work`'s exit code and log~~ Resolved in I3a Phase 8: alert `RefreshShardsFailed` on the live or pushed count (keeps firing after the exit), runbook | No Alertmanager locally: the alert is visible, nobody is paged | I3a Phase 4 -> Phase 8 (done) |
+| ~~With no writes, the pipeline still stops scaling after about 2 workers~~ Explained in I3a Phase 8: the store's 2 cores (not the port forwarding, not WAL flushes; both tested) | - | I3a Phase 5 -> Phase 8 (done) |
 | ~~A rule change that alters many rows brings back write volume in proportion~~ Resolved in I3a Phase 6: the write throttle (cap 10,000 rows/s per process, AIMD on write latency) | Measured: 1.24 million rows at 10,000/s took 124 s with read p99 2.6 ms (unthrottled 40 s, 11.4 ms) | I3a Phase 5 -> Phase 6 |
-| A cycle's READS are not paced: an unchanged cycle (no writes) with 8 workers raised read p99 from 2.0 to 11.2 ms | Readers pay for a cycle even when nothing changes; fewer workers or read pacing are the levers ([TBD], measured with the capacity model) | I3a Phase 6 -> Phase 8 |
+| A cycle's READS are not paced: readers' p99 during an unchanged cycle 2.8 / 3.9 / 6.5 / 10.7 ms with 1 / 2 / 4 / 8 workers (idle about 1.7), and 12.6 ms with 8 workers on 8 store cores | Measured in I3a Phase 8; mitigated by the default of 2 workers. More store cores did not help; the cause is [UNVERIFIED] (buffer-pool eviction of the readers' pages, the VM's scheduling). Read pacing not built | I3a Phase 6 -> Phase 8 (measured, kept open) |
 | The write throttle's cap is per process (two processes: twice the cap) | The adaptive part makes them back off together on the same latency, but the hard cap does not add up; a shared budget would need a shared counter | I3a Phase 6 |
-| The throttle's numbers (cap 10,000, 100 us/row) were tuned on this laptop's store, single runs | Another store or machine needs its own sweep (`rate_sweep.sh`, the DEBUG window lines) | I3a Phase 6 |
+| The throttle's numbers (cap 10,000, 100 us/row) were tuned on this laptop's 2-core store, single runs | The 8-core store wrote 85,400 rows/s unthrottled, 8.5x the cap (I3a Phase 8); another store or machine needs its own sweep (`rate_sweep.sh`, the DEBUG window lines) | I3a Phase 6 |
 | The postgres container has Docker's default 64 MB `/dev/shm` | A manual parallel VACUUM fails (`could not resize shared memory segment ... No space left on device`); runs with `max_parallel_maintenance_workers = 0`. Compose `shm_size` would fix it | I3a Phase 6 |
 | The read probe (pgbench) runs inside the postgres container | Under a CPU limit on that container the probe is starved too, so its latencies overstate a reader's; fine for comparing runs, not as absolute numbers | I3a Phase 6 |
 | ~~A worker frozen inside its write batch keeps its shard (and the write-strategy row) locked past its lease~~ Resolved in I3a Phase 7: `idle_in_transaction_session_timeout` = the lease ttl on every work session | Was: shard stuck and strategy switches blocked for the life of the session (up to 2 h with default TCP keepalive); now ended after one lease (measured 10 s) | I3a Phase 3 -> Phase 7 |
-| The full output check (`verify_cycle.sql`) recomputes every user in SQL | About 12 s for 5 million users here; at 100 million a job of its own: sample plus shard tiling routinely, the full check rarely | I3a Phase 7 -> Phase 8 |
+| ~~The full output check recomputes every user~~ I3a Phase 8: `verify_sample.sql` (cycle DONE, shards tiling, a random 1% of the shards) in about 1 s; the full check (10.3 s here, about 3.5 minutes at 100 million by EXTRAPOLATION) after a change of code or rules | - | I3a Phase 7 -> Phase 8 (done) |
 | Not tested: a PostgreSQL restart or failover in the middle of a cycle; a real network partition (only SIGSTOP) | The session timeout is a server-side timer and should cover a partition the same way ([UNVERIFIED]) | I3a Phase 7 |
+| The capacity extrapolation assumes the data stays in memory | 3.4 GB here becomes about 68 GB at 100 million users against an 8 GB VM; reads from disk would cost more, by how much is [UNVERIFIED]. Measure at a larger scale before trusting any 100-million number | I3a Phase 8 |
+| Measurements with the JVM on the host include Docker Desktop's port forwarding | 30-40% of an unchanged cycle's time (30.2 vs 18.3 s with one worker); compare runs only with the same client placement (`capacity_run.sh IN_DOCKER=1`) | I3a Phase 8 |
+| One Pushgateway group for the cycle's outcome | Two processes ending at the same moment can push in either order; the next push corrects it | I3a Phase 8 |
+| `verify_cycle.sql` check 9 (the shards' `changed_rows`) fails for cycles run before refresh V6 (the column was NULL) | Only for re-verifying old cycles 1-46 | I3a Phase 8 |
+| The dry run compares counts, not a per-user diff | A wrong count shows that something differs, not which users; production would keep a sample of differing users per shard | I3a Phase 8 |
