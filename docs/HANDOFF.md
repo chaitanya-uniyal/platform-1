@@ -1,16 +1,17 @@
 # Handoff
 
 **Status (2026-12-05, evening):** Initiatives 1 and 2 are done (with their audits, study books and interview guides).
-**Initiative 3a, Phases 1-6 are done** (order histories and the old job; the cost-based shard planner; the worker
-pool with leases; the checkpoint table; idempotent writes stamped with `cycle_id`; the write throttle with backpressure,
-all measured). **Waiting for the user's "go"** before Phase 7 (failure testing: kill workers mid-run, expire a lease on
-purpose, two workers on one shard; verify no duplicates and no gaps). Ask before the stretch modules 3b and 3c.
-Initiative 4 comes after 3a.
+**Initiative 3a, Phases 1-7 are done** (order histories and the old job; the cost-based shard planner; the worker
+pool with leases; the checkpoint table; idempotent writes stamped with `cycle_id`; the write throttle with backpressure;
+failure testing with a no-gaps/no-duplicates verifier, all measured). **Waiting for the user's "go"** before Phase 8
+(capacity model: throughput at real scale, extrapolated to 100 million users, labelled as an extrapolation, the first
+bottleneck). Phase 8 is the last of 3a: it closes Initiative 3a (retrospective). Ask before the stretch modules 3b and
+3c. Initiative 4 comes after 3a.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
 the "Initiative 1 completion audit"; Initiative 3a sections after the "Initiative 2 completion audit"; Glossary; Open
-issues last). Data: `docs/data/` (`i3a-phase-6-*` for the latest phase).
+issues last). Data: `docs/data/` (`i3a-phase-7-*` for the latest phase).
 Study books: `docs/initiative-1-notes/` and `docs/initiative-2-notes/` (each rebuilt by its `build.sh`).
 Interview guides: `docs/initiative-1-interview-guide/` and `docs/initiative-2-interview-guide/` (each rebuilt and
 checked by its `build.sh`; no code names, every number traceable).
@@ -43,6 +44,11 @@ checked by its `build.sh`; no code names, every number traceable).
   `throttle_*`; `--logging.level.com.platform1.discount.refresh.throttle=DEBUG` prints every window. Scripts
   `infra/refresh/rule_change.sql` (SYNTHETIC rule change), `throttle_run.sh` (cycle under the read probe,
   `SLOW_STORE=`), `rate_sweep.sh`, `slow_store.sh`. Local DB: cycles 23-36 DONE; entitlements equal the history again.
+- Phase 7: `infra/refresh/verify_cycle.sql` (8 checks, a verdict), `infra/refresh/failure_run.sh` (kill | pause <s>
+  | expire <rounds>; `AUDIT=1` = temporary trigger in schema `lab_audit`, dropped on exit, counts committed writes:
+  `pg_stat_user_tables` also counts rolled-back writes); `worker/SessionTimeoutDataSource` (every work session:
+  `idle_in_transaction_session_timeout` = lease ttl, the fix for a worker frozen inside its batch); `Worker` treats an
+  error after the lease is gone as a lost lease. `FailureIT` (audit trigger, 4 tests). Local DB: cycles 37-45 DONE.
 - Open items: no cache eviction (decided: TTL-bounded); the read-side ceiling at about 2 workers, reads not paced (an
   unchanged cycle raises read p99 2.0 -> 11.2 ms) and planning time at scale (Phase 8); alerting on FAILED shards
   (Phase 8); throttle cap per process; postgres `/dev/shm` 64 MB (manual VACUUM: `SET
@@ -93,13 +99,13 @@ same text (it matches itself and never ends).
 drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
 while a drill runs (8 GB Docker VM).
 
-**Next action:** wait for "go". On "go": Phase 7 of 3a (`docs/PLAN.md` "What you build" step 7: kill workers
-mid-run, expire a lease on purpose and run two workers against one shard; verify the final output has no duplicates
-and no gaps). Add its HANDBOOK section with a `> WORK IN PROGRESS` marker and follow the loop. Inputs: Phases 3-4
-already have `work_kill.sh` and `work_restart.sh` (kill a process; restart at 80%), `WorkerIT` (a fenced slow
-worker); Phase 7 needs the deliberate lease expiry, two workers on one shard, and a no-duplicates/no-gaps check
-against the history (`rule_change.sql`'s check computes rows that differ from the history). Use a 25% rule change
-so a cycle has real writes (about 125 s at the default throttle).
+**Next action:** wait for "go". On "go": Phase 8 of 3a (`docs/PLAN.md` "What you build" step 8: measure throughput
+at real scale, extrapolate to 100 million users, label it as an extrapolation, name the first bottleneck). Also owed
+to Phase 8 by earlier phases (HANDBOOK narrative-to-phase map and Open issues): the dry-run mode compared with the old
+job's output, a small slice then everyone, the runbook, the runtime-trend dashboard (the pipeline's metrics endpoint),
+alerting on FAILED shards, planning time at scale, the read-side ceiling at about 2 workers (reads not paced), and a
+sampled output check instead of the full `verify_cycle.sql` at scale. Then close Initiative 3a with its retrospective
+(and ask before 3b / 3c). Add the Phase 8 HANDBOOK section with a `> WORK IN PROGRESS` marker and follow the loop.
 
 **Run and test.**
 ```

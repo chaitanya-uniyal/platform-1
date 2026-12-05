@@ -106,7 +106,12 @@ Initiative 3a (in progress): refresh-pipeline (command line; its own schema `ref
     windows in a row above 100 us/row halve the rate (floor 2,000), each healthy window adds 1,000; work refuses a
     throttle that could outwait half the lease ttl; measured: 1.24 million rows at 10,000/s 124 s with read p99
     2.6 ms (unthrottled 40 s, 11.4 ms); store slowed to 0.4 CPU: read p99 1.1 s adaptive vs 8.8 s fixed
-  next: Phase 7 (failure testing: kill workers, expire a lease, two workers on one shard; no duplicates, no gaps)
+  failure testing (Phase 7): verify_cycle.sql proves a cycle left no gaps (shards DONE and tiling the key space, every
+    row equal to its history) and no duplicates (committed writes = rows to change, none twice); drills: 3 processes
+    SIGKILLed, every lease expired every 2 s (116 takeovers), a process frozen 40 s inside a batch: all PASS; the
+    frozen batch had kept its shard and the write-strategy row locked past its lease -> every work session now has
+    idle_in_transaction_session_timeout = the lease ttl (taken over within 20 s)
+  next: Phase 8 (capacity model: measure, extrapolate to 100 million users, the first bottleneck; dry run, runbook)
 ```
 
 **Run and test.** Environment: macOS 27.0.1, JDK 21.0.8, Maven 3.9.12, Docker 29.9.3 with Compose v5.7.1. The default
@@ -225,6 +230,8 @@ infra/refresh/cycle_run.sh 4 <name>            # Phase 5: a fresh cycle with WAL
 docker exec -i infra-postgres-1 psql -U discount -d discount -v action=change -v percent=25 -f - < infra/refresh/rule_change.sql   # SYNTHETIC
 infra/refresh/throttle_run.sh 8 <name> 240 [--throttle.adaptive=false --throttle.max-rows-per-second=N]   # cycle under the read probe
 SLOW_STORE="30 40 0.4" infra/refresh/throttle_run.sh 8 <name> 280   # postgres at 0.4 CPU from 30 to 70 s; rate_sweep.sh <pct> 8 <name> <rates...>
+# Phase 7 (checked 2026-12-05: each about 2.5 min including the 25% rule change): a fault, then the no-gaps/no-duplicates verdict
+AUDIT=1 infra/refresh/failure_run.sh kill <name>       # or: pause <name> 40 | expire <name> 15; AUDIT=1 counts committed writes exactly
 # Phase 5 needs discount-service's Flyway V16 (entitlements.refresh_cycle_id): start discount-service once, as for V9
 ```
 Results go to `infra/k6/results/` (git-ignored); Grafana is on http://127.0.0.1:3000. Read `RESULT run validity=`
@@ -232,7 +239,7 @@ first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 M
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-12-05 17:18 IST, `mvn -B clean verify` at 72b0a34 in a clean git worktree, 8 min 13 s, Apple M4, 10 cores, 16 GB; Python 18 OK, promtool SUCCESS)
+**Status** (last verified 2026-12-05 21:01 IST, `mvn -B clean verify` at 8905157 in a clean git worktree, 8 min 32 s, Apple M4, 10 cores, 16 GB; Python 18 OK, promtool SUCCESS)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -260,7 +267,8 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I3a P4 Checkpoint table | done: state PENDING/RUNNING/DONE/FAILED, `last_key` and heartbeat written by the lease renewal inside each batch's own transaction (exactly the committed work); resume strictly after the key; FAILED after 3 failures, `--work.retry-failed`; killed at 80%, the restart did only the open 20% in 19 s (the old job: 137 s from user 1), no user written twice | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 35 / 48, 94.88% / 92.90% |
 | I3a P5 Idempotent writes stamped with cycle_id | done: write only what a cycle changes, stamped `refresh_cycle_id` (discount-service V16); unchanged rows left out before the upsert (an upsert that skips still locks: 616 MB of WAL found and fixed); one RUNNING cycle (V5); an unchanged cycle 13.6 s and 2.2 MB WAL (Phase 3: 80 s, 3.3 GB); 14,943 drifted rows repaired and stamped exactly | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 38 / 54, 95.03% / 93.46% |
 | I3a P6 Backpressure and rate limiting | done: a token bucket on rows written shared by a process's workers (cap 10,000/s), taken outside every transaction; AIMD on the store's write latency per row (2 one-second windows in a row above 100 µs/row halve it, floor 2,000); `work` refuses a throttle that could outwait the lease; full-speed rewrite of 4.9 million rows raised read p99 2.4 -> 63 ms, at the cap 1.24 million rows kept it at 2.6 ms (124 s instead of 40 s); store slowed to 0.4 CPU: read p99 1.1 s adaptive vs 8.8 s fixed; a first adaptive rule that reacted to noise found and replaced | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 55 / 58, 95.43% / 93.58% |
-| I3a P7-P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
+| I3a P7 Failure testing | done: `verify_cycle.sql` (no gaps: shards DONE and tiling the key space, every row equal to its history; no duplicates: committed writes = rows to change, none twice, counted with an audit trigger); kill (3 processes), expire (every live lease every 2 s: 116 takeovers) and pause drills all PASS; the pause found a hole: a worker frozen inside its batch kept its shard and the write-strategy row locked past its lease (40 s measured) -> `idle_in_transaction_session_timeout` = lease ttl on every work session (taken over within 20 s) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 55 / 65, 95.66% / 93.64% |
+| I3a P8, Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
 **The 13 things to understand**
@@ -5220,67 +5228,160 @@ on battery (43% to 19%) until 16:43, then charging. Jars ca46454 (Phase 5 code),
 
 ## Initiative 3a, Phase 7: Failure testing
 
-> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+### What we built
+A way to prove, after any disrupted cycle, that the output has no gaps and no duplicates, and the failure drills that
+use it. One of them found a hole in the lease design, now fixed. Files:
+- `infra/refresh/verify_cycle.sql`: 8 checks for one cycle (see How it works), a PASS/FAIL verdict.
+- `infra/refresh/failure_run.sh`: a cycle with real writes (a SYNTHETIC 25% rule change), several `work` processes, and
+  one fault: `kill` (SIGKILL processes at 25/50/75%), `pause` (freeze a process with SIGSTOP while one of its workers
+  is inside a write batch), `expire` (expire every live lease every 2 s while its owner keeps working). `AUDIT=1`
+  counts committed writes exactly with a temporary trigger.
+- `worker/SessionTimeoutDataSource`: every session of the work command carries `idle_in_transaction_session_timeout`
+  = the lease ttl (the fix).
+- `worker/Worker`: an error that arrives after the lease is already gone counts as a lost lease, not a shard failure.
+- `FailureIT` (4 tests with a test-only audit trigger) and `SessionTimeoutDataSourceIT`.
 
-**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
+### Why it exists
+The plan: "Kill workers mid-run, expire a lease on purpose and run two workers against one shard. Verify the final
+output has no duplicates and no gaps." Phases 3-5 each tested their own mechanism (leases, checkpoints, idempotent
+writes). This phase attacks them together, on the full data set, and checks the end result rather than the mechanism.
 
-1. Tools: `infra/refresh/verify_cycle.sql` (8 checks: cycle DONE; no gaps = every shard DONE, the shards tile the key
-   space, no row differs from the history; no duplicates = rows stamped with the cycle AND row writes counted by
-   `pg_stat_user_tables` both equal the rows that had to change; rows newer than the history kept and unstamped).
-   Shown to FAIL on cycle 35 (its rows were since rewritten by cycle 36). `infra/refresh/failure_run.sh` (modes kill,
-   pause, expire; each process names its sessions `ApplicationName=refresh-<tag>`). The first version used
-   `declare -A` and `${!pid[@]}`: macOS runs `/bin/bash` 3.2 (no associative arrays); rewritten with `pid_<tag>`
-   variables before the first run.
-2. First runs (jar f548c73 = the code of 72b0a34, clean worktree; 25% rule change, 1,237,207 rows, two processes of 4
-   workers):
-   - kill (cycle 37): A, B, C SIGKILLed at 251 / 503 / 750 shards DONE, each holding 4 live leases; D finished; 12
-     shards with 2 attempts. 7 checks PASS, but `dups: row writes counted 1237954 wanted 1237207 FAIL` (747 more).
-     Wrong assumption: "n_tup_ins + n_tup_upd counts committed writes." The statistics also count rows written by
-     transactions that later ROLLED BACK (PostgreSQL adds them to the counters and to the dead tuples). Hypothesis:
-     the 747 are the in-flight batches of the 3 killed JVMs (747 = 3 x 249, about one batch of 1,000 users at 25%
-     changed). To be checked with an exact count of committed writes.
-   - expire (cycle 38): 15 rounds, each expiring 7-8 live leases while their owners kept working; 58 leases lost per
-     process, 116 shards with 2 attempts; VERDICT PASS, writes counted exactly 1,237,207.
-   - pause 40 (cycle 39): A stopped (SIGSTOP) at the first try with one session `idle in transaction, xid 1039666,
-     locks 6, last: INSERT INTO entitlements ...`, i.e. between its upserts and its commit. Locking the write-strategy
-     row then: `ERROR:  could not obtain lock on row in relation "migration_settings"`. 20 s into the freeze, A's three
-     other shards had been taken over, but shard 842 was `owner A, epoch 1, lease expired true, state RUNNING`: an
-     EXPIRED lease nobody could claim. VERDICT PASS (A was fenced when it resumed: 4 leases lost).
-   Wrong assumption (Phase 3): "if a worker dies, its lease expires and another worker takes the shard." True for a
-   process that DIES (its sockets close, PostgreSQL rolls its transaction back at once: every kill run). False for a
-   worker that HANGS inside its write transaction: the renewal row-locked the shard, the claim skips locked rows
-   (`FOR UPDATE SKIP LOCKED`), so the shard stays stuck for as long as the session lives (a hung or partitioned host:
-   until TCP keepalive gives up, 2 hours by default on Linux). Worse, the batch also holds the write-strategy row
-   FOR SHARE, so an operator's strategy switch (Initiative 2's rollback lever) blocks just as long.
-3. Second runs (same jar; `AUDIT=1`: a temporary trigger in schema `lab_audit` records every COMMITTED write; dropped
-   on exit, checked absent afterwards):
-   - kill (cycle 40): `AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by
-     other cycles 0`; counters minus committed = 500 rolled-back writes. The hypothesis holds: the extra writes are
-     batches in flight when a JVM died, rolled back by PostgreSQL. VERDICT PASS with the exact count.
-   - pause 40 (cycle 41): A caught right after its lease renewal (`last: UPDATE refresh.shards SET lease_expires_at
-     ...`). Shard 764 `owner A, epoch 1, lease expired true, state RUNNING` at 20 s and at 40 s of the freeze (the
-     other three shards of A were taken over and DONE). VERDICT PASS.
-   - My probe was wrong: the strategy row read `free`, then `could not obtain lock`, then `free`. `FOR UPDATE NOWAIT`
-     also collides with the HEALTHY process's batches, which hold the row FOR SHARE for milliseconds, so one "locked"
-     reading proves nothing (the first run's included). Fixed: the probe waits up to 2 s (`lock_timeout`), which only
-     a frozen holder outlasts, and the script now freezes A only after its upserts (`query LIKE 'INSERT INTO
-     entitlements%'`), when it surely holds the strategy row.
-4. pause 40 again with the fixed probe (cycle 42): A frozen after its upserts (`idle in transaction, xid 1063266,
-   locks 7, last: INSERT INTO entitlements ...`). The strategy row could not be locked within 2 s at 0, 20 and 40 s of
-   the freeze (`canceling statement due to lock timeout`); shard 558 `owner A, epoch 1, lease expired true, state
-   RUNNING` at 20 and 40 s. VERDICT PASS: the hole costs liveness and blocks operators, it does not corrupt data (A's
-   batch commits when it wakes, and nobody else could have written that shard meanwhile).
-5. The fix, first version: `idle_in_transaction_session_timeout=${work.lease-ttl}` through pgjdbc `options` in
-   application.yml, plus a check in `work`. `WorkCommandIT` then failed: `Unable to obtain connection from database:
-   FATAL: -1000 ms is outside the valid range for parameter "idle_in_transaction_session_timeout"` (the test's
-   `--work.lease-ttl=-1s`, which `work` used to refuse as a usage error, now broke every connection at start-up; and
-   Spring's `1m` is not a PostgreSQL unit). Second version: `worker/SessionTimeoutDataSource` sets the timeout (in
-   ms, = the validated lease ttl) on every session the work command borrows; no yml, no extra check, other commands
-   untouched. `Worker`: an error after the lease is already gone counts as a lost lease (the worker goes on), not as
-   a failure of the shard. `FailureIT` (4 tests, a test-only audit trigger): two workers on one shard at once; lease
-   chaos (200 ms leases, random 0-300 ms pauses); a frozen batch holds its shard past its lease (the control); with
-   the timeout the shard is taken over while A is still frozen, output exact. refresh-pipeline 55 / 65 tests, 95.66%
-   lines, 94.08% branches.
+### How it works
+**What "no gaps, no duplicates" means here, and how it is checked** (`verify_cycle.sql`):
+
+| Property | Check |
+|---|---|
+| Every user was covered | every shard DONE; the shards tile the key space (the first starts at -inf, each starts where the previous ended, the last ends at +inf) |
+| Every user's output is right | no row differs from what its order history implies (recomputed in SQL, independently of the Java code) |
+| No row written twice | the rows stamped with the cycle AND the committed row writes both equal exactly the rows that had to change (1,237,207) |
+| Order events kept | the 50,999 rows newer than the history are still newer, and none carries the cycle's stamp |
+
+The output table has one row per user (primary key), so a duplicate ROW is impossible by construction. The real
+question is a duplicate WRITE: did two workers both apply a user's change? Counting committed writes answers it. It
+is counted with a trigger that records each committed write. PostgreSQL's own table counters are not enough, because
+they also count rows written by transactions that later rolled back (a batch in flight when its JVM was killed).
+
+**The three faults:**
+- **Kill** (a process dies): its sockets close, PostgreSQL rolls back its open batches at once, its leases expire after
+  the ttl (10 s), and other workers resume its shards from their checkpoints. Three processes were killed in one
+  cycle, each holding 4 shards.
+- **Expire** (a lease expires on purpose while its owner is alive and working): the next claimer takes the shard
+  (epoch + 1) and resumes from the checkpoint, while the old owner keeps going. Its next batch's lease check fails
+  (wrong epoch), so that batch rolls back. This is "two workers against one shard", 116 times in one cycle.
+- **Pause** (slow but not dead): a process frozen with SIGSTOP while one of its workers is inside a write batch.
+
+**The hole the pause found.** A batch renews its lease as the first statement of its own transaction, which row-locks
+the shard until the commit. A claim skips locked rows (`FOR UPDATE SKIP LOCKED`). So if a worker freezes INSIDE a
+batch, its lease expires but nobody can claim the shard: it stays stuck for as long as the session lives. The
+same frozen batch also holds the write-strategy row (FOR SHARE), so an operator's strategy switch (Initiative 2's
+rollback lever) waits too. A killed process does not do this (its connection closes); a hung or network-cut host
+does, for up to 2 hours (Linux's default TCP keepalive). Measured: shard stuck and strategy row unlockable for the
+whole 40 s freeze.
+
+**The fix.** Every session of the work command gets `idle_in_transaction_session_timeout` = the lease ttl. The server
+then ends a session that sits idle inside a transaction for a lease: its batch rolls back, the shard row and the
+strategy row are free, and the shard can be taken over. Measured: 10 s after the freeze PostgreSQL ended the frozen
+sessions; the shard was taken over and the strategy row free within 20 s. A healthy session is never idle that long: the
+streaming read waits inside its transaction only while its worker waits for the throttle (at most half a lease,
+enforced since Phase 6) and writes one batch.
+
+**Why the output stays right through all of this.** Three mechanisms, each from an earlier phase:
+1. **Fencing** (Phase 3): a batch commits only if its first statement finds this worker still holding the lease at
+   its epoch. A worker whose lease was taken cannot commit anything more.
+2. **Checkpoint in the same transaction** (Phase 4): the checkpoint moves only with the batch it describes, so the next
+   owner starts exactly after the last committed user. No gap, no overlap.
+3. **Idempotent writes** (Phase 5): even if a range were processed twice, the second pass writes nothing, because the
+   rows are already right.
+
+### Decisions and alternatives we rejected
+| Decision | Why | Rejected |
+|---|---|---|
+| Verify the RESULT (output vs history, committed writes), not the mechanism | A bug anywhere (planner, leases, checkpoints, write rule) shows up in the result; the mechanisms already have their own tests | Checking lease events only (proves the protocol ran, not that the output is right) |
+| Recompute the expected output in SQL | An independent second implementation of the rule: a bug in the Java fold would not hide itself | Comparing with the Java code's own output (would agree with its own bug) |
+| Count committed writes with a temporary trigger (`AUDIT=1`, schema `lab_audit`, dropped on exit and checked absent) | Exact, and the table's counters were shown to include rolled-back writes (747 and 500 extra in the kill runs) | `pg_stat_user_tables` counters (counted rollbacks); WAL decoding (needs `wal_level=logical`, a restart) |
+| Freeze with SIGSTOP at a chosen moment (a session inside a batch after its upserts) | Reproduces a GC pause or a hung host exactly where it hurts most; a random moment usually lands outside any transaction | Random pauses only (the first run's catch was luck) |
+| The fix: `idle_in_transaction_session_timeout` = the lease ttl, set by the work command on its own sessions (`SessionTimeoutDataSource`) | One server-side bound, the same as the lease's; derived from the validated ttl, so it cannot disagree with it; other commands untouched | A yml `options` placeholder (first attempt: an invalid ttl broke every connection at start-up, and `1m` is not a PostgreSQL unit); TCP keepalive tuning (only covers dead hosts, not a frozen process); renewing the lease outside the batch transaction (loses Phase 4's "checkpoint commits with its batch") |
+| An error after the lease is gone = a lost lease, the worker goes on | The frozen worker's error is caused by losing its shard, not by the shard; recording it as a failure would push innocent shards toward FAILED and stop the worker | Treating it as a shard failure (the old behaviour) |
+
+### Wrong assumptions and what actually happened
+- **"If a worker dies, its lease expires and another worker takes the shard"** (Phase 3). True for a process that
+  dies. False for one that hangs inside its write batch: the shard was stuck with an expired lease for the whole 40 s
+  freeze, and the write-strategy row was locked just as long. Fixed with the session timeout.
+- **"The table's write counters count committed writes."** They also count writes of transactions that rolled back:
+  747 and 500 more than the committed writes in the two kill runs (the batches in flight when each JVM was killed).
+  The exact count comes from the audit trigger.
+- **"A lock probe with NOWAIT shows who holds the strategy row."** It also collides with healthy batches, which hold
+  the row for milliseconds; one "locked" reading proved nothing. The probe now waits up to 2 s.
+
+### Errors and problems faced
+1. `failure_run.sh` first used `declare -A`: macOS's `/bin/bash` is 3.2 (no associative arrays). Rewritten with
+   `pid_<tag>` variables before the first run.
+2. `dups: row writes counted 1237954 wanted 1237207 FAIL` (cycle 37): the counters include rolled-back writes
+   (Wrong assumptions). Resolved with `AUDIT=1`.
+3. The first strategy-row probe (`FOR UPDATE NOWAIT`) gave contradicting readings (Wrong assumptions).
+4. First version of the fix in application.yml: `WorkCommandIT` failed with `FATAL: -1000 ms is outside the valid
+   range for parameter "idle_in_transaction_session_timeout"` (a test's `--work.lease-ttl=-1s` now broke every
+   connection instead of being a usage error). Moved into code (`SessionTimeoutDataSource`).
+
+### Failure experiments
+All on 5,000,000 SYNTHETIC users, a 25% rule change (1,237,207 rows must change, 50,999 must stay), 1,000 shards,
+processes of 4 workers (data file sections 1-4):
+
+| Fault | Code | Cycle | What happened | Verdict |
+|---|---|---|---|---|
+| kill A, B, C at 25 / 50 / 75% (start C, D) | Phase 6 | 40 | 12 shards taken over; 500 writes rolled back with the killed JVMs | PASS, 1,237,207 committed writes, 0 users twice |
+| expire every live lease every 2 s, 15 times | Phase 6 | 38 | 116 shards run by two workers; 58 + 58 leases lost (fenced) | PASS |
+| pause one process 40 s inside a batch | Phase 6 | 42 | frozen batch's shard stuck with an expired lease for 40 s; strategy row locked 40 s | PASS, but stuck |
+| pause, same | fix | 43 | PostgreSQL ended the frozen sessions 10 s in; all 4 shards taken over within 20 s; strategy row free | PASS |
+| kill, same | fix | 44 | as before (250 rolled back) | PASS |
+| expire, same | fix | 45 | 117 takeovers | PASS |
+
+**Tested** (`FailureIT`, audit trigger on 2,000 users all to be rewritten): two workers running one shard at once
+(A's lease expired after its 3rd batch while A keeps going; B claims epoch 2, A is fenced); lease chaos (4 workers, 10
+shards, 200 ms leases, random 0-300 ms pauses, many takeovers); the control (without the timeout a frozen batch keeps
+its expired shard unclaimable); the fix (with it, B completes the shard while A is still frozen, A goes on, no failure
+recorded). Each ends with every row written exactly once and equal to the history.
+
+### Measurements
+Apple M4, Docker Desktop VM (10 CPUs, 8 GB), postgres:16-alpine with default settings, 2026-12-05 20:21-20:52 IST, on
+AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean worktrees. Data file:
+`docs/data/i3a-phase-7-failure-testing-2026-12-05.txt`.
+
+| What | Result |
+|---|---|
+| Cycle time under each fault (fix) | kill 82 s (12 shards taken over), expire 68 s, pause 87 s; an undisturbed run of the same set-up was not made ([TBD]) |
+| Rolled-back writes per killed JVM | about one batch (250 rows at 25% changed): 747, 500, 250 over three kill runs |
+| Frozen session ended by PostgreSQL (fix) | 10 s after the freeze (15:15:54 -> 15:16:04 UTC) |
+| Takeovers in one expire run | 116 (Phase 6 code), 117 (fix) |
+| Tests | refresh-pipeline 55 unit / 65 integration, 95.66% lines, 93.64% branches (clean worktree; 94.08% in an earlier build: the lease-chaos test reaches some branches only on some runs) |
+
+### Where it differs from production
+- The "hung host" is a SIGSTOP on one laptop. A real network partition also leaves sockets half-open; the timeout
+  covers it the same way (it is a server-side timer), but that was not tested.
+- The audit trigger is a lab instrument: production would count with its own write log or CDC stream, not a trigger.
+- The verifier recomputes every user in SQL (about 12 s here). At 100 million users that is a job in itself;
+  production would verify a sample plus the shard tiling, and run the full check rarely (Phase 8's dry run).
+- Faults one at a time, single runs; no fault in the database itself (a PostgreSQL restart mid-cycle is not tested).
+
+### Defend it
+- **How do you know there are no gaps and no duplicates?** I check the result, not the mechanism: every shard DONE
+  and the shards tile the key space; every user's row equals what its order history implies (recomputed in SQL); and
+  the committed writes equal exactly the rows that had to change, with no user written twice. All of that after
+  killing three processes, after 116 forced takeovers, and after freezing a worker mid-batch.
+- **What happens if a worker is slow but not dead?** If it is slow between batches, its lease expires, another worker
+  takes the shard, and its next batch fails the lease check and rolls back (fencing). If it freezes INSIDE a batch, it
+  holds the shard's row lock, and that was a real hole: nobody could take the shard over, and the write-strategy switch
+  was blocked too. I found it with a SIGSTOP drill and fixed it with a server-side idle-in-transaction timeout equal
+  to the lease ttl. Measured: before, stuck for the whole 40 s; after, taken over within 20 s (the server ended the
+  session at 10 s).
+- **Two workers on one shard: what stops them both writing?** Every batch's first statement renews the lease only if
+  this worker still holds it at its epoch, and that row stays locked until the batch commits. The new owner has a
+  higher epoch, so the old owner's next batch fails and rolls back. And the checkpoint commits with its batch, so the
+  new owner starts exactly where the last committed batch ended.
+- **Why not exactly-once processing?** Users can be processed twice (a takeover redoes uncommitted work). The effects
+  are exactly once: fencing stops a second commit, and the idempotent write rule makes a replay write nothing.
+- **What surprised you?** That killing workers was the EASY failure: a dead process closes its connections and the
+  database cleans up at once. A frozen one is the dangerous one, because it still looks alive to the database.
 
 ---
 
@@ -5360,7 +5461,7 @@ on battery (43% to 19%) until 16:43, then charging. Jars ca46454 (Phase 5 code),
 | Kill switch | A flag change that moves all traffic back to the old path at once; here `rollout_pct = 0`, seen by each instance within about the 5 s flag refresh |
 | Knee | The load at which latency stops being flat and starts climbing steeply; capacity is usually quoted just below it |
 | Last-write-wins (write timestamp) | Cassandra-style stores keep, per cell, the value with the highest write timestamp; here the timestamp is set to the entitlement version |
-| Lease | A lock that expires on its own unless renewed: a dead holder cannot keep it. Here renewed by progress (each write batch), so a stuck holder loses it too |
+| Lease | A lock that expires on its own unless renewed: a dead holder cannot keep it. Here renewed by progress (each write batch), so a stuck holder loses it too; a holder frozen INSIDE a batch also needed its session ended (I3a Phase 7: idle-in-transaction timeout = the ttl) |
 | Lease (claiming work) | Taking a work item by pushing its due time into the future; if the worker dies, the item becomes due again when the lease ends |
 | Least squares / R² | Choosing a formula's coefficients so the sum of squared differences between measured and predicted values is smallest; R² is the share of the variation the formula explains (1 = all). Columns that move together (collinear) cannot be told apart |
 | Lightweight transaction (LWT) | A conditional CQL write (`IF ...`) made safe by Paxos: several round trips; measured 3-4x slower at p50 than a plain write |
@@ -5439,6 +5540,8 @@ on battery (43% to 19%) until 16:43, then charging. Jars ca46454 (Phase 5 code),
 | Token bucket | A rate limiter: tokens accrue at a fixed rate up to a maximum (the burst); each unit of work takes tokens, and without enough it waits. Caps the average rate exactly (I2 backfill: rows read; I3a Phase 6: rows written) |
 | Backpressure | A slow consumer (here the store) making its producers (the workers) slow down, instead of work piling up in queues |
 | AIMD | Additive increase, multiplicative decrease: on trouble cut the rate by a factor, otherwise add a fixed step. TCP's rule; independent senders converge to a fair share. I3a Phase 6: halve after 2 slow seconds, +1,000 rows/s per good one |
+| Idle in transaction | A session that has opened a transaction and is not running a statement: it still holds every lock it took. `idle_in_transaction_session_timeout` makes the server end such a session after a time (I3a Phase 7: = the lease ttl) |
+| Slow but not dead | A worker that stops making progress without its process dying (GC pause, hung host, network cut): the database still sees it alive, unlike a crashed process whose connections close |
 | Upsert / `ON CONFLICT` | Insert, or update if the key exists, in one statement |
 | Variant / arm | One version of the experience in an experiment (control is the unchanged one) |
 | Version guard | Apply a change only if its version is newer than the stored one |
@@ -5511,3 +5614,6 @@ on battery (43% to 19%) until 16:43, then charging. Jars ca46454 (Phase 5 code),
 | The throttle's numbers (cap 10,000, 100 us/row) were tuned on this laptop's store, single runs | Another store or machine needs its own sweep (`rate_sweep.sh`, the DEBUG window lines) | I3a Phase 6 |
 | The postgres container has Docker's default 64 MB `/dev/shm` | A manual parallel VACUUM fails (`could not resize shared memory segment ... No space left on device`); runs with `max_parallel_maintenance_workers = 0`. Compose `shm_size` would fix it | I3a Phase 6 |
 | The read probe (pgbench) runs inside the postgres container | Under a CPU limit on that container the probe is starved too, so its latencies overstate a reader's; fine for comparing runs, not as absolute numbers | I3a Phase 6 |
+| ~~A worker frozen inside its write batch keeps its shard (and the write-strategy row) locked past its lease~~ Resolved in I3a Phase 7: `idle_in_transaction_session_timeout` = the lease ttl on every work session | Was: shard stuck and strategy switches blocked for the life of the session (up to 2 h with default TCP keepalive); now ended after one lease (measured 10 s) | I3a Phase 3 -> Phase 7 |
+| The full output check (`verify_cycle.sql`) recomputes every user in SQL | About 12 s for 5 million users here; at 100 million a job of its own: sample plus shard tiling routinely, the full check rarely | I3a Phase 7 -> Phase 8 |
+| Not tested: a PostgreSQL restart or failover in the middle of a cycle; a real network partition (only SIGSTOP) | The session timeout is a server-side timer and should cover a partition the same way ([UNVERIFIED]) | I3a Phase 7 |
