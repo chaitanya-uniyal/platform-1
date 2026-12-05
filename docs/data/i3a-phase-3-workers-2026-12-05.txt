@@ -1,0 +1,66 @@
+# Initiative 3a, Phase 3: the worker pool with leases on the 5,000,000 SYNTHETIC users (1,000-shard COST plans)
+# Date: 2026-12-05, 13:04-13:26 IST. Code: 0af2fb8 (jar built in a clean git worktree) + infra/refresh/work_scaling.sh,
+#   work_kill.sh, wait_sample.sh (committed with this file). Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop
+#   VM with 10 CPUs and 8 GB; postgres:16-alpine (16.16) with default settings (shared_buffers 128MB, max_wal_size 1GB,
+#   synchronous_commit on, max_connections 100). On AC power (charging, 67% -> 73%), Low Power Mode off, caffeinate -i.
+#   App stopped; write strategy OLD_ONLY. Every run rewrote every user's entitlement (updated_at only).
+# The host name in lease owners is replaced by <host> below.
+#
+# == 1. Workers in one process (work_scaling.sh 1000 1 2 4 8 16; then work_scaling.sh 64 8), one run each
+# == shards=1000 workers=1 cycle=5 13:04:28 67%; charging
+# exit=0
+# RESULT work cycle_id=5 workers=1 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=145056 cycle_done=true cycle_completed=1000/1000
+# == shards=1000 workers=2 cycle=6 13:07:11 68%; charging
+# exit=0
+# RESULT work cycle_id=6 workers=2 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=78934 cycle_done=true cycle_completed=1000/1000
+# == shards=1000 workers=4 cycle=7 13:08:50 68%; charging
+# exit=0
+# RESULT work cycle_id=7 workers=4 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=74528 cycle_done=true cycle_completed=1000/1000
+# == shards=1000 workers=8 cycle=8 13:10:26 68%; charging
+# exit=0
+# RESULT work cycle_id=8 workers=8 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=89809 cycle_done=true cycle_completed=1000/1000
+# == shards=1000 workers=16 cycle=9 13:12:17 69%; charging
+# exit=0
+# RESULT work cycle_id=9 workers=16 shards_by_this_process=1000 users_by_this_process=5000000 leases_lost=0 wall_ms=95318 cycle_done=true cycle_completed=1000/1000
+# == shards=64 workers=8 cycle=10 13:14:13 70%; charging
+# exit=0
+# RESULT work cycle_id=10 workers=8 shards_by_this_process=65 users_by_this_process=5000000 leases_lost=0 wall_ms=86062 cycle_done=true cycle_completed=65/65
+# Repeats from section 2: cycle 11 (8 workers) 78.8 s; cycle 12 (2 workers) 84.4 s; cycle 13 (8 workers) 84.3 s.
+# Database start-to-finish (refresh.cycles finished_at - started_at): 5: 145.1, 6: 79.0, 7: 74.5, 8: 89.8, 9: 95.3,
+#   10: 86.1, 11: 78.8, 12: 84.4, 13: 84.3 s.
+# Reading: 2 workers are about 1.8x faster than 1; from 2 to 16 workers the time stays in a 74-95 s band (single runs,
+#   so the band is mostly noise) and 16 workers were the slowest. No lease was lost in any run. 64 shards (86.1 s) are
+#   no faster than 1,000 at 8 workers: the per-shard cost of leasing is not visible.
+#
+# == 2. Where PostgreSQL's time goes (wait_sample.sh 30, started 10 s into a run; share of samples of non-idle
+#   client backends; idle_in_transaction = a worker's streaming-read connection while the worker writes)
+# -- cycle 11, 8 workers (first sampler version: 'idle' below is idle_in_transaction, see the HANDBOOK log)
+#   52.2% idle, 31.8% active|IO|DataFileWrite, 10.7% active|CPU, 1.9% LWLock|WALWrite, 1.7% IO|WALSync,
+#   1.0% IO|DataFileRead; postgres CPU 146-182%
+# -- cycle 12, 2 workers: 418 samples
+#   55.0% idle_in_transaction|Client|ClientRead, 28.9% active|CPU, 12.0% active|IO|DataFileWrite, 2.2% IO|WALSync,
+#   1.2% IO|DataFileRead, 0.7% LWLock|WALWrite; postgres CPU 122-169%
+# -- cycle 13, 8 workers: 1,563 samples
+#   52.4% idle_in_transaction|Client|ClientRead, 30.2% active|IO|DataFileWrite, 12.5% active|CPU, 1.9% LWLock|WALWrite,
+#   1.2% IO|WALSync, 0.8% IO|DataFileRead, every other wait 0.3% or less (no MultiXact, no tuple lock);
+#   postgres CPU 155-197%
+# Reading: with 8 workers the backends spend their time writing data pages themselves (DataFileWrite) instead of
+#   working (CPU): the store's page writes, not the workers, set the pace. [UNVERIFIED] that the cause is buffer
+#   eviction with the default 128 MB shared_buffers (the usual reason a backend writes data files itself); not tested.
+#
+# == 3. Two processes, one killed (work_kill.sh 1000, cycle 15; lease ttl 10 s)
+# START 2026-12-05 13:24:25 IST cycle=15 shards=1000 73%; charging
+# KILLED JVM 66908 at 44 s; at that moment:
+# completed 506, leased by the victim 4
+# SURVIVOR exit=0 after 83 s
+# RESULT work cycle_id=15 workers=4 shards_by_this_process=743 users_by_this_process=3716962 leases_lost=0 wall_ms=80753 cycle_done=true cycle_completed=1000/1000
+# cycle DONE, shards 1000, completed 1000, users 5000000, attempts>1: 4, completed by the victim: 257
+# taken over: shard 564 attempts 2 epoch 2 completed_by <host>:66909:w1
+# taken over: shard 671 attempts 2 epoch 2 completed_by <host>:66909:w4
+# taken over: shard 830 attempts 2 epoch 2 completed_by <host>:66909:w2
+# taken over: shard 845 attempts 2 epoch 2 completed_by <host>:66909:w3
+# END 13:25:48
+# Timing from refresh.shards (seconds after the cycle's started_at): the victim's first completion 0.9 s, its last
+#   43.0 s; the 4 taken-over shards (564, 671, 830, 845) completed at 53.43-53.46 s, each in 309-329 ms: claimed about
+#   10.1 s after the victim's last progress, i.e. one lease ttl. Cycle 81.8 s.
+# A first attempt (cycle 14) is discarded: the script killed a subshell, not the JVM (HANDBOOK, I3a Phase 3 log).

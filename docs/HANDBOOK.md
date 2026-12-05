@@ -4565,6 +4565,16 @@ Reading the numbers:
    (every lease operation fails with a clear error) and negative lease/poll settings: lines 94.35%, branches 92.24%
    (297/322). The rest are defensive branches (null settings that always have defaults, an interrupted pool, an
    unknown host name); the branch floor is now 0.92, just below the measured value, with the reason in the pom.
+2. Wrong assumption (my first suspect for "more workers are slower"): the per-batch `FOR SHARE` on the single
+   `migration_settings` row would turn into MultiXact contention. `infra/refresh/wait_sample.sh` during an 8-worker run
+   (cycle 11) showed no MultiXact or tuple-lock waits at all; active backends waited on `IO:DataFileWrite` (31.8% of
+   samples), CPU (10.7%), WAL (under 4%). The same run exposed a bug in the sampler: it split on spaces, so
+   "idle in transaction" printed as "idle" (52.2%); fixed with `replace(state, ' ', '_')`.
+3. The first two-process kill test (`infra/refresh/work_kill.sh 1000`, cycle 14) proved nothing: `attempts>1: 0`,
+   and the "victim" completed 501 shards. The script started `run work ... &` where `run` is a shell function, so `$!`
+   was the pid of the SUBSHELL (65672), not of the JVM (65674): `kill -9` killed the subshell and the JVM ran to the
+   end (its log ends with `command work finished with exit code 0` at 13:23:44). Fixed: the JVM itself is started in
+   the background, and the script checks that it is dead after the kill. The run is discarded.
 
 ---
 
