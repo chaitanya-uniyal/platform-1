@@ -4554,6 +4554,14 @@ Reading the numbers:
 
 ---
 
+## Initiative 3a, Phase 3: Worker pool with leases
+
+> WORK IN PROGRESS (started 2026-12-05). Errors, failed attempts and wrong assumptions are recorded here as they happen.
+
+**Log (raw, as it happened; folded into the fixed subheadings when the phase closes)**
+
+---
+
 ## Glossary
 
 | Term | Meaning |
