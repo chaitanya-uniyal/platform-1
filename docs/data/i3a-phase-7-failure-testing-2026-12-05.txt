@@ -1,0 +1,399 @@
+# Initiative 3a, Phase 7: failure testing on the 5,000,000 SYNTHETIC users (1,000-shard COST plans)
+# Date: 2026-12-05 20:21-20:52 IST. Hardware: Apple M4 (10 cores), 16 GB RAM, Docker Desktop VM (10 CPUs, 8 GB);
+#   postgres:16-alpine, default settings; the postgres container at --cpus 10 (the whole VM, see the I3a Phase 6
+#   log). On AC power (charging, 48% -> 65%), Low Power Mode off, caffeinate -i. App stopped; write strategy OLD_ONLY.
+# Scripts: infra/refresh/failure_run.sh, infra/refresh/verify_cycle.sql (committed with this file), rule_change.sql.
+# Every run: a SYNTHETIC rule change on 25% of the usr- users (1,237,207 rows must change; 50,999 rows are newer than
+#   the history and must stay), VACUUM, a fresh 1,000-shard plan, two or more `work` processes of 4 workers each (one
+#   write throttle per process: cap 10,000 rows/s), the fault, then verify_cycle.sql.
+# "row writes counted" = n_tup_ins + n_tup_upd of entitlements during the cycle (pg_stat_user_tables): it also counts
+#   writes of transactions that rolled back. AUDIT=1 = a temporary trigger (schema lab_audit, dropped on exit) records
+#   every COMMITTED write: the exact count. The host name in lease owners is replaced by <host>.
+#
+# == 1. Phase 6 code (jar f548c73 = the code of 72b0a34, clean worktree), first runs, no audit
+#   (failure_run.sh kill kill-1; expire expire-1 15; pause pause-1 40)
+#   START 2026-12-05 20:21:14 IST mode=kill  cycle=37 rows_to_change=1237207 newer=50999 48%; charging
+#     0 s: started A (pid 46429)
+#     0 s: started B (pid 46434)
+#     18 s: SIGKILL A at 251 shards DONE; its live leases: 4
+#     18 s: started C (pid 46748)
+#     35 s: SIGKILL B at 503 shards DONE; its live leases: 4
+#     35 s: started D (pid 47042)
+#     51 s: SIGKILL C at 750 shards DONE; its live leases: 4
+#     82 s: D exit=0
+#   END after 84 s; entitlement row writes counted during the cycle: 1237954
+#     A leases lost (log lines): 0
+#     B leases lost (log lines): 0
+#     C leases lost (log lines): 0
+#   RESULT D cycle_id=37 workers=4 shards_by_this_process=369 users_by_this_process=1835170 leases_lost=0 wall_ms=45664 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     D leases lost (log lines): 0
+#   shards: 1000, attempts > 1: 12, max epoch 2, sum measured_users 4976000
+#   CHECK cycle status                         DONE       wanted DONE       PASS
+#   CHECK gaps: shards not DONE                0          wanted 0          PASS
+#   CHECK gaps: shard seams wrong              0          wanted 0          PASS
+#   CHECK gaps: rows differing from history    0          wanted 0          PASS
+#   CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+#   CHECK dups: row writes counted             1237954    wanted 1237207    FAIL
+#   CHECK events: rows newer than history      50999      wanted 50999      PASS
+#   CHECK events: newer rows stamped           0          wanted 0          PASS
+#   VERDICT cycle 37: FAIL
+#   
+#   START 2026-12-05 20:23:48 IST mode=expire 15 cycle=38 rows_to_change=1237207 newer=50999 49%; charging
+#     0 s: started A (pid 47863)
+#     0 s: started B (pid 47868)
+#     9 s: round 1 expired 7 live leases (104 shards DONE)
+#     11 s: round 2 expired 8 live leases (137 shards DONE)
+#     13 s: round 3 expired 8 live leases (169 shards DONE)
+#     15 s: round 4 expired 7 live leases (202 shards DONE)
+#     17 s: round 5 expired 8 live leases (235 shards DONE)
+#     19 s: round 6 expired 8 live leases (268 shards DONE)
+#     21 s: round 7 expired 8 live leases (301 shards DONE)
+#     23 s: round 8 expired 8 live leases (336 shards DONE)
+#     26 s: round 9 expired 8 live leases (366 shards DONE)
+#     28 s: round 10 expired 7 live leases (403 shards DONE)
+#     30 s: round 11 expired 8 live leases (436 shards DONE)
+#     32 s: round 12 expired 7 live leases (466 shards DONE)
+#     34 s: round 13 expired 8 live leases (500 shards DONE)
+#     36 s: round 14 expired 8 live leases (532 shards DONE)
+#     38 s: round 15 expired 8 live leases (566 shards DONE)
+#     66 s: A exit=0
+#   END after 68 s; entitlement row writes counted during the cycle: 1237207
+#   RESULT A cycle_id=38 workers=4 shards_by_this_process=502 users_by_this_process=2394835 leases_lost=58 wall_ms=63848 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     A leases lost (log lines): 58
+#   RESULT B cycle_id=38 workers=4 shards_by_this_process=498 users_by_this_process=2349165 leases_lost=58 wall_ms=63767 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     B leases lost (log lines): 58
+#   shards: 1000, attempts > 1: 116, max epoch 2, sum measured_users 4744000
+#   CHECK cycle status                         DONE       wanted DONE       PASS
+#   CHECK gaps: shards not DONE                0          wanted 0          PASS
+#   CHECK gaps: shard seams wrong              0          wanted 0          PASS
+#   CHECK gaps: rows differing from history    0          wanted 0          PASS
+#   CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+#   CHECK dups: row writes counted             1237207    wanted 1237207    PASS
+#   CHECK events: rows newer than history      50999      wanted 50999      PASS
+#   CHECK events: newer rows stamped           0          wanted 0          PASS
+#   VERDICT cycle 38: PASS (no gaps, no duplicates)
+#   
+#   START 2026-12-05 20:26:04 IST mode=pause 40 cycle=39 rows_to_change=1237207 newer=50999 50%; charging
+#     0 s: started A (pid 48783)
+#     0 s: started B (pid 48788)
+#     20 s: SIGSTOP A after 1 tries, 302 shards DONE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid 1039666, locks 6, last: INSERT INTO entitlements (user_id, first_order_eligible, repeat_tier, 
+#       A holds shard 554 epoch 1 last_key usr-2769303
+#       A holds shard 708 epoch 1 last_key usr-3537198
+#       A holds shard 764 epoch 1 last_key usr-3816416
+#       A holds shard 842 epoch 1 last_key usr-4208780
+#       lock the write-strategy row (as a strategy switch would): ERROR:  could not obtain lock on row in relation "migration_settings"
+#     41 s: A frozen 20 s (lease ttl 10 s): 466 shards DONE
+#       shard 256: owner other, epoch 1, lease expired false, state RUNNING
+#       shard 383: owner other, epoch 1, lease expired false, state RUNNING
+#       shard 490: owner other, epoch 1, lease expired false, state RUNNING
+#       shard 521: owner other, epoch 1, lease expired false, state RUNNING
+#       shard 842: owner A, epoch 1, lease expired true, state RUNNING
+#     61 s: SIGCONT A after 40 s: 627 shards DONE
+#     84 s: A exit=0
+#     84 s: B exit=0
+#   END after 87 s; entitlement row writes counted during the cycle: 1237207
+#   RESULT A cycle_id=39 workers=4 shards_by_this_process=335 users_by_this_process=1666053 leases_lost=4 wall_ms=82810 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     A leases lost (log lines): 4
+#   RESULT B cycle_id=39 workers=4 shards_by_this_process=665 users_by_this_process=3319947 leases_lost=0 wall_ms=82875 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     B leases lost (log lines): 0
+#   shards: 1000, attempts > 1: 4, max epoch 2, sum measured_users 4986000
+#   CHECK cycle status                         DONE       wanted DONE       PASS
+#   CHECK gaps: shards not DONE                0          wanted 0          PASS
+#   CHECK gaps: shard seams wrong              0          wanted 0          PASS
+#   CHECK gaps: rows differing from history    0          wanted 0          PASS
+#   CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+#   CHECK dups: row writes counted             1237207    wanted 1237207    PASS
+#   CHECK events: rows newer than history      50999      wanted 50999      PASS
+#   CHECK events: newer rows stamped           0          wanted 0          PASS
+#   VERDICT cycle 39: PASS (no gaps, no duplicates)
+#
+# == 2. Same jar, AUDIT=1 (kill kill-2; pause pause-2 40, probe with FOR UPDATE NOWAIT: noisy, see the HANDBOOK log)
+#   START 2026-12-05 20:31:05 IST mode=kill  cycle=40 rows_to_change=1237207 newer=50999 53%; charging
+#     0 s: started A (pid 50620)
+#     0 s: started B (pid 50625)
+#     18 s: SIGKILL A at 251 shards DONE; its live leases: 4
+#     18 s: started C (pid 50937)
+#     35 s: SIGKILL B at 505 shards DONE; its live leases: 4
+#     35 s: started D (pid 51224)
+#     52 s: SIGKILL C at 751 shards DONE; its live leases: 4
+#     83 s: D exit=0
+#   END after 85 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237707
+#   AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+#   AUDIT rolled-back writes (counters - committed): 500
+#     A leases lost (log lines): 0
+#     B leases lost (log lines): 0
+#     C leases lost (log lines): 0
+#   RESULT D cycle_id=40 workers=4 shards_by_this_process=374 users_by_this_process=1852405 leases_lost=0 wall_ms=46214 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     D leases lost (log lines): 0
+#   shards: 1000, attempts > 1: 12, max epoch 2, sum measured_users 4964000
+#   CHECK cycle status                         DONE       wanted DONE       PASS
+#   CHECK gaps: shards not DONE                0          wanted 0          PASS
+#   CHECK gaps: shard seams wrong              0          wanted 0          PASS
+#   CHECK gaps: rows differing from history    0          wanted 0          PASS
+#   CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+#   CHECK dups: committed row writes           1237207    wanted 1237207    PASS
+#   CHECK events: rows newer than history      50999      wanted 50999      PASS
+#   CHECK events: newer rows stamped           0          wanted 0          PASS
+#   VERDICT cycle 40: PASS (no gaps, no duplicates)
+#   NOTICE:  drop cascades to 3 other objects
+#   DETAIL:  drop cascades to table lab_audit.writes
+#   drop cascades to function lab_audit.record()
+#   drop cascades to trigger lab_audit_writes on table entitlements
+#   
+#   START 2026-12-05 20:33:37 IST mode=pause 40 cycle=41 rows_to_change=1237207 newer=50999 55%; charging
+#     0 s: started A (pid 52049)
+#     0 s: started B (pid 52054)
+#     20 s: SIGSTOP A after 1 tries, 301 shards DONE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, first_order_eligible, repeat_tier, version, refresh_cy
+#       A session: idle in transaction, xid 1055345, locks 4, last: UPDATE refresh.shards SET lease_expires_at = clock_timestamp() + make_
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, first_order_eligible, repeat_tier, version, refresh_cy
+#       A holds shard 842 epoch 1 last_key usr-4210780
+#       A holds shard 961 epoch 1 last_key usr-4800950
+#       A holds shard 764 epoch 1 last_key usr-3815416
+#       A holds shard 263 epoch 1 last_key usr-1310296
+#       shard 263: owner A, epoch 1, lease expired false, state RUNNING
+#       shard 764: owner A, epoch 1, lease expired false, state RUNNING
+#       shard 842: owner A, epoch 1, lease expired false, state RUNNING
+#       shard 961: owner A, epoch 1, lease expired false, state RUNNING
+#       A sessions inside a transaction: 7
+#       lock the write-strategy row (as a strategy switch would): free
+#     40 s: A frozen 20 s (lease ttl 10 s): 467 shards DONE
+#       shard 263: owner other, epoch 2, lease expired -, state DONE
+#       shard 764: owner A, epoch 1, lease expired true, state RUNNING
+#       shard 842: owner other, epoch 2, lease expired -, state DONE
+#       shard 961: owner other, epoch 2, lease expired -, state DONE
+#       A sessions inside a transaction: 7
+#       lock the write-strategy row (as a strategy switch would): ERROR:  could not obtain lock on row in relation "migration_settings"
+#     61 s: A frozen 40 s: 629 shards DONE
+#       shard 263: owner other, epoch 2, lease expired -, state DONE
+#       shard 764: owner A, epoch 1, lease expired true, state RUNNING
+#       shard 842: owner other, epoch 2, lease expired -, state DONE
+#       shard 961: owner other, epoch 2, lease expired -, state DONE
+#       A sessions inside a transaction: 7
+#       lock the write-strategy row (as a strategy switch would): free
+#     61 s: SIGCONT A
+#     84 s: A exit=0
+#   END after 86 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237207
+#   AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+#   AUDIT rolled-back writes (counters - committed): 0
+#   RESULT A cycle_id=41 workers=4 shards_by_this_process=342 users_by_this_process=1710610 leases_lost=4 wall_ms=83102 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     A leases lost (log lines): 4
+#   RESULT B cycle_id=41 workers=4 shards_by_this_process=658 users_by_this_process=3277390 leases_lost=0 wall_ms=83038 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     B leases lost (log lines): 0
+#   shards: 1000, attempts > 1: 4, max epoch 2, sum measured_users 4988000
+#   CHECK cycle status                         DONE       wanted DONE       PASS
+#   CHECK gaps: shards not DONE                0          wanted 0          PASS
+#   CHECK gaps: shard seams wrong              0          wanted 0          PASS
+#   CHECK gaps: rows differing from history    0          wanted 0          PASS
+#   CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+#   CHECK dups: committed row writes           1237207    wanted 1237207    PASS
+#   CHECK events: rows newer than history      50999      wanted 50999      PASS
+#   CHECK events: newer rows stamped           0          wanted 0          PASS
+#   VERDICT cycle 41: PASS (no gaps, no duplicates)
+#   NOTICE:  drop cascades to 3 other objects
+#   DETAIL:  drop cascades to table lab_audit.writes
+#   drop cascades to function lab_audit.record()
+#   drop cascades to trigger lab_audit_writes on table entitlements
+#
+# == 3. Same jar, AUDIT=1, the pause caught after the upserts, strategy probe with lock_timeout 2 s (pause pause-3 40)
+#   START 2026-12-05 20:37:11 IST mode=pause 40 cycle=42 rows_to_change=1237207 newer=50999 57%; charging
+#     0 s: started A (pid 53446)
+#     0 s: started B (pid 53451)
+#     21 s: SIGSTOP A after 7 tries, 313 shards DONE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, first_order_eligible, repeat_tier, version, refresh_cy
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid 1063266, locks 7, last: INSERT INTO entitlements (user_id, first_order_eligible, repeat_tier, 
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, first_order_eligible, repeat_tier, version, refresh_cy
+#       A holds shard 212 epoch 1 last_key -
+#       A holds shard 399 epoch 1 last_key usr-1994469
+#       A holds shard 558 epoch 1 last_key usr-2789412
+#       A holds shard 734 epoch 1 last_key usr-3664665
+#       shard 212: owner A, epoch 1, lease expired false, state RUNNING
+#       shard 399: owner A, epoch 1, lease expired false, state RUNNING
+#       shard 558: owner A, epoch 1, lease expired false, state RUNNING
+#       shard 734: owner A, epoch 1, lease expired false, state RUNNING
+#       A sessions inside a transaction: 7
+#       lock the write-strategy row (as a strategy switch would, lock_timeout 2 s): CONTEXT:  while locking tuple (0,58) in relation "migration_settings"
+#     43 s: A frozen 20 s (lease ttl 10 s): 493 shards DONE
+#       shard 212: owner other, epoch 2, lease expired -, state DONE
+#       shard 399: owner other, epoch 2, lease expired -, state DONE
+#       shard 558: owner A, epoch 1, lease expired true, state RUNNING
+#       shard 734: owner other, epoch 2, lease expired -, state DONE
+#       A sessions inside a transaction: 7
+#       lock the write-strategy row (as a strategy switch would, lock_timeout 2 s): CONTEXT:  while locking tuple (0,58) in relation "migration_settings"
+#     66 s: A frozen 40 s: 673 shards DONE
+#       shard 212: owner other, epoch 2, lease expired -, state DONE
+#       shard 399: owner other, epoch 2, lease expired -, state DONE
+#       shard 558: owner A, epoch 1, lease expired true, state RUNNING
+#       shard 734: owner other, epoch 2, lease expired -, state DONE
+#       A sessions inside a transaction: 7
+#       lock the write-strategy row (as a strategy switch would, lock_timeout 2 s): CONTEXT:  while locking tuple (0,58) in relation "migration_settings"
+#     68 s: SIGCONT A
+#     87 s: A exit=0
+#   END after 89 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237207
+#   AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+#   AUDIT rolled-back writes (counters - committed): 0
+#   RESULT A cycle_id=42 workers=4 shards_by_this_process=315 users_by_this_process=1560749 leases_lost=4 wall_ms=85338 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     A leases lost (log lines): 4
+#   RESULT B cycle_id=42 workers=4 shards_by_this_process=685 users_by_this_process=3429251 leases_lost=0 wall_ms=85272 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     B leases lost (log lines): 0
+#   shards: 1000, attempts > 1: 4, max epoch 2, sum measured_users 4990000
+#   CHECK cycle status                         DONE       wanted DONE       PASS
+#   CHECK gaps: shards not DONE                0          wanted 0          PASS
+#   CHECK gaps: shard seams wrong              0          wanted 0          PASS
+#   CHECK gaps: rows differing from history    0          wanted 0          PASS
+#   CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+#   CHECK dups: committed row writes           1237207    wanted 1237207    PASS
+#   CHECK events: rows newer than history      50999      wanted 50999      PASS
+#   CHECK events: newer rows stamped           0          wanted 0          PASS
+#   VERDICT cycle 42: PASS (no gaps, no duplicates)
+#   NOTICE:  drop cascades to 3 other objects
+#   DETAIL:  drop cascades to table lab_audit.writes
+#   drop cascades to function lab_audit.record()
+#   drop cascades to trigger lab_audit_writes on table entitlements
+#
+# == 4. The fix (jar 8905157, clean worktree: SessionTimeoutDataSource, idle_in_transaction_session_timeout = lease ttl
+#   10 s on every work session), AUDIT=1 (pause pause-4 40; kill kill-4; expire expire-4 15; the 15 "round N expired"
+#   lines of the expire run are omitted: 7-8 live leases each, as in section 1)
+#   START 2026-12-05 20:45:33 IST mode=pause 40 cycle=43 rows_to_change=1237207 newer=50999 63%; charging
+#     0 s: started A (pid 56393)
+#     0 s: started B (pid 56398)
+#     21 s: SIGSTOP A after 3 tries, 306 shards DONE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid -, locks 3, last: SELECT user_id, status, state_version FROM refresh.order_history WHERE
+#       A session: idle in transaction, xid 1071053, locks 7, last: INSERT INTO entitlements (user_id, first_order_eligible, repeat_tier, 
+#       A holds shard 113 epoch 1 last_key -
+#       A holds shard 160 epoch 1 last_key usr-0794744
+#       A holds shard 399 epoch 1 last_key -
+#       A holds shard 696 epoch 1 last_key usr-3475595
+#       shard 113: owner A, epoch 1, lease expired false, state RUNNING
+#       shard 160: owner A, epoch 1, lease expired false, state RUNNING
+#       shard 399: owner A, epoch 1, lease expired false, state RUNNING
+#       shard 696: owner A, epoch 1, lease expired false, state RUNNING
+#       A sessions inside a transaction: 5
+#       lock the write-strategy row (as a strategy switch would, lock_timeout 2 s): ERROR:  canceling statement due to lock timeout
+#     43 s: A frozen 20 s (lease ttl 10 s): 486 shards DONE
+#       shard 113: owner other, epoch 2, lease expired -, state DONE
+#       shard 160: owner other, epoch 2, lease expired -, state DONE
+#       shard 399: owner other, epoch 2, lease expired -, state DONE
+#       shard 696: owner other, epoch 2, lease expired -, state DONE
+#       A sessions inside a transaction: 0
+#       lock the write-strategy row (as a strategy switch would, lock_timeout 2 s): free
+#     63 s: A frozen 40 s: 650 shards DONE
+#       shard 113: owner other, epoch 2, lease expired -, state DONE
+#       shard 160: owner other, epoch 2, lease expired -, state DONE
+#       shard 399: owner other, epoch 2, lease expired -, state DONE
+#       shard 696: owner other, epoch 2, lease expired -, state DONE
+#       A sessions inside a transaction: 0
+#       lock the write-strategy row (as a strategy switch would, lock_timeout 2 s): free
+#     63 s: SIGCONT A
+#     85 s: A exit=0
+#   END after 87 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237457
+#   AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+#   AUDIT rolled-back writes (counters - committed): 250
+#   RESULT A cycle_id=43 workers=4 shards_by_this_process=331 users_by_this_process=1651094 leases_lost=4 wall_ms=83327 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     A leases lost (log lines): 4
+#   RESULT B cycle_id=43 workers=4 shards_by_this_process=669 users_by_this_process=3344906 leases_lost=0 wall_ms=83257 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     B leases lost (log lines): 0
+#   shards: 1000, attempts > 1: 4, max epoch 2, sum measured_users 4996000
+#   CHECK cycle status                         DONE       wanted DONE       PASS
+#   CHECK gaps: shards not DONE                0          wanted 0          PASS
+#   CHECK gaps: shard seams wrong              0          wanted 0          PASS
+#   CHECK gaps: rows differing from history    0          wanted 0          PASS
+#   CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+#   CHECK dups: committed row writes           1237207    wanted 1237207    PASS
+#   CHECK events: rows newer than history      50999      wanted 50999      PASS
+#   CHECK events: newer rows stamped           0          wanted 0          PASS
+#   VERDICT cycle 43: PASS (no gaps, no duplicates)
+#   NOTICE:  drop cascades to 3 other objects
+#   DETAIL:  drop cascades to table lab_audit.writes
+#   drop cascades to function lab_audit.record()
+#   drop cascades to trigger lab_audit_writes on table entitlements
+#   
+#   START 2026-12-05 20:48:09 IST mode=kill  cycle=44 rows_to_change=1237207 newer=50999 64%; charging
+#     0 s: started A (pid 57500)
+#     0 s: started B (pid 57505)
+#     17 s: SIGKILL A at 251 shards DONE; its live leases: 4
+#     18 s: started C (pid 57804)
+#     34 s: SIGKILL B at 501 shards DONE; its live leases: 4
+#     34 s: started D (pid 58084)
+#     50 s: SIGKILL C at 754 shards DONE; its live leases: 4
+#     80 s: D exit=0
+#   END after 82 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237457
+#   AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+#   AUDIT rolled-back writes (counters - committed): 250
+#     A leases lost (log lines): 0
+#     B leases lost (log lines): 0
+#     C leases lost (log lines): 0
+#   RESULT D cycle_id=44 workers=4 shards_by_this_process=366 users_by_this_process=1814444 leases_lost=0 wall_ms=45612 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     D leases lost (log lines): 0
+#   shards: 1000, attempts > 1: 12, max epoch 2, sum measured_users 4973000
+#   CHECK cycle status                         DONE       wanted DONE       PASS
+#   CHECK gaps: shards not DONE                0          wanted 0          PASS
+#   CHECK gaps: shard seams wrong              0          wanted 0          PASS
+#   CHECK gaps: rows differing from history    0          wanted 0          PASS
+#   CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+#   CHECK dups: committed row writes           1237207    wanted 1237207    PASS
+#   CHECK events: rows newer than history      50999      wanted 50999      PASS
+#   CHECK events: newer rows stamped           0          wanted 0          PASS
+#   VERDICT cycle 44: PASS (no gaps, no duplicates)
+#   NOTICE:  drop cascades to 3 other objects
+#   DETAIL:  drop cascades to table lab_audit.writes
+#   drop cascades to function lab_audit.record()
+#   drop cascades to trigger lab_audit_writes on table entitlements
+#   
+#   START 2026-12-05 20:50:48 IST mode=expire 15 cycle=45 rows_to_change=1237207 newer=50999 65%; charging
+#     0 s: started A (pid 58980)
+#     0 s: started B (pid 58985)
+#     66 s: A exit=0
+#     66 s: B exit=0
+#   END after 68 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237207
+#   AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+#   AUDIT rolled-back writes (counters - committed): 0
+#   RESULT A cycle_id=45 workers=4 shards_by_this_process=499 users_by_this_process=2367698 leases_lost=57 wall_ms=65011 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     A leases lost (log lines): 57
+#   RESULT B cycle_id=45 workers=4 shards_by_this_process=501 users_by_this_process=2332200 leases_lost=60 wall_ms=65087 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+#     B leases lost (log lines): 60
+#   shards: 1000, attempts > 1: 117, max epoch 2, sum measured_users 4699898
+#   CHECK cycle status                         DONE       wanted DONE       PASS
+#   CHECK gaps: shards not DONE                0          wanted 0          PASS
+#   CHECK gaps: shard seams wrong              0          wanted 0          PASS
+#   CHECK gaps: rows differing from history    0          wanted 0          PASS
+#   CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+#   CHECK dups: committed row writes           1237207    wanted 1237207    PASS
+#   CHECK events: rows newer than history      50999      wanted 50999      PASS
+#   CHECK events: newer rows stamped           0          wanted 0          PASS
+#   VERDICT cycle 45: PASS (no gaps, no duplicates)
+#   NOTICE:  drop cascades to 3 other objects
+#   DETAIL:  drop cascades to table lab_audit.writes
+#   drop cascades to function lab_audit.record()
+#   drop cascades to trigger lab_audit_writes on table entitlements
+#   Process A of the pause run (its log): "shard 399 / 113 / 160 dropped: lease lost: ..." and
+#   "shard 696 dropped: its lease was gone when it failed (range [usr-3472596, usr-3477684) failed: FATAL: terminating
+#   connection due to idle-in-transaction timeout)".
+#   docker logs infra-postgres-1: 5 x "2026-12-05 15:16:04.0xx UTC FATAL:  terminating connection due to
+#   idle-in-transaction timeout" (15:16:04.028-.076), 10 s after the SIGSTOP at about 15:15:54 UTC (20:45:54 IST).
+#
+# == Summary (pause = 40 s SIGSTOP of one of two processes, with a worker inside a batch after its upserts)
+#   run                              cycle  verdict  committed writes / users twice  frozen batch's shard   strategy row
+#   kill, Phase 6 code               40     PASS     1,237,207 / 0 (+500 rolled back) -                     -
+#   pause, Phase 6 code              42     PASS     1,237,207 / 0                   stuck 40 s (expired)    locked 40 s
+#   expire, Phase 6 code             38     PASS     1,237,207 (counters, 0 rolled back), 116 takeovers
+#   pause, fix                       43     PASS     1,237,207 / 0 (+250 rolled back) taken over < 20 s      free at 20 s
+#   kill, fix                        44     PASS     1,237,207 / 0 (+250 rolled back) -                     -
+#   expire, fix                      45     PASS     1,237,207 / 0, 117 takeovers    -                       -
+# After the runs: lab_audit schema and trigger absent; entitlements equal the history.
