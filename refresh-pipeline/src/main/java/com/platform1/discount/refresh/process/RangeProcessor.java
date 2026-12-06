@@ -7,6 +7,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -58,6 +59,9 @@ public final class RangeProcessor implements RangeWork {
                    AND coalesce(entitlements.refresh_cycle_id, 0) <= EXCLUDED.refresh_cycle_id)""";
     static final String CURRENT_SQL = "SELECT user_id, first_order_eligible, repeat_tier, version, refresh_cycle_id "
             + "FROM entitlements WHERE user_id = ANY (?)";
+    static final String SAMPLE_SQL = "INSERT INTO refresh.dry_run_samples (cycle_id, user_id, stored_eligible, "
+            + "stored_tier, stored_version, computed_eligible, computed_tier, computed_version) "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";   // a replay after a takeover
     private static final String STRATEGY_SQL =
             "SELECT setting_value FROM migration_settings WHERE setting_key = 'entitlement-write-strategy' FOR SHARE";
 
@@ -89,7 +93,8 @@ public final class RangeProcessor implements RangeWork {
      * @param dryRun compute and compare every user, write none (I3a Phase 8): a batch still runs the guard (lease and
      *               checkpoint, so a dry run resumes and is fenced like a real one) but takes no throttle permit, does
      *               not check the write strategy (it writes nothing) and sends no upsert; {@link RangeResult#written()}
-     *               counts the rows that WOULD change
+     *               counts the rows that WOULD change, and the first such user of each batch is kept in
+     *               refresh.dry_run_samples (V7)
      */
     public RangeProcessor(DataSource dataSource, ProcessProperties properties, Clock clock, long cycleId,
                           WriteThrottle throttle, boolean dryRun) {
@@ -226,7 +231,10 @@ public final class RangeProcessor implements RangeWork {
                 throw e;
             }
             if (dryRun) {
-                c.commit();   // the guard's lease renewal and checkpoint; no entitlement is touched
+                if (!changing.isEmpty()) {
+                    sample(changing.get(0), stored.get(changing.get(0).userId()));
+                }
+                c.commit();   // the guard's lease renewal, checkpoint and sample; no entitlement is touched
                 written += changing.size();
                 skipped += pending.size() - changing.size();
                 pending.clear();
@@ -267,6 +275,21 @@ public final class RangeProcessor implements RangeWork {
             skipped += pending.size() - changed;
             pending.clear();
             nanos += System.nanoTime() - t;
+        }
+
+        /** One row of refresh.dry_run_samples (V7): what the user has and what the cycle would write. */
+        private void sample(RecomputedEntitlement computed, WriteRule.Stored was) throws SQLException {
+            try (PreparedStatement s = c.prepareStatement(SAMPLE_SQL)) {
+                s.setLong(1, cycleId);
+                s.setString(2, computed.userId());
+                s.setObject(3, was == null ? null : was.firstOrderEligible(), Types.BOOLEAN);
+                s.setString(4, was == null ? null : was.repeatTier());
+                s.setObject(5, was == null ? null : was.version(), Types.BIGINT);
+                s.setBoolean(6, computed.firstOrderEligible());
+                s.setString(7, computed.repeatTier());
+                s.setLong(8, computed.version());
+                s.executeUpdate();
+            }
         }
 
         private Map<String, WriteRule.Stored> currentRows() throws SQLException {

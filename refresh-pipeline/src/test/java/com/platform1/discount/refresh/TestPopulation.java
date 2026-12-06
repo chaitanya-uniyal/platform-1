@@ -39,7 +39,8 @@ public final class TestPopulation {
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
             // Strategy first: V14 refuses to truncate entitlements while PostgreSQL is still written under a dual strategy.
             s.execute("UPDATE migration_settings SET setting_value = 'OLD_ONLY' WHERE setting_key = 'entitlement-write-strategy'");
-            s.execute("TRUNCATE refresh.shards, refresh.cycles, refresh.cost_models, refresh.order_history, "
+            s.execute("TRUNCATE refresh.dry_run_samples, refresh.shards, refresh.cycles, refresh.cost_models, "
+                    + "refresh.order_history, "
                     + "known_users, entitlements");
         }
         try (Connection c = dataSource.getConnection();

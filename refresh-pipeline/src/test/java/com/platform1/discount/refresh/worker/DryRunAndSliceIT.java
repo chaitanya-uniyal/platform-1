@@ -71,6 +71,12 @@ class DryRunAndSliceIT {
         assertThat(TestPopulation.count(dataSource, SNAPSHOT)).isEqualTo(before);                 // nothing written
         assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM entitlements WHERE xmax <> '0'")).isZero();
         assertThat(changedRows(dry)).isEqualTo(differing);
+        // Sweep after I3a (row 57): a sample of WHAT would change, one user per batch, each a real differing row.
+        long samples = TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.dry_run_samples WHERE cycle_id = " + dry);
+        assertThat(samples).isPositive().isLessThanOrEqualTo(differing);
+        assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.dry_run_samples s JOIN entitlements e "
+                + "USING (user_id) WHERE s.cycle_id = " + dry + " AND (s.stored_tier IS DISTINCT FROM e.repeat_tier "
+                + "OR s.computed_tier = s.stored_tier OR s.stored_version <> s.computed_version)")).isZero();
         assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.cycles WHERE cycle_id = " + dry
                 + " AND status = 'DONE' AND mode = 'DRY_RUN'")).isEqualTo(1);
         // A dry run refreshes nobody: it is not the "last success" the alerts read.
@@ -88,6 +94,10 @@ class DryRunAndSliceIT {
         long again = plan("--plan.shards=6", "--plan.dry-run=true");
         assertThat(run("work", "--work.cycle-id=" + again, "--work.workers=2")).isEqualTo(PipelineCommand.OK);
         assertThat(changedRows(again)).isZero();
+        assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.dry_run_samples WHERE cycle_id = "
+                + again)).isZero();
+        assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.dry_run_samples WHERE cycle_id = "
+                + real)).isZero();                                                   // a WRITE cycle keeps none
     }
 
     @Test
