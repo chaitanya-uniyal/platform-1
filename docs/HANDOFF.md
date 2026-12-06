@@ -1,10 +1,11 @@
 # Handoff
 
-**Status (2026-12-06, 12:30 IST):** Initiatives 1, 2 and **3a are done**, followed by the **open-issue sweep after
-Initiative 3a** (HANDBOOK section of that name, before the Glossary): 57 open rows resolved, measured, or given an
-owner or a reason; the open-issues table is now split into open (with an owner), kept by decision, limits of the lab,
-resolved. **Waiting for the user**: the stretch modules 3b and 3c need an explicit yes; otherwise Initiative 4 is next
-(also after the user's "go"). Initiative 4 owns most of what is still open.
+**Status (2026-12-06, 16:20 IST):** Initiatives 1, 2 and **3a are done** (3a checked complete on 2026-12-06: Phases
+6-8 have every fixed subheading, no WIP marker; Phase 7's last [TBD] closed with an undisturbed baseline, 76 s and
+67 s, commit b1c1cdf). The open-issue sweep after 3a is done. **The user said (2026-12-06): skip 3b and 3c for now;
+START INITIATIVE 4** in this order: detection gap (d), OOM (b), connection churn (a), credential rotation (f), then the
+rest (c duplicate discount, e fraud, g test debt). No new "go" is needed to START Phase 1 below; CLAUDE.md's stop at
+the end of EACH phase still applies (tell the user in 3-5 lines, wait for "go").
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
@@ -107,13 +108,49 @@ same text (it matches itself and never ends).
 drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
 while a drill runs (8 GB Docker VM).
 
-**Next action:** none until the user answers. Initiative 3a closed at 5fb0286; the sweep after it ended with this
-handoff. The user was asked whether to build the stretch modules 3b and 3c or go to Initiative 4. For 3b/3c, read their sections in `docs/PLAN.md`
-(Initiative 3) and follow CLAUDE.md's loop with a new HANDBOOK section per phase. For Initiative 4, read its section
-(scenarios a-g) the same way.
-Experiment practice that worked in 3a: jars built in a clean git worktree; scripts run from a scratchpad copy (never
-edit a script bash is running); no Testcontainers while an experiment runs; separate each resource when explaining a
-plateau (`capacity_run.sh IN_DOCKER=1`, `STORE_CPUSET=`).
+**Next action: Initiative 4, Phase 1.** Read `docs/PLAN.md` "Initiative 4" (method of 7 steps per scenario, scenarios
+a-g, "What you build" 1-8). The user's extra requirements (2026-12-06):
+- each scenario END TO END: fault (switchboard flag), load script (k6), observation (Prometheus/Grafana), diagnosis,
+  fix, after-capture with the same load, postmortem (timeline, root cause, detection gap, fix, follow-ups), guard
+  (alert, test or detector);
+- RAW EVIDENCE per scenario in a folder the user can open later to redo the diagnosis: heap dumps, `ss`/`netstat`
+  output, Grafana screenshots, alert states, logs. Plan: `docs/data/i4-<letter>-<name>/` holds the committed evidence
+  (logs and excerpts, `ss` output, Prometheus query results and alert states as JSON, Grafana PNGs, GC logs, class
+  histograms, a `manifest.txt` saying what each file is and the command that produced it); files too big for git
+  (heap dumps `.hprof`, full JFR recordings) go in `docs/data/i4-<letter>-<name>/raw/`, git-ignored (add the rule),
+  with size and SHA-256 in the manifest and how to open them (Eclipse MAT, VisualVM, `jfr print`). Record this
+  layout as a decision in the HANDBOOK (CLAUDE.md allows only data files under docs/data);
+- same handbook rules (WIP marker per phase, fixed subheadings, no invented numbers, stop at each phase end).
+Survey done (2026-12-06): no switchboard, no Alertmanager, no Grafana image renderer, no PIT or dependency scan in CI;
+`legacy/OrderServiceClient` already shares one JDK HttpClient (the healthy "before" for scenario a).
+Proposed phases (record in the HANDBOOK's Initiative 4 intro and decisions):
+1. Foundation: fault-injection switchboard (one row per scenario in a DB table, cached like `feature_flags`, audited
+   by V11's trigger; metric `fault_active{fault}`), Alertmanager in Compose (a local receiver, e.g. a webhook sink
+   container that logs every notification, so alert states and deliveries are evidence), Grafana image renderer
+   (PNG captures via the render API), the business metric `discount_applied_ratio` (requests that got a discount /
+   all), latency histograms already exist; an evidence-capture script (`infra/i4/capture.sh <scenario> <stage>`:
+   Prometheus queries, alert states, PNGs, logs, `ss`, into the folder above).
+2. Scenario d, detection gap: flag makes the rules engine silently return no discounts (200 OK); show the 5xx alert
+   quiet; add the business alert (ratio below its band) and SLO burn-rate alerts (multi-window); show them firing.
+3. Scenario b, OOM: flag enables an unbounded per-user map; app container with a memory limit; soak with k6; GC logs,
+   heap dump (`jcmd GC.heap_dump`), retaining path; fix (bounded cache with eviction; JVM respects the container
+   limit: check `-XX:MaxRAMPercentage`); soak again to a flat line; guard (alert on heap after GC / restarts).
+4. Scenario a, connection churn: flag builds a fresh HTTP client per call to the simulated order service; `ss -tan
+   state time-wait` counts, connection metrics, p99; fix = the shared pooled client with keep-alive and timeouts;
+   guard.
+5. Scenario f, credential rotation + dependency findings: dual-credential acceptance with an overlap window, a live
+   request stream (k6) during rotation, success = zero failed requests; a dependency vulnerability scan in CI (OWASP
+   dependency-check or similar), upgrade what it flags, tests green.
+6. Scenario c, duplicate discount: same redemption twice (concurrent, sequential) and a Kafka redelivery; show
+   duplicates with the guard switched off by the flag, then the unique constraint rejecting them, a detector query
+   and an alert reporting zero.
+7. Scenario e, fraud: simulator (normal traffic + injected bot clusters sharing device/address/phone, signup bursts),
+   detection rules (velocity, shared attributes), review queue/blocklist, precision and recall against the injected
+   truth.
+8. Scenario g, test debt: baseline coverage and PIT mutation score, improve, CI enforces both floors.
+9. Sale-day runbook (what to watch, thresholds, escalation, rollback) and the Initiative 4 retrospective.
+Local stack notes for Initiative 4: the app container is built by `infra/load/run.sh` (profile `load`); k6 runs in
+Compose; the postgres container is pinned to 2 cores; V17/V18 apply when discount-service next starts.
 
 **Run and test.**
 ```
