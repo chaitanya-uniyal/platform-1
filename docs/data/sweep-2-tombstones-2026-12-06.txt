@@ -1,0 +1,37 @@
+Open-issue sweep after Initiative 3a, row 7: why a tombstone survived compaction with gc_grace_seconds = 0.
+ScyllaDB 2026.3.6 (scylladb/scylla:2026.3.6), Apple M4, Docker Desktop (8 GB VM), 2026-12-06 00:55-01:20 IST.
+Protocol per table: CREATE TABLE ... WITH <opts>; INSERT v5 USING TIMESTAMP 5; DELETE USING TIMESTAMP 6;
+nodetool flush (this table, or every table); sleep 2 s; nodetool compact <table>; INSERT v3 USING TIMESTAMP 3 (the late
+older write); read with BYPASS CACHE (sstables + memtable, skipping the row cache) and normally.
+T = gc_grace_seconds = 0 AND tombstone_gc = {'mode': 'timeout', 'propagation_delay_in_seconds': '0'}
+I = gc_grace_seconds = 0 AND tombstone_gc = {'mode': 'immediate'}
+Default table option on this node: tombstone_gc = {'mode': 'repair', 'propagation_delay_in_seconds': '3600'}
+(system_schema.tables extensions, decoded), i.e. gc_grace_seconds alone never purges here without a repair.
+
+== 1. The long-running local node (infra-scylla-1, --smp 2 --overprovisioned 1, keyspace lab_tomb, dropped after)
+table           opts flush  sstables after compaction  BYPASS CACHE  normal read
+a_timeout_table   T  table  1                          no row        no row
+a_timeout_all     T  all    0                          v3            no row
+a_immediate_table I  table  1                          no row        no row
+a_immediate_all   I  all    0                          v3            no row
+a_timeout_table2  T  table  1                          no row        no row
+a_timeout_all2    T  all    0                          v3            no row
+(an earlier run t_timeout1, T, table, 1 s: 0 sstables, v3 with BYPASS CACHE, no row normally)
+
+== 2. A fresh Testcontainers node: TombstoneExperiment (migration-toolkit), command from migration-toolkit/:
+mvn -B verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=TombstoneExperiment -Djacoco.skip=true
+RESULT gc_grace_seconds=0, propagation_delay=0, table flushed only: v5, DELETE @6, compaction, late write v3 @3 -> v3 with BYPASS CACHE (purged: resurrected on disk)
+RESULT gc_grace_seconds=864000: v5, DELETE @6 -> no row; flush + compaction; late write v3 @3 -> no row (the tombstone still shadows it)
+RESULT gc_grace_seconds=0, propagation_delay=0, every table flushed: v5, DELETE @6, compaction, late write v3 @3 -> v3 with BYPASS CACHE (RESURRECTED), no row through the row cache
+RESULT INSERT v9 USING TTL 2 -> v9 (TTL left 2 s); 3 s later -> no row (expired cells act as tombstones until compaction after gc_grace)
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+(an earlier run of this experiment with an unflushed write to another table made before v5: the table-only flush
+still purged the tombstone on this fresh node)
+
+== Reading
+- Once every table is flushed, a major compaction purges the tombstone (gc_grace 0) and the late older write is back on
+  disk: the textbook resurrection, on both nodes.
+- The row cache keeps the purged tombstone: a normal read still says "no row". The resurrection shows when the cache
+  entry goes (restart, eviction). The first sweep (2026-11-30) read through the cache, so its "still not purged" was
+  the cache, not the disk.
+- Flushing only the table: kept on the busy local node (4 of 5), purged on the fresh node. Cause [UNVERIFIED].

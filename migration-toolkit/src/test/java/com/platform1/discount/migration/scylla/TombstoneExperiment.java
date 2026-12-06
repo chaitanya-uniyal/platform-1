@@ -75,61 +75,55 @@ class TombstoneExperiment {
         assertThat(afterLateWrite).isEqualTo("no row");
     }
 
-    /**
-     * The textbook resurrection: once compaction purges the tombstone (allowed after gc_grace_seconds), an older write
-     * that lands later is visible again. On ScyllaDB 2026.3.6 it did NOT happen in this setup: with gc_grace_seconds =
-     * 0 AND propagation_delay_in_seconds = 0 (ScyllaDB adds a 1-hour delay by default) the tombstone still survived a
-     * major compaction 1 s after the delete (sstable dump in the HANDBOOK). The cause is [UNVERIFIED]; a guard that keeps
-     * tombstones while the commit log may still hold data they shadow is the likely one. This test records what we saw.
-     */
-    @Test
-    void withNoGracePeriodTheTombstoneStillSurvivedCompactionHere() throws Exception {
-        table("purged", "gc_grace_seconds = 0 AND tombstone_gc = {'mode': 'timeout', 'propagation_delay_in_seconds': '0'}");
-        write("purged", 5);
-        session.execute("DELETE FROM " + KS + ".purged USING TIMESTAMP 6 WHERE user_id = 'u1'");
-        String afterDelete = read("purged");
-        Thread.sleep(1_100);          // deletion times have second resolution
-        flushAndCompact("purged");
-        write("purged", 3);
-        String afterLateWrite = read("purged");
-        result("gc_grace_seconds=0, propagation_delay_in_seconds=0: v5, DELETE @6 -> " + afterDelete
-                + "; flush + major compaction; late write v3 @3 -> " + afterLateWrite
-                + ("v3".equals(afterLateWrite) ? " (RESURRECTED: the tombstone was purged)" : " (the tombstone survived; not resurrected)"));
-        assertThat(afterDelete).isEqualTo("no row");
-        assertThat(afterLateWrite).isEqualTo("no row");
+    static String read(String table, boolean bypassCache) {
+        Row r = session.execute("SELECT version FROM " + KS + "." + table + " WHERE user_id = 'u1'"
+                + (bypassCache ? " BYPASS CACHE" : "")).one();
+        return r == null ? "no row" : "v" + r.getLong("version");
     }
 
     /**
-     * Open-issue sweep (#26), testing the hypothesis above: the tombstone is kept while the commit log may still hold
-     * data it shadows. Same setup, but before compacting, about 64 MB of unrelated writes go to another table, so the
-     * commit log moves on to new segments and the one holding v5 can be recycled once everything is flushed.
+     * Sweep after I3a (row 7): flushing ONLY this table before the major compaction. Recorded, not asserted, because it
+     * differs between nodes: on the long-running local node the tombstone stayed on disk in 4 of 5 runs, on this fresh
+     * test node it was purged (the late v3 is back with BYPASS CACHE), also with an unflushed write to another table
+     * made first. Why the busy node keeps it is [UNVERIFIED]. The deterministic case is the next test.
      */
     @Test
-    void afterTheCommitLogMovesOnTheTombstoneCanBePurged() throws Exception {
+    void flushingOnlyTheTableRecordsWhetherTheTombstoneSurvives() throws Exception {
+        table("purged", "gc_grace_seconds = 0 AND tombstone_gc = {'mode': 'timeout', 'propagation_delay_in_seconds': '0'}");
+        write("purged", 5);
+        session.execute("DELETE FROM " + KS + ".purged USING TIMESTAMP 6 WHERE user_id = 'u1'");
+        Thread.sleep(2_000);          // deletion times have second resolution
+        flushAndCompact("purged");    // this table only
+        write("purged", 3);
+        String onDisk = read("purged", true);
+        result("gc_grace_seconds=0, propagation_delay=0, table flushed only: v5, DELETE @6, compaction, late write v3 @3"
+                + " -> " + onDisk + " with BYPASS CACHE" + ("v3".equals(onDisk) ? " (purged: resurrected on disk)"
+                : " (the tombstone was kept on disk)"));
+        assertThat(onDisk).isIn("v3", "no row");
+    }
+
+    /**
+     * The textbook resurrection, and the row cache that hides it. Once EVERY table is flushed (no commit-log segment
+     * holds v5 any more), the major compaction purges the tombstone and the late older write is back on disk: the
+     * deleted row is resurrected. A normal read still says "no row", because ScyllaDB's row cache kept the purged
+     * tombstone; the resurrection shows when the cache entry goes (a restart, an eviction). The first sweep read
+     * through the cache and wrongly concluded the commit-log explanation did not hold.
+     */
+    @Test
+    void onceNothingInTheCommitLogNeedsItTheTombstoneIsPurgedAndOnlyTheCacheHidesTheResurrection() throws Exception {
         table("purged2", "gc_grace_seconds = 0 AND tombstone_gc = {'mode': 'timeout', 'propagation_delay_in_seconds': '0'}");
-        session.execute("CREATE TABLE IF NOT EXISTS " + KS + ".filler (k int PRIMARY KEY, v text)");
         write("purged2", 5);
         session.execute("DELETE FROM " + KS + ".purged2 USING TIMESTAMP 6 WHERE user_id = 'u1'");
-        String blob = "x".repeat(8_192);
-        var insert = session.prepare("INSERT INTO " + KS + ".filler (k, v) VALUES (?, ?)");
-        var pending = new java.util.ArrayList<java.util.concurrent.CompletableFuture<?>>();
-        for (int k = 0; k < 8_192; k++) {                     // 8,192 x 8 kB = 64 MB, two default 32 MB segments
-            pending.add(session.executeAsync(insert.bind(k, blob)).toCompletableFuture());
-            if (pending.size() == 256) {
-                pending.forEach(java.util.concurrent.CompletableFuture::join);
-                pending.clear();
-            }
-        }
-        pending.forEach(java.util.concurrent.CompletableFuture::join);
-        assertThat(scylla.execInContainer("nodetool", "flush").getExitCode()).isZero();   // every table: segments free
+        assertThat(scylla.execInContainer("nodetool", "flush").getExitCode()).isZero();   // every table
         Thread.sleep(2_000);
         flushAndCompact("purged2");
         write("purged2", 3);
-        String afterLateWrite = read("purged2");
-        result("gc_grace_seconds=0, propagation_delay=0, commit log moved on (64 MB elsewhere, full flush): v5, DELETE @6"
-                + ", compaction, late write v3 @3 -> " + afterLateWrite
-                + ("v3".equals(afterLateWrite) ? " (RESURRECTED: purged once the commit log no longer held v5)"
-                        : " (still not purged)"));
+        String onDisk = read("purged2", true);
+        String throughCache = read("purged2", false);
+        result("gc_grace_seconds=0, propagation_delay=0, every table flushed: v5, DELETE @6, compaction, late write v3 @3"
+                + " -> " + onDisk + " with BYPASS CACHE (RESURRECTED), " + throughCache + " through the row cache");
+        assertThat(onDisk).isEqualTo("v3");
+        assertThat(throughCache).isEqualTo("no row");
     }
 
     @Test
