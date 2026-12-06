@@ -58,12 +58,14 @@ class DryRunAndSliceIT {
         TestPopulation.execute(dataSource, "UPDATE entitlements SET repeat_tier = CASE repeat_tier WHEN 'NONE' THEN 'GOLD' "
                 + "WHEN 'GOLD' THEN 'NONE' WHEN 'BRONZE' THEN 'SILVER' ELSE 'BRONZE' END "
                 + "WHERE substr(user_id, 5)::int % 7 = 0");
+        // And the first 3 users lose their row (a missed insert): the refresh must create it.
+        TestPopulation.execute(dataSource, "DELETE FROM entitlements WHERE substr(user_id, 5)::int <= 3");
     }
 
     @Test
     void aDryRunCountsExactlyWhatTheRealCycleThenChangesAndWritesNothing() throws SQLException {
         long differing = all();
-        assertThat(differing).isPositive().isLessThanOrEqualTo(2_000 / 7);   // every 7th user with an order history
+        assertThat(differing).isPositive().isLessThanOrEqualTo(2_000 / 7 + 3);   // every 7th user + 3 missing rows
         long before = TestPopulation.count(dataSource, SNAPSHOT);
 
         long dry = plan("--plan.shards=6", "--plan.dry-run=true");
@@ -73,6 +75,9 @@ class DryRunAndSliceIT {
         assertThat(changedRows(dry)).isEqualTo(differing);
         // Sweep after I3a (row 57): a sample of WHAT would change, one user per batch, each a real differing row.
         long samples = TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.dry_run_samples WHERE cycle_id = " + dry);
+        assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.dry_run_samples WHERE cycle_id = " + dry
+                + " AND user_id = '" + POPULATION.userId(1) + "' AND stored_version IS NULL AND stored_tier IS NULL"))
+                .isEqualTo(1);                                       // the first user of the first batch has no row
         assertThat(samples).isPositive().isLessThanOrEqualTo(differing);
         assertThat(TestPopulation.count(dataSource, "SELECT count(*) FROM refresh.dry_run_samples s JOIN entitlements e "
                 + "USING (user_id) WHERE s.cycle_id = " + dry + " AND (s.stored_tier IS DISTINCT FROM e.repeat_tier "

@@ -1,6 +1,7 @@
 package com.platform1.discount.refresh.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.platform1.discount.migration.seed.SyntheticPopulation;
 import com.platform1.discount.refresh.TestDatabase;
@@ -16,6 +17,8 @@ import com.platform1.discount.refresh.process.ProcessProperties;
 import com.platform1.discount.refresh.process.RangeProcessor;
 import com.platform1.discount.refresh.process.RangeResult;
 import com.platform1.discount.refresh.process.RangeWork;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
@@ -27,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -271,6 +275,68 @@ class WorkerIT {
         assertThat(Worker.storeUnavailable(new IllegalStateException(new SQLException("x", "57P01")))).isTrue();
         assertThat(Worker.storeUnavailable(new IllegalStateException(new SQLException("x", "23505")))).isFalse();
         assertThat(Worker.storeUnavailable(new IllegalStateException(new SQLException("x")))).isFalse();
+    }
+
+    /** A DataSource that fails every new connection with "connection refused" (SQLSTATE 08001) while {@code down}. */
+    static DataSource toggling(DataSource real, AtomicBoolean down, String sqlState) {
+        return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(), new Class<?>[] {DataSource.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("getConnection") && down.get()) {
+                        throw new SQLException("store down (test)", sqlState);
+                    }
+                    try {
+                        return method.invoke(real, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    /** An error that is not an outage (here a broken query, SQLSTATE XX000) is not waited out: it ends the worker. */
+    @Test
+    void aClaimErrorThatIsNotAnOutageIsRaised() {
+        long cycle = plan(1);
+        LeaseStore broken = new LeaseStore(toggling(dataSource, new AtomicBoolean(true), "XX000"), Duration.ofSeconds(30));
+        RangeWork never = (start, resume, end, guard) -> {
+            throw new AssertionError("nothing can be claimed");
+        };
+        assertThatThrownBy(() -> new Worker("w", cycle, broken, never, Duration.ofMillis(50), 3).call())
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("store down (test)");
+    }
+
+    /** work.store-outage-wait = 0s: an outage during a shard ends the worker at once, recording nothing. */
+    @Test
+    void withNoOutageWaitTheWorkerGivesUpAtOnce() throws Exception {
+        long cycle = plan(1);
+        LeaseStore leases = new LeaseStore(dataSource, Duration.ofSeconds(30));
+        assertThat(leases.start(cycle)).isTrue();
+        RangeWork outage = (start, resume, end, guard) -> {
+            throw new IllegalStateException("range failed", new SQLException("Connection is closed", "08003"));
+        };
+        Worker.Report r = new Worker("w", cycle, leases, outage, Duration.ofMillis(50), 3, WorkerEvents.NONE,
+                Duration.ZERO).call();
+        assertThat(r.stoppedBy()).startsWith("failed: the store was unavailable");
+        assertThat(TestPopulation.count(dataSource, "SELECT failures FROM refresh.shards WHERE cycle_id = " + cycle))
+                .isZero();
+    }
+
+    /** The store goes down while a shard fails for its own reason: recording that failure is itself an outage. */
+    @Test
+    void aFailureThatCannotBeRecordedBecauseTheStoreIsDownIsAnOutage() throws Exception {
+        long cycle = plan(1);
+        AtomicBoolean down = new AtomicBoolean();
+        LeaseStore leases = new LeaseStore(toggling(dataSource, down, "08001"), Duration.ofSeconds(30));
+        assertThat(leases.start(cycle)).isTrue();
+        RangeWork bugThenDown = (start, resume, end, guard) -> {
+            down.set(true);
+            throw new IllegalStateException("a bug in the shard");
+        };
+        Worker.Report r = new Worker("w", cycle, leases, bugThenDown, Duration.ofMillis(50), 3, WorkerEvents.NONE,
+                Duration.ZERO).call();
+        assertThat(r.stoppedBy()).startsWith("failed: the store was unavailable");
+        down.set(false);
+        assertThat(TestPopulation.count(dataSource, "SELECT failures FROM refresh.shards WHERE cycle_id = " + cycle))
+                .isZero();
     }
 
     /** What a worker reported, for the metrics' contract. */

@@ -29,6 +29,7 @@ class WorkMetricsTest {
         metrics.leaseLost();
         metrics.shardFailed("PENDING");
         metrics.shardFailed("FAILED");
+        metrics.storeOutage();
         metrics.shards(new LeaseStore.Progress(1_000, 990, 8, 1, 1));
 
         String text = registry.scrape();
@@ -39,6 +40,7 @@ class WorkMetricsTest {
                 "refresh_leases_lost_total 1.0",
                 "refresh_shard_failures_total{state=\"PENDING\"} 1.0",
                 "refresh_shard_failures_total{state=\"FAILED\"} 1.0",
+                "refresh_store_outages_total 1.0",
                 "refresh_cycle_shards{state=\"done\"} 990.0",
                 "refresh_cycle_shards{state=\"leased\"} 8.0",
                 "refresh_cycle_shards{state=\"claimable\"} 1.0",

@@ -103,7 +103,7 @@ public final class Worker implements Callable<Worker.Report> {
      * Waits out an unavailable store: nothing is recorded (a lease it held simply expires, and a checkpoint is never
      * ahead of the committed work), then the loop asks again.
      *
-     * @return false once the store has been unavailable for longer than {@code storeOutageWait}
+     * @return false once the store has been unavailable for {@code storeOutageWait} (at once if that is zero)
      * @throws RuntimeException {@code e} itself when it is not a store outage
      */
     private boolean waitOutStore(RuntimeException e) throws InterruptedException {
@@ -117,7 +117,7 @@ public final class Worker implements Callable<Worker.Report> {
             log.warn("the store is unavailable ({}); waiting up to {} for it, recording nothing", e.getMessage(),
                     storeOutageWait);
         }
-        if (now - outageStart > storeOutageWait.toNanos()) {
+        if (now - outageStart >= storeOutageWait.toNanos()) {   // 0s: do not wait at all
             return false;
         }
         Thread.sleep(Math.max(200, jittered(pollInterval)));
