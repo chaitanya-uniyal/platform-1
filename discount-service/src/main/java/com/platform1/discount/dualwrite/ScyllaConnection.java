@@ -4,6 +4,7 @@ import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.CqlSessionBuilder;
 import com.datastax.oss.driver.api.core.config.DefaultDriverOption;
 import com.datastax.oss.driver.api.core.config.DriverConfigLoader;
+import com.datastax.oss.driver.api.core.metadata.NodeState;
 import com.platform1.discount.migration.scylla.ScyllaEntitlementStore;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -48,6 +49,16 @@ public class ScyllaConnection implements DisposableBean {
         this.props = props;
         Gauge.builder("entitlement.store.new.connected", this, c -> c.store == null ? 0 : 1)
                 .description("1 when this instance has a ScyllaDB session").register(metrics);
+        // Sweep after I3a (row 36): "connected" stayed 1 through a 120 s outage (I2 Phase 8). The driver's own view
+        // of each node (UP or DOWN, from its connections and heartbeats) is the reachability a dashboard needs.
+        Gauge.builder("entitlement.store.new.nodes.up", this, ScyllaConnection::nodesUp)
+                .description("ScyllaDB nodes the driver sees UP (0 without a session)").register(metrics);
+    }
+
+    double nodesUp() {
+        CqlSession s = session;
+        return s == null ? 0
+                : s.getMetadata().getNodes().values().stream().filter(n -> n.getState() == NodeState.UP).count();
     }
 
     public Optional<ScyllaEntitlementStore> store() {
@@ -95,6 +106,9 @@ public class ScyllaConnection implements DisposableBean {
                         .withDuration(DefaultDriverOption.REQUEST_TIMEOUT, props.requestTimeout())
                         .withDuration(DefaultDriverOption.CONNECTION_CONNECT_TIMEOUT, Duration.ofSeconds(5))
                         .withDuration(DefaultDriverOption.CONNECTION_INIT_QUERY_TIMEOUT, Duration.ofSeconds(5))
+                        // an idle connection is checked every 5 s (default 30 s): a hung node shows as DOWN within
+                        // about 10 s on entitlement.store.new.nodes.up
+                        .withDuration(DefaultDriverOption.HEARTBEAT_INTERVAL, Duration.ofSeconds(5))
                         .withString(DefaultDriverOption.REQUEST_CONSISTENCY, "LOCAL_QUORUM")   // Phase 2 decision
                         .build());
         for (String cp : props.contactPoints()) {

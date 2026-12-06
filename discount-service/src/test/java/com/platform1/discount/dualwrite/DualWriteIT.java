@@ -142,9 +142,13 @@ class DualWriteIT {
         use(WriteStrategy.DUAL_OLD_PRIMARY);
         connected();
         String u = newUser();
+        assertThat(connection.nodesUp()).isEqualTo(1);
         pause();
 
         assertThat(event(u, 1, 4)).isEqualTo(ProcessResult.APPLIED);   // ScyllaDB down does NOT fail the event
+        // Sweep after I3a (row 36): the session stays ("connected" 1) but the driver sees the node DOWN.
+        await().atMost(Duration.ofSeconds(30)).until(() -> connection.nodesUp() == 0);
+        assertThat(connection.store()).isPresent();
 
         assertThat(oldVersion(u)).contains(4L);
         assertThat(outboxRows()).isEqualTo(1);                         // owed to ScyllaDB, durably
@@ -155,6 +159,7 @@ class DualWriteIT {
         assertThat(jdbc.sql("SELECT last_error IS NOT NULL FROM entitlement_outbox").query(Boolean.class).single()).isTrue();
 
         unpause();
+        await().atMost(Duration.ofSeconds(60)).until(() -> connection.nodesUp() == 1);
         jdbc.sql("UPDATE entitlement_outbox SET next_attempt_at = now()").update();   // skip the backoff
         await().atMost(Duration.ofSeconds(20)).until(() -> relay.relayOnce() > 0 || outboxRows() == 0);
         assertThat(newVersion(u)).contains(4L);

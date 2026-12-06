@@ -540,7 +540,7 @@
    "id": 11,
    "type": "timeseries",
    "title": "Outbox: ScyllaDB writes still owed",
-   "description": "DUAL_OLD_PRIMARY: rows committed in PostgreSQL whose ScyllaDB write has not been acknowledged yet, and the age of the oldest. While this is above zero, those users differ between the stores (STALE_IN_NEW or MISSING_IN_NEW).",
+   "description": "DUAL_OLD_PRIMARY: rows committed in PostgreSQL whose ScyllaDB write has not been acknowledged yet, and the age of the oldest. While this is above zero, those users differ between the stores (STALE_IN_NEW or MISSING_IN_NEW). 'nodes UP' is the driver's view of reachability (sweep after I3a): a session can exist while its node is down.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -584,6 +584,15 @@
      "expr": "min(entitlement_store_new_connected)",
      "legendFormat": "ScyllaDB session (1 = connected)",
      "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "expr": "min(entitlement_store_new_nodes_up)",
+     "legendFormat": "ScyllaDB nodes UP (driver's view)",
+     "refId": "D",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
