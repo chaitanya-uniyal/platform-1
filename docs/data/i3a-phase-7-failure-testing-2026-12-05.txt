@@ -397,3 +397,36 @@
 #   kill, fix                        44     PASS     1,237,207 / 0 (+250 rolled back) -                     -
 #   expire, fix                      45     PASS     1,237,207 / 0, 117 takeovers    -                       -
 # After the runs: lab_audit schema and trigger absent; entitlements equal the history.
+
+== 5. Baseline added 2026-12-06 (closing the [TBD] "an undisturbed run of the same set-up was not made")
+Command: AUDIT=1 infra/refresh/failure_run.sh none base-<n> (two processes of 4 workers, the same 25% SYNTHETIC rule
+change, no fault), jar 8905157 (the Phase 7 fix, clean worktree), on BATTERY (65% -> 63%), postgres container recreated
+in the sweep after I3a (cpuset 1-2 as before, /dev/shm 256 MB, no --cpus quota). The fault runs above were on AC power.
+VACUUM: launched 1 parallel vacuum worker for index vacuuming 
+START 2026-12-06 16:04:10 IST mode=none  cycle=103 rows_to_change=1237207 newer=50999 65%; discharging
+  0 s: started A (pid 21825)
+  0 s: started B (pid 21830)
+  74 s: A exit=0
+END after 76 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237207
+AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+AUDIT rolled-back writes (counters - committed): 0
+RESULT A cycle_id=103 workers=4 shards_by_this_process=493 users_by_this_process=2459416 leases_lost=0 wall_ms=72427 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+  A leases lost (log lines): 0
+RESULT B cycle_id=103 workers=4 shards_by_this_process=507 users_by_this_process=2540584 leases_lost=0 wall_ms=72330 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+  B leases lost (log lines): 0
+shards: 1000, attempts > 1: 0, max epoch 1, sum measured_users 5000000
+VERDICT cycle 103: PASS (no gaps, no duplicates)
+VACUUM: launched 1 parallel vacuum worker for index vacuuming 
+START 2026-12-06 16:06:48 IST mode=none  cycle=104 rows_to_change=1237207 newer=50999 63%; discharging
+  0 s: started A (pid 22693)
+  0 s: started B (pid 22698)
+  65 s: A exit=0
+END after 67 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237207
+AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+AUDIT rolled-back writes (counters - committed): 0
+RESULT A cycle_id=104 workers=4 shards_by_this_process=498 users_by_this_process=2487263 leases_lost=0 wall_ms=63914 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+  A leases lost (log lines): 0
+RESULT B cycle_id=104 workers=4 shards_by_this_process=502 users_by_this_process=2512737 leases_lost=0 wall_ms=63863 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+  B leases lost (log lines): 0
+shards: 1000, attempts > 1: 0, max epoch 1, sum measured_users 5000000
+VERDICT cycle 104: PASS (no gaps, no duplicates)

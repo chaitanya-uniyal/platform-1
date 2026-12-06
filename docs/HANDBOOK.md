@@ -5374,7 +5374,7 @@ AC power, app stopped. Jars f548c73 (Phase 6 code) and 8905157 (the fix), clean 
 
 | What | Result |
 |---|---|
-| Cycle time under each fault (fix) | kill 82 s (12 shards taken over), expire 68 s, pause 87 s; an undisturbed run of the same set-up was not made ([TBD]) |
+| Cycle time under each fault (fix) | kill 82 s (12 shards taken over), expire 68 s, pause 87 s; undisturbed (added 2026-12-06, `failure_run.sh none`, same jar, on battery): 76 s and 67 s. So a kill costs a few seconds (a lease ttl per takeover), expiring every lease every 2 s costs nothing measurable, the frozen worker the most (up to a lease plus its batch) |
 | Rolled-back writes per killed JVM | about one batch (250 rows at 25% changed): 747, 500, 250 over three kill runs |
 | Frozen session ended by PostgreSQL (fix) | 10 s after the freeze (15:15:54 -> 15:16:04 UTC) |
 | Takeovers in one expire run | 116 (Phase 6 code), 117 (fix) |
