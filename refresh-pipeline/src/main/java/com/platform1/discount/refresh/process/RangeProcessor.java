@@ -227,7 +227,7 @@ public final class RangeProcessor implements RangeWork {
             try {
                 guard.check(c, pending.get(pending.size() - 1).userId(), changing.size());
             } catch (SQLException | RuntimeException e) {
-                c.rollback();
+                rollbackKeeping(e);
                 throw e;
             }
             if (dryRun) {
@@ -289,6 +289,19 @@ public final class RangeProcessor implements RangeWork {
                 s.setString(7, computed.repeatTier());
                 s.setLong(8, computed.version());
                 s.executeUpdate();
+            }
+        }
+
+        /**
+         * Rolls back, keeping {@code e} as THE error (sweep after I3a): after a PostgreSQL restart the rollback on the
+         * dead connection fails too ("Connection is closed", no SQLSTATE) and used to replace the real cause (57P01),
+         * so the worker could not tell a store outage from a broken shard.
+         */
+        private void rollbackKeeping(Exception e) {
+            try {
+                c.rollback();
+            } catch (SQLException r) {
+                e.addSuppressed(r);
             }
         }
 

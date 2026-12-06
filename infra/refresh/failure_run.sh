@@ -28,7 +28,7 @@ docker exec -i $C psql -U discount -d discount -At -q -v action=change -v percen
 # Since the sweep after I3a the container has a 256 MB /dev/shm: a parallel VACUUM works (VERBOSE shows its workers).
 docker exec -i $C psql -U discount -d discount -q -c "VACUUM (ANALYZE, VERBOSE) entitlements" > "$base.vacuum" 2>&1 \
   || { echo "VACUUM failed:"; tail -3 "$base.vacuum"; exit 1; }
-echo "VACUUM: $(grep -o 'launched [0-9]* parallel vacuum workers[^(]*' "$base.vacuum" | head -1)"
+echo "VACUUM: $(grep -o 'launched [0-9]* parallel vacuum worker[^(]*' "$base.vacuum" | head -1)"
 IFS='|' read -r _ expected newer < <(grep -E '^[0-9]+\|[0-9]+\|[0-9]+$' "$base.change")
 "$JAVA_HOME/bin/java" -jar "$JAR" plan --plan.shards=1000 --spring.profiles.active=local > "$base.plan" 2>&1 || { echo "plan failed"; exit 1; }
 cycle=$(grep -o 'RESULT plan cycle_id=[0-9]*' "$base.plan" | grep -o '[0-9]*$')
