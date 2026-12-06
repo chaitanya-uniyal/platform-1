@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ThreadLocalRandom;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -63,6 +64,15 @@ public final class Worker implements Callable<Worker.Report> {
         this.events = events;
     }
 
+    /**
+     * The poll interval spread over [0.5, 1.5) of itself (sweep after I3a, row 46): idle workers that started together
+     * would otherwise ask the database in step, every interval, for as long as the last shards run.
+     */
+    static long jittered(Duration interval) {
+        long ms = interval.toMillis();
+        return ms <= 1 ? ms : ms / 2 + ThreadLocalRandom.current().nextLong(ms);
+    }
+
     /** Every batch renews the lease, moves the checkpoint and adds its changed rows, in the batch's transaction. */
     private BatchGuard guard(ShardLease lease) {
         return new BatchGuard() {
@@ -95,7 +105,7 @@ public final class Worker implements Callable<Worker.Report> {
                                 p.done() ? "all shards completed" : "only FAILED shards left");
                     }
                     if (p.claimable() == 0) {
-                        Thread.sleep(pollInterval.toMillis());   // others hold the rest; wait for them or an expiry
+                        Thread.sleep(jittered(pollInterval));   // others hold the rest; wait for them or an expiry
                     }
                     continue;
                 }

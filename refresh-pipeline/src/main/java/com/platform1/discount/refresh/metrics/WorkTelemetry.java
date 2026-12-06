@@ -3,6 +3,9 @@ package com.platform1.discount.refresh.metrics;
 import com.platform1.discount.refresh.throttle.AdaptiveThrottle;
 import com.platform1.discount.refresh.worker.LeaseStore;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -20,6 +23,8 @@ import org.springframework.stereotype.Component;
 public class WorkTelemetry {
 
     private static final Logger log = LoggerFactory.getLogger(WorkTelemetry.class);
+    /** The advisory-lock key of the outcome push ("refr"): one push at a time across every work process. */
+    static final long OUTCOME_LOCK = 0x72656672L;
 
     private final MeterRegistry registry;
     private final MetricsEndpoint endpoint;
@@ -75,17 +80,34 @@ public class WorkTelemetry {
             }
         }
 
+        /**
+         * Reads the cycle's state and pushes it while holding a PostgreSQL advisory lock (sweep after I3a, row 55): two
+         * processes ending together would otherwise push in either order, and the older reading could land last. Under
+         * the lock each [read, push] runs after the previous one, so the last push carries the newest state. The wait
+         * is bounded (lock_timeout); a push must never stop a cycle.
+         */
+        private void pushOutcome() {
+            try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+                s.execute("SET lock_timeout = '10s'");
+                s.execute("SELECT pg_advisory_lock(" + OUTCOME_LOCK + ")");
+                try {
+                    pusher.push(CycleOutcome.read(dataSource, leases, cycleId, properties.cycleInterval()));
+                } finally {
+                    s.execute("SELECT pg_advisory_unlock(" + OUTCOME_LOCK + ")");
+                    s.execute("RESET lock_timeout");   // the connection goes back to the pool
+                }
+            } catch (SQLException | RuntimeException e) {
+                log.warn("pushing the outcome of cycle {} failed, nothing pushed: {}", cycleId, e.getMessage());
+            }
+        }
+
         /** A last sample, the outcome push, then the endpoint stops. */
         @Override
         public void close() {
             sampler.shutdownNow();
             sample();
             if (pusher.enabled()) {
-                try {
-                    pusher.push(CycleOutcome.read(dataSource, leases, cycleId, properties.cycleInterval()));
-                } catch (RuntimeException e) {
-                    log.warn("reading the outcome of cycle {} failed, nothing pushed: {}", cycleId, e.getMessage());
-                }
+                pushOutcome();
             }
             endpoint.close();
         }
