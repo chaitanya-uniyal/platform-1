@@ -12,6 +12,7 @@ import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
@@ -117,9 +118,22 @@ public class CachingEntitlementReader implements EntitlementReader {
      * Every written tier (Phase 7): a tier that is not evicted would keep the old entitlement until its TTL.
      */
     public void invalidate(String userId) {
+        forEachWrittenTier(userId, tier -> cache.evict(tier, userId));
+    }
+
+    /**
+     * After a write of {@code version} commits (sweep after I3a, row 30): a fence instead of a delete, so a read that
+     * loaded the older row before the commit cannot put it back afterwards (the plain delete left that window open
+     * for up to a TTL). The writers call this one.
+     */
+    public void invalidate(String userId, long version) {
+        forEachWrittenTier(userId, tier -> cache.fence(tier, userId, version));
+    }
+
+    private void forEachWrittenTier(String userId, Consumer<CacheTier> action) {
         for (CacheTier tier : tiers.writes().tiers()) {
             try {
-                cache.evict(tier, userId);
+                action.accept(tier);
             } catch (RuntimeException e) {
                 // The entry will expire via TTL; staleness is bounded by it. Count it so it is visible.
                 count("evict_error");

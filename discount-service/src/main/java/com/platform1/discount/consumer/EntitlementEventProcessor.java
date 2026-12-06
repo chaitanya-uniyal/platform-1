@@ -70,7 +70,7 @@ public class EntitlementEventProcessor {
             // Stale against the source of truth. Under DUAL_NEW_PRIMARY this can be the retry of a half-succeeded
             // attempt (ScyllaDB written, PostgreSQL rolled back): make PostgreSQL catch up (I2 Phase 8, drill 2).
             if (entitlements.catchUpOld(current, writes)) {
-                invalidateAfterCommit(change.userId());
+                invalidateAfterCommit(change.userId(), current.version());
             }
             return ProcessResult.STALE;
         }
@@ -78,7 +78,7 @@ public class EntitlementEventProcessor {
         if (!entitlements.write(next.get(), writes)) {
             return ProcessResult.STALE;
         }
-        invalidateAfterCommit(change.userId());
+        invalidateAfterCommit(change.userId(), next.get().version());
         return ProcessResult.APPLIED;
     }
 
@@ -86,11 +86,11 @@ public class EntitlementEventProcessor {
      * Evicting before commit would let a concurrent reader re-cache the OLD row between the eviction and
      * the commit. Evicting after commit leaves only the (TTL-bounded) window where Redis is briefly stale.
      */
-    private void invalidateAfterCommit(String userId) {
+    private void invalidateAfterCommit(String userId, long version) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                cache.invalidate(userId);
+                cache.invalidate(userId, version);   // a fence: an older fill cannot land after it
             }
         });
     }

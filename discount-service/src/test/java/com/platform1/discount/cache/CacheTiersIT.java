@@ -125,6 +125,36 @@ class CacheTiersIT {
         return reader.find(user).orElseThrow().repeatTier();
     }
 
+    @Autowired EntitlementCache cache;
+
+    /**
+     * Sweep after I3a (row 30), on both servers: a reader that loaded v1 BEFORE a write of v2 committed tries to put v1
+     * AFTER the writer's invalidation. With a plain delete it landed and served v1 until the TTL; the fence refuses it.
+     */
+    @Test
+    void aFillOlderThanTheWritersFenceIsRefusedOnBothServers() {
+        for (CacheTier tier : CacheTier.values()) {
+            StringRedisTemplate t = tiers.template(tier);
+            String u = "fence-" + UUID.randomUUID();
+            Entitlement v1 = new Entitlement(u, true, RepeatTier.NONE, 1, Instant.now());
+            Entitlement v2 = new Entitlement(u, false, RepeatTier.BRONZE, 2, Instant.now());
+
+            assertThat(cache.put(tier, SourceStore.POSTGRES, v1)).isTrue();
+            cache.fence(tier, u, 2);                                          // the writer, after its commit
+            assertThat(cache.get(tier, SourceStore.POSTGRES, u)).isInstanceOf(CacheLookup.Miss.class);
+            assertThat(cache.put(tier, SourceStore.POSTGRES, v1)).as(tier + ": the late older fill").isFalse();
+            assertThat(cache.putAbsent(tier, SourceStore.POSTGRES, u)).as(tier + ": a late 'no row'").isFalse();
+            assertThat(t.opsForValue().get(EntitlementCache.key(SourceStore.SCYLLA, u))).isEqualTo("__fence__:2");
+
+            assertThat(cache.put(tier, SourceStore.POSTGRES, v2)).isTrue();   // the committed version replaces it
+            assertThat(cache.get(tier, SourceStore.POSTGRES, u)).isEqualTo(new CacheLookup.Hit(v2));
+            assertThat(cache.put(tier, SourceStore.POSTGRES, v1)).as(tier + ": older than the cached value").isFalse();
+            assertThat(cache.putAbsent(tier, SourceStore.POSTGRES, u)).isFalse();
+            assertThat(t.getExpire(key(u))).isPositive();                       // still TTL-bounded
+            t.delete(List.of(key(u), EntitlementCache.key(SourceStore.SCYLLA, u)));
+        }
+    }
+
     @Test
     void underRedisOnlyNothingTouchesDragonfly() {
         String u = user(RepeatTier.SILVER, 1);

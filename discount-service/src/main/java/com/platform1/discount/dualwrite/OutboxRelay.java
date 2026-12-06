@@ -81,7 +81,7 @@ public class OutboxRelay implements SmartLifecycle {
     private boolean settle(Pending p, Throwable error) {
         if (error == null) {
             outbox.delete(p.id());
-            cache.invalidate(p.row().userId());   // as after-commit delivery: a read in the gap may have cached the older row
+            cache.invalidate(p.row().userId(), p.row().version());   // as after-commit delivery: a read in the gap may have cached the older row
             metrics.counter("entitlement.outbox.delivered").increment();
             return true;
         }

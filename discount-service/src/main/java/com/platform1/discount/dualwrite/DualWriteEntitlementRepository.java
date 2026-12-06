@@ -144,7 +144,7 @@ public class DualWriteEntitlementRepository implements DisposableBean {
         store.get().upsertAsync(row).whenCompleteAsync((ok, error) -> {
             if (error == null) {
                 outbox.delete(outboxId);
-                cache.invalidate(row.userId());   // a read in the gap may have cached ScyllaDB's older row
+                cache.invalidate(row.userId(), row.version());   // a read in the gap may have cached ScyllaDB's older row
 
                 metrics.counter("entitlement.dualwrite.new", "path", "after-commit", "result", "ok").increment();
             } else {
