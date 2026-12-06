@@ -1,0 +1,112 @@
+Open-issue sweep after Initiative 3a: a PostgreSQL restart in the middle of a cycle (row 52), /dev/shm (row 50), and why
+HOT updates are rare (row 40). SYNTHETIC data (5,000,000 users, 25% SYNTHETIC rule change per run). Apple M4, Docker
+Desktop VM (10 CPUs, 8 GB), postgres:16-alpine pinned to cpuset 1-2, /dev/shm 256 MB since the container was recreated
+(2026-12-06 11:20 IST, data volume kept), laptop on AC (charging). Command: AUDIT=1 infra/refresh/failure_run.sh restart <name>
+(processes A and B with 4 workers each; docker restart of the postgres container at about 40% of the shards DONE; process C
+started 15 s after PostgreSQL accepts connections again; verify_cycle.sql with the audit trigger's committed-write count).
+
+== Run 1, jar 5fc354a (before the fix), 11:23 IST
+VACUUM: 
+START 2026-12-06 11:23:01 IST mode=restart  cycle=96 rows_to_change=1237207 newer=50999 24%; charging
+  0 s: started A (pid 55627)
+  0 s: started B (pid 55632)
+  30 s: docker restart infra-postgres-1 at 406 shards DONE
+  32 s: PostgreSQL accepting connections again; 406 shards DONE; A alive: yes, B alive: yes
+  47 s: 15 s later: 406 shards DONE; A alive: no, B alive: no
+  47 s: started C (pid 56230)
+  123 s: C exit=0
+END after 125 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237207
+AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+AUDIT rolled-back writes (counters - committed): 0
+RESULT A cycle_id=96 mode=WRITE workers=4 shards_by_this_process=206 users_by_this_process=1015779 leases_lost=0 wall_ms=29717 cycle_done=false cycle_completed=406/1000 failed_shards=0
+  A leases lost (log lines): 0
+  B leases lost (log lines): 0
+RESULT C cycle_id=96 mode=WRITE workers=4 shards_by_this_process=594 users_by_this_process=2964662 leases_lost=0 wall_ms=73771 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+  C leases lost (log lines): 0
+shards: 1000, attempts > 1: 8, max epoch 2, sum measured_users 4989000
+CHECK cycle status                         DONE       wanted DONE       PASS
+CHECK gaps: shards not DONE                0          wanted 0          PASS
+CHECK gaps: shard seams wrong              0          wanted 0          PASS
+CHECK gaps: rows differing from history    0          wanted 0          PASS
+CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+CHECK dups: committed row writes           1237207    wanted 1237207    PASS
+CHECK events: rows newer than history      50999      wanted 50999      PASS
+CHECK events: newer rows stamped           0          wanted 0          PASS
+CHECK count: shards' changed_rows          1237207    wanted 1237207    PASS
+VERDICT cycle 96: PASS (no gaps, no duplicates)
+Failures recorded against shards of cycle 96: 7 shards with failures = 1 (last_error 'Connection is closed').
+
+== Run 2, jar 40ee0e4 (outage waited out), 11:40 IST
+VACUUM: 
+START 2026-12-06 11:40:49 IST mode=restart  cycle=97 rows_to_change=1237207 newer=50999 34%; charging
+  0 s: started A (pid 61514)
+  0 s: started B (pid 61519)
+  27 s: docker restart infra-postgres-1 at 403 shards DONE
+  29 s: PostgreSQL accepting connections again; 410 shards DONE; A alive: no, B alive: yes
+  44 s: 15 s later: 537 shards DONE; A alive: no, B alive: yes
+  44 s: started C (pid 62051)
+  75 s: B exit=0
+  75 s: C exit=0
+END after 77 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237207
+AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+AUDIT rolled-back writes (counters - committed): 0
+RESULT A cycle_id=97 mode=WRITE workers=4 shards_by_this_process=200 users_by_this_process=1001372 leases_lost=0 wall_ms=26430 cycle_done=false cycle_completed=403/1000 failed_shards=0
+  A leases lost (log lines): 0
+RESULT B cycle_id=97 mode=WRITE workers=4 shards_by_this_process=573 users_by_this_process=2848825 leases_lost=0 wall_ms=71862 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+  B leases lost (log lines): 0
+RESULT C cycle_id=97 mode=WRITE workers=4 shards_by_this_process=227 users_by_this_process=1135803 leases_lost=0 wall_ms=28651 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+  C leases lost (log lines): 0
+shards: 1000, attempts > 1: 8, max epoch 2, sum measured_users 4986000
+CHECK cycle status                         DONE       wanted DONE       PASS
+CHECK gaps: shards not DONE                0          wanted 0          PASS
+CHECK gaps: shard seams wrong              0          wanted 0          PASS
+CHECK gaps: rows differing from history    0          wanted 0          PASS
+CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+CHECK dups: committed row writes           1237207    wanted 1237207    PASS
+CHECK events: rows newer than history      50999      wanted 50999      PASS
+CHECK events: newer rows stamped           0          wanted 0          PASS
+CHECK count: shards' changed_rows          1237207    wanted 1237207    PASS
+VERDICT cycle 97: PASS (no gaps, no duplicates)
+A stopped: its errors arrived as 'Connection is closed' (no SQLSTATE): a failed rollback had replaced the 57P01.
+
+== Run 3, jar da8f51e (the rollback keeps the original error), 11:45 IST
+VACUUM: launched 1 parallel vacuum worker for index vacuuming 
+START 2026-12-06 11:45:25 IST mode=restart  cycle=98 rows_to_change=1237207 newer=50999 36%; charging
+  0 s: started A (pid 63341)
+  0 s: started B (pid 63347)
+  27 s: docker restart infra-postgres-1 at 404 shards DONE
+  29 s: PostgreSQL accepting connections again; 404 shards DONE; A alive: yes, B alive: yes
+  44 s: 15 s later: 637 shards DONE; A alive: yes, B alive: yes
+  44 s: started C (pid 63893)
+  66 s: A exit=0
+  66 s: B exit=0
+END after 68 s; entitlement row writes counted by pg_stat_user_tables (committed AND rolled back): 1237207
+AUDIT committed writes 1237207, distinct users 1237207, users written more than once 0, by other cycles 0, transactions 5685
+AUDIT rolled-back writes (counters - committed): 0
+RESULT A cycle_id=98 mode=WRITE workers=4 shards_by_this_process=441 users_by_this_process=2201387 leases_lost=0 wall_ms=63494 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+  A leases lost (log lines): 0
+RESULT B cycle_id=98 mode=WRITE workers=4 shards_by_this_process=446 users_by_this_process=2211110 leases_lost=0 wall_ms=63646 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+  B leases lost (log lines): 0
+RESULT C cycle_id=98 mode=WRITE workers=4 shards_by_this_process=113 users_by_this_process=565697 leases_lost=0 wall_ms=18800 cycle_done=true cycle_completed=1000/1000 failed_shards=0
+  C leases lost (log lines): 0
+shards: 1000, attempts > 1: 8, max epoch 2, sum measured_users 4978194
+CHECK cycle status                         DONE       wanted DONE       PASS
+CHECK gaps: shards not DONE                0          wanted 0          PASS
+CHECK gaps: shard seams wrong              0          wanted 0          PASS
+CHECK gaps: rows differing from history    0          wanted 0          PASS
+CHECK dups: rows stamped with the cycle    1237207    wanted 1237207    PASS
+CHECK dups: committed row writes           1237207    wanted 1237207    PASS
+CHECK events: rows newer than history      50999      wanted 50999      PASS
+CHECK events: newer rows stamped           0          wanted 0          PASS
+CHECK count: shards' changed_rows          1237207    wanted 1237207    PASS
+VERDICT cycle 98: PASS (no gaps, no duplicates)
+Failures recorded against shards of cycle 98: 0; 'stopping after a failure' lines in the A, B, C logs: 0.
+
+== HOT updates (row 40), 2026-12-06 11:10 IST, throwaway schema lab_hot (dropped after)
+entitlements has two indexes, both on user_id only (primary key; hashtextextended(user_id, 0)): a refresh never changes an
+indexed column, so indexes never prevent HOT. Two copies of the first 200,000 rows (key order), primary key, then one
+UPDATE of every row (updated_at + 1 microsecond, as the old job rewrites every row):
+  fillfactor 100: n_tup_upd 200000, n_tup_hot_upd   155 (0.1%)
+  fillfactor  70: n_tup_upd 200000, n_tup_hot_upd 86938 (43.5%)
+Cumulative on the live table (pg_stat_user_tables, before the restart): 211,098,778 updates, 69,078,625 HOT (33%): rewrites
+after VACUUM freed space on the page are HOT; a rewrite of a full page is not.
