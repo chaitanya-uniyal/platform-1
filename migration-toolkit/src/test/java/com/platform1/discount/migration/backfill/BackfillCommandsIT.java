@@ -7,6 +7,10 @@ import com.platform1.discount.migration.MigrationToolkitApplication;
 import com.platform1.discount.migration.TestDatabase;
 import com.platform1.discount.migration.TestScylla;
 import com.platform1.discount.migration.ToolkitCommand;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
@@ -28,6 +32,13 @@ class BackfillCommandsIT {
     static void start() {
         postgres = TestDatabase.startMigrated();
         scylla = TestScylla.shared();
+        // V17: the gate accepts a PASS only for its keyspace; parity-scan here compares backfill_cmd_it.
+        try (Connection c = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+             Statement s = c.createStatement()) {
+            s.execute("UPDATE migration_settings SET setting_value = 'backfill_cmd_it' WHERE setting_key = 'parity-gate-keyspace'");
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @AfterAll
@@ -53,6 +64,16 @@ class BackfillCommandsIT {
                 "--backfill.page-size=250", "--backfill.sample-share=0.2",
                 "--toolkit.metrics.port=0"));                                    // never the operator's 9464
         return SpringApplication.run(MigrationToolkitApplication.class, args.toArray(String[]::new));
+    }
+
+    /**
+     * Sweep after I3a (row 37): the node's commit log syncs every 10 s (system.config); a durability window no longer
+     * than that is refused before anything is copied.
+     */
+    @Test
+    void aDurabilityWindowNotLongerThanTheCommitLogSyncIsRefused() {
+        assertThat(run("backfill", "--backfill.durability-window=10s")).isEqualTo(ToolkitCommand.USAGE);
+        assertThat(run("backfill", "--backfill.durability-window=5s")).isEqualTo(ToolkitCommand.USAGE);
     }
 
     @Test

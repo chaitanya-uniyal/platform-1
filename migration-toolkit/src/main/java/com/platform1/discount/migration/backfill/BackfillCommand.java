@@ -9,6 +9,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -87,6 +88,15 @@ public class BackfillCommand implements ToolkitCommand {
     public int run() {
         metrics.start();
         CqlSession cql = session.getObject();
+        Optional<Duration> sync = CommitLogSync.period(cql);
+        if (sync.isEmpty()) {
+            log.warn("backfill: the store does not report its commit-log sync period (system.config); cannot check "
+                    + "backfill.durability-window ({}) against it", properties.durabilityWindow());
+        } else if (properties.durabilityWindow().compareTo(sync.get()) <= 0) {
+            log.error("backfill.durability-window {} must be longer than the store's commit-log sync period {}: a crash "
+                    + "can lose that much acknowledged work, and a resume would trust it", properties.durabilityWindow(), sync.get());
+            return USAGE;
+        }
         CheckpointStore checkpoints = new CheckpointStore(cql, scylla.keyspace(), clock);
         if (properties.restart()) {
             log.warn("backfill {}: --backfill.restart=true, deleting the checkpoint and copying everything again", properties.jobId());
