@@ -252,7 +252,7 @@ first: an INVALID run is not a measurement. `smoke-review-1` (`ALLOW_FOREIGN=1 M
 DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d57c26a7118c, recorded
 `harness_dirty=0`, and was INVALID by design (the injected pause: 230 dropped).
 
-**Status** (last verified 2026-12-06 00:31 IST, `mvn -B clean verify` at e0091cf in a clean git worktree, 9 min 17 s, Apple M4, 10 cores, 16 GB, on battery; 0 failures; Python 18 OK, promtool SUCCESS)
+**Status** (last verified 2026-12-06 13:19 IST, `mvn -B clean verify` at 8583005 in a clean git worktree, 0 failures; 58 min 30 s because the laptop slept about 42 minutes during discount-service's tests (Hikari: "clock leap detected (housekeeper delta=41m49s)"); the same discount-service code took 2 min 33 s in the previous full build. Apple M4, 10 cores, 16 GB; Python 18 OK, promtool SUCCESS)
 | Initiative / Phase | Status | Tests at the end of the phase (unit / integration) |
 |---|---|---|
 | I1 P1 Domain model | done | 23 / – |
@@ -282,6 +282,7 @@ DURATION=40s PREWARM_REQS=5000 FREEZE_MS=500 FREEZE_AT=25`, with probes) built d
 | I3a P6 Backpressure and rate limiting | done: a token bucket on rows written shared by a process's workers (cap 10,000/s), taken outside every transaction; AIMD on the store's write latency per row (2 one-second windows in a row above 100 µs/row halve it, floor 2,000); `work` refuses a throttle that could outwait the lease; full-speed rewrite of 4.9 million rows raised read p99 2.4 -> 63 ms, at the cap 1.24 million rows kept it at 2.6 ms (124 s instead of 40 s); store slowed to 0.4 CPU: read p99 1.1 s adaptive vs 8.8 s fixed; a first adaptive rule that reacted to noise found and replaced | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 55 / 58, 95.43% / 93.58% |
 | I3a P7 Failure testing | done: `verify_cycle.sql` (no gaps: shards DONE and tiling the key space, every row equal to its history; no duplicates: committed writes = rows to change, none twice, counted with an audit trigger); kill (3 processes), expire (every live lease every 2 s: 116 takeovers) and pause drills all PASS; the pause found a hole: a worker frozen inside its batch kept its shard and the write-strategy row locked past its lease (40 s measured) -> `idle_in_transaction_session_timeout` = lease ttl on every work session (taken over within 20 s) | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.77% / 82.57%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 55 / 65, 95.66% / 93.64% |
 | I3a P8 Capacity model | done: `/metrics` for `work`, the outcome pushed to a Pushgateway (a FAILED-shard alert fired 20 s after the process exited and cleared after the retry, live), 3 alerts, a 13-panel dashboard; dry-run cycles (counted exactly the 1,237,207 differing rows, 0 writes; 0 to change after the old job: same output for all 5,000,000 users), 1% slice, everyone, all verified PASS; a sampled verifier (about 1 s vs 10.3 s); the read ceiling at 2 workers traced to the store's 2-core cpuset (8 cores: 10.2 -> 6.2 s); readers' p99 3.9 vs 10.7 ms at 2 vs 8 workers -> default 2 workers; EXTRAPOLATION to 100 million: 7-10 min unchanged, about 47 min for a 25% change at the cap; first bottleneck the store; runbook; Initiative 3a retrospective | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 149 (+ 18 Python), 93.81% / 82.67%; migration-toolkit 33 / 53, 94.69% / 92.76%; refresh-pipeline 67 / 71, 96.12% / 93.97%; promtool SUCCESS |
+| Open-issue sweep after I3a (2026-12-06, the user's request) | done: 57 open rows resolved, measured, or given an owner or a reason; the open table split (open with an owner / kept by decision / limits of the lab / resolved); fixed: cache-aside race (version fence, Redis and Dragonfly), parity gate keyspace (V17), DELETE under dual writes (V18), ScyllaDB reachability gauge, durability window vs commit-log sync, workers ride out a PostgreSQL restart (found by a new restart drill: 7 innocent shard failures before), dry-run diff samples (refresh V7), push order, poll jitter, `/dev/shm`; measured: the tombstone "puzzle" was ScyllaDB's row cache; HOT needs page space; calibration writes nothing; a bigger buffer pool does not spare readers | migration-core 33 / 13, 95.91% / 96.91%; discount-service 209 / 152 (+ 18 Python), 93.81% / 82.65%; migration-toolkit 34 / 54, 94.43% / 92.02%; refresh-pipeline 68 / 77, 96.12% / 94.24%; promtool SUCCESS |
 | Initiative 4 (3b, 3c are stretch, ask first) | not started | – |
 The P1-P4 counts come from re-running `mvn -B verify` at each phase's final commit in a clean git worktree (2026-11-23).
 
@@ -2341,6 +2342,10 @@ Cassandra lost to ScyllaDB on CPU per request, tail latency at 40,000/s, startup
   [UNVERIFIED] (likely a guard that keeps tombstones while the commit log may hold data they shadow). Also a bug in my
   experiment: its RESULT line said "RESURRECTED" unconditionally; the messages now depend on the outcome, and the test
   asserts what was observed.
+  **Settled in the sweep after I3a:** with every table flushed, a major compaction does purge the tombstone and the
+  late older write is back on disk (read with `BYPASS CACHE`); a normal read hides it because ScyllaDB's row cache
+  keeps the purged tombstone. Flushing only the table kept it on the busy local node, not on a fresh one
+  (`docs/data/sweep-2-tombstones-2026-12-06.txt`).
 - 2026-11-30, step 5, `mvn -B clean verify` (migration-toolkit) after adding the benchmark: all tests passed, then
   `Rule violated for bundle migration-toolkit: lines covered ratio is 0.88, but expected minimum is 0.94` and `branches
   covered ratio is 0.89, but expected minimum is 0.95`. Nothing exercised the new commands. Added `BenchCommandsIT`
@@ -3052,7 +3057,7 @@ plan's later phases (Phase 6 onward) were not pulled forward. Final table (rows 
 |---|---|
 | Resolved with code, a test or a measurement (table below) | 1-9, 16, 17, 19, 21, 24, 35, 41, 42, 44, 46, 48, 50, 52, 53, 56, 57, 58 |
 | Closed: resolved in an earlier phase | 10, 20, 22, 25, 31 |
-| Narrowed, still [UNVERIFIED] | 26 (the commit-log hypothesis does not hold) |
+| Narrowed, still [UNVERIFIED] | 26 (the commit-log hypothesis does not hold; **corrected by the sweep after I3a**: that test read through ScyllaDB's row cache, which kept the purged tombstone; on disk the tombstone was gone) |
 | Owned by a later phase | 37, 40 (I2 P6); 18 (I2 P7); 32, 45 (I2 P8); 14, 27, 34, 39 (Initiative 4); 38 (decommission: built in the Initiative 2 completion audit) |
 | Stays open, with the reason in the table | 11 (kept by decision), 13, 15, 23, 28, 29, 30 (hardware, no real traffic), 33, 36 (scale), 47, 49, 51, 55 (beyond the plan), 54 (design trade-off), 43 (the user's editor) |
 | Waiting for the user | 12 (a GitHub repository URL; resolved 2026-12-01, see the follow-up below) |
@@ -5131,7 +5136,9 @@ rows/s. The adaptive part still coordinates them indirectly: both see the same s
   µs/row and readers were unaffected. 0.4 CPU did (windows at 485-802 µs/row).
 - **"`docker update --cpus 0` removes a CPU limit."** It leaves the limit in place. `--cpu-quota -1` clears it in the
   kernel but not in the container's configuration (a restart would bring it back). The experiments restore
-  `--cpus 10`, the whole VM.
+  `--cpus 10`, the whole VM. **Corrected (I3a Phase 8 and the sweep after it):** not the whole VM: the container was
+  pinned to `cpuset 1-2`, so `--cpus 10` was a quota with no effect and the store always had two cores. The sweep
+  recreated the container (volume kept), which removed the quota; the cpuset stays.
 
 ### Errors and problems faced
 1. `VACUUM (ANALYZE) entitlements` failed: `ERROR:  could not resize shared memory segment "/PostgreSQL.2310812676"
@@ -5757,6 +5764,92 @@ tuned on a 2-core store; no Alertmanager. See Open issues.
 
 ---
 
+## Open-issue sweep (after Initiative 3a)
+
+The user asked (2026-12-06) to "close all the open points and fix any errors that have come up until now". 57 rows
+were open. Scope, as in the first sweep: fix every bug or gap in what is built, measure what can be measured, and give
+every other row an owner or a reason. Initiative 4's scenarios were not pulled forward (the plan orders them next, and
+they start on the user's "go"). The open-issues table is now split: open with an owner, kept by decision, limits of
+the lab, resolved.
+
+| Outcome | Rows (by their first words) |
+|---|---|
+| Resolved with code and a test | DELETE unguarded (V18); parity gate keyspace (V17); cache-aside race (version fence); `kv.py --no-ttl`; "connected" is not reachability (`nodes.up`); durability window vs commit-log sync; idle-poll jitter; Pushgateway push order; check 9 before V6; dry-run diff sample (V7); a PostgreSQL restart mid-cycle (outage waited out, rollback keeps the cause) |
+| Resolved with a measurement | ScyllaDB tombstone purge (the row cache hid it); HOT updates (page space); calibration writes nothing now; `/dev/shm` (Compose `shm_size`, parallel VACUUM) |
+| Narrowed, still [UNVERIFIED] | readers' harm during a cycle (store CPU and buffer pool ruled out); tombstone kept after a single-table flush on the busy node only |
+| Owned by Initiative 4 | tail stalls, load shedding, repair schedule, alert routing, the plan's failure experiments, kill switch without PostgreSQL, canary analysis, Redis loss, CQL roles, collapse under ScyllaDB latency |
+| Kept by decision | single-flight per JVM, V9 index, contract step, safety window, VS Code, one experiment at a time, untriggered exposures, fixed-horizon analysis, Redis ledger move, refresh does not evict, local ScyllaDB behind, planning at scale, random slow shards, cap per process, which cost model, memory |
+| Limits of the lab | k6 limit, read/write ratio, benchmark gaps, ONE vs QUORUM, one-process backfill and scan, RF 1, local snapshot files, Dragonfly threads, throttle tuned per store, probe in the container, extrapolation in memory, port forwarding |
+
+**What changed** (commits 1478b5a to e6060d5, details in each):
+- ScyllaDB: `TombstoneExperiment` shows the textbook resurrection on disk after a flush of every table, and that the
+  row cache hides it.
+- refresh-pipeline: jittered idle polls; the outcome pushed under an advisory lock; refresh V7 `dry_run_samples`;
+  `verify_cycle.sql` check 9 n/a before V6; a store outage (SQLSTATE 08, 57P01-57P03) waited out up to
+  `work.store-outage-wait` (2m), a shard that keeps breaking its connection 3 times still fails; a failed rollback
+  keeps the original error; meter `refresh_store_outages_total`; `failure_run.sh restart`.
+- discount-service: V17 (a PASS only for `parity-gate-keyspace`), V18 (no DELETE of entitlements under DUAL_*), the
+  cache version fence (Lua fill on Redis and Dragonfly), gauge `entitlement.store.new.nodes.up` (driver heartbeat 5 s).
+- migration-toolkit: the backfill refuses a durability window not longer than ScyllaDB's commit-log sync period.
+- infra: postgres `shm_size: 256mb` (container recreated, volume kept), `kv.py compare --no-ttl`, the nodes-up panel,
+  `slow_store.sh`'s wrong comment.
+
+**Decisions.**
+| Decision | Why | Rejected |
+|---|---|---|
+| Fence the cache key with the written version instead of deleting it; one Lua script per fill | Closes the race on both servers with one round trip per miss; a fence or newer value can never be overwritten by an older fill | A plain version check without the fence (after the delete there is nothing to compare with); a distributed lock per key (a round trip on every read) |
+| V17 refuses to RECORD a foreign PASS instead of changing the gate functions | One trigger instead of three rewritten functions; a scan of the wrong keyspace fails loudly when it ends | Comparing inside each gate function (more code, the same rule) |
+| V18 guards DELETE under DUAL_* only | Matches the TRUNCATE guard; NEW_ONLY's decommission guards already compare the table with its snapshot | Refusing every DELETE outside OLD_ONLY (the decommission tests and an operator under NEW_ONLY delete stray rows) |
+| A store outage is the store's fault, not the shard's, unless one shard breaks its connection 3 times in a row | A restart must not push innocent shards toward FAILED or stop every worker; a deterministic connection-killer must not retry forever | Checking reachability after the error (a 2 s restart is over by then, the first drill showed it) |
+| Keep cost model 2 | Every measured cycle used it; the read-only model (3.27 us/user) suits unchanged cycles, the write-heavy one big rule changes | Planning with the newest calibration automatically |
+| Recreate the postgres container for `shm_size` | Only a recreate changes it; the named volume keeps the data, and it removed Phase 6's leftover quota | Leaving the workaround in every script |
+| Split the open-issues table | "Open" had become a mix of debt, decisions and laptop facts | One long table |
+
+**Wrong assumptions.**
+- **"The tombstone survived compaction"** (I2 Phase 2, first sweep). On disk it was purged once every table was
+  flushed; ScyllaDB's row cache kept it, and every earlier read went through the cache.
+- **"A worker that loses its database fails its shard, and that is fine"** (Phases 3-4). A 2-second PostgreSQL
+  restart failed 7 innocent shards once each and stopped both processes.
+- **"The first fix makes workers ride out a restart"**. One process still stopped: a failed rollback on the dead
+  connection threw "Connection is closed" without SQLSTATE and hid the real 57P01.
+- **"A bigger buffer pool spares the readers"**. 1 GB vs 128 MB made no difference beyond the noise.
+- **"Calibration rewrites rows"** (Phase 2). Not since Phase 5: it writes nothing and now measures the read-only cost.
+
+**Errors and problems faced.**
+1. TombstoneExperiment's first rewrite: `Tests run: 4, Failures: 1` (a table-only flush purged the tombstone on the
+   fresh test node); a second try with an unflushed write to another table first failed the same way. That test now
+   records instead of asserting.
+2. `WorkerJitterTest.java:[16,26] cannot find symbol ... allSatisfy` (no allSatisfy on long[] asserts): boxed.
+3. 48 integration errors `ERROR: cannot truncate a table referenced in a foreign key constraint ... Table
+   "dry_run_samples" references "cycles"`: the test fixture's TRUNCATE list now includes it.
+4. The first edit of `migration-parity.json` re-indented the whole file (604 lines): restored, redone with its 1-space
+   indent (11 lines).
+5. A refresh-pipeline test run hung for 10 minutes: the first "store stays down" test kept the store up while only
+   the shard failed, so the outage clock reset on every claim and the worker retried every lease expiry. Stopped; the
+   strike limit (3) and a test with an unreachable store replaced it.
+6. `timeout 900 mvn ...`: exit 127, macOS has no `timeout`; run in the background with a bounded wait instead.
+7. Restart drill runs 1 and 2 (see Wrong assumptions); `failure_run.sh` printed an empty VACUUM line (its pattern
+   wanted "workers", PostgreSQL says "worker").
+8. The full `mvn -B clean verify` in a clean worktree after these commits: every test passed, then `Rule violated for
+   bundle refresh-pipeline: branches covered ratio is 0.92, but expected minimum is 0.93` (92.93%): the outage code's
+   give-up paths had no test. Added tests for them (and a dry-run sample of a user with no row): 94.24%.
+
+**Measurements** (Apple M4, Docker Desktop VM 10 CPUs / 8 GB, postgres cpuset 1-2, 2026-12-06 00:55-12:15 IST, on AC
+from 11:20; data files `docs/data/sweep-2-*`):
+| What | Result |
+|---|---|
+| Tombstone, every table flushed (local node, 3 runs; test node) | purged on disk, late v3 visible with BYPASS CACHE, "no row" through the cache |
+| Tombstone, only the table flushed | kept on the local node in 4 of 5 runs; purged on the fresh test node |
+| PostgreSQL restarted at about 40% of a 25% rule-change cycle | before: 7 shard failures, both processes exited, PASS after a new process; after both fixes: 0 failures, both processes finished, 1,237,207 committed writes, none twice, PASS |
+| HOT updates, full-table rewrite of 200,000 rows | fillfactor 100: 0.1%; fillfactor 70: 43.5% |
+| calibrate on unchanged data | 0 row writes, 58 kB WAL, 3.27 us per user |
+| Readers' p99 during an unchanged 8-worker cycle | 128 MB: 32.1 / 13.2 ms; 1 GB: 24.3 / 12.4 ms (idle about 2) |
+| `kv.py compare` on one key, TTL 600 vs 300 s | ttl_diff=1; with --no-ttl equal=1 |
+
+**Tests** (`mvn -B clean verify` at 8583005 in a clean worktree, 0 failures): migration-core 33 / 13; discount-service 209 / 152 (+2 integration: `SweepGuardsIT` 2 tests, `CacheTiersIT` +1, `DualWriteIT` assertions); migration-toolkit 34 / 54; refresh-pipeline 68 / 77; Python 18 OK; promtool SUCCESS.
+
+---
+
 ## Glossary
 
 | Term | Meaning |
@@ -5929,71 +6022,89 @@ tuned on a 2-core store; no Alertmanager. See Open issues.
 
 ## Open issues and technical debt
 
+Reorganised by the open-issue sweep after Initiative 3a (2026-12-06): **open** means someone still has to act, with
+the owner named. Rows kept on purpose, facts about the laptop lab, and resolved rows are in their own tables below.
+
+### Open, with an owner
+| Issue | Impact | Where |
+|---|---|---|
+| Seconds-long tail stalls on one core at 3,000/s (metastable overload); trigger [UNVERIFIED] (JIT/GC bursts are candidates; the audit showed the extra CPU is in request threads, not JIT or GC threads, and that Redis timeouts and deoptimisation deepen but do not start a freeze) | Capacity within the p99 SLO is noisy (2× between two runs of one build); production needs headroom, load shedding and more cores | Initiative 4, scenarios a-b (overload) |
+| No load shedding or concurrency limit: under overload requests queue in Tomcat (up to 200 threads) instead of being rejected fast | Owner: Initiative 4 (overload scenarios). Changing overload behaviour now would invalidate the Phase 8 measurements | Initiative 4, scenario a |
+| No repair schedule | Needed at least once per `gc_grace_seconds` with RF > 1 | Initiative 4 (repairs with RF > 1) |
+| The parity alerts go nowhere (no Alertmanager locally) | Visible at http://127.0.0.1:9090/alerts only | Initiative 4, scenario d (detection gap) |
+| Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed consumer (the killed backfill was done in I2 Phase 8) | Scheduled in Initiative 4 | Initiative 4, scenarios a-d |
+| The kill switch needs PostgreSQL and takes up to about 5 s per instance; it is not a hard bound | During a database outage, instances keep the last flags they loaded and cannot be switched | Initiative 4 (reliability) |
+| No automatic canary analysis or rollback: a human reads the mismatch, error and latency metrics | A bad step stays live until someone acts | Initiative 4, scenario d |
+| Losing Redis itself loses the in-flight reservation entries (open-issue sweep, #1) | A reservation that then commits can still overspend by its amount; only a Redis loss, not a reload | Initiative 4 |
+| Rows written with server-clock timestamps (plain CQL, a buggy tool) can only be fixed by rebuilding ScyllaDB (TRUNCATE + backfill) | Their cells beat every versioned repair; a targeted fix needs a tombstone purge, which works once every table is flushed and compacted (sweep after I3a), and the row cache must be bypassed or restarted to see it. Prevention (CQL roles: only the migration's writers may write) is not set up locally | Initiative 4, scenario f (security) |
+| Under +500 ms ScyllaDB latency the old read path collapsed far beyond the expected concurrency (k6 p99 18.9 s, 223/s); with the 50 ms timeout p99 is about 3x the timeout (149 ms) | Both causes [UNVERIFIED] (thread dumps under the fault would show where requests wait); a circuit breaker on ScyllaDB reads stays an option | Initiative 4, scenario a |
+| ScyllaDB kept a tombstone on disk after a flush of only its table on the busy local node (4 of 5 runs), but not on a fresh node | Matters only for purge timing; the resurrection itself is shown and understood (resolved row below). Cause [UNVERIFIED] | Sweep after I3a |
+| A cycle's READS are not paced: readers' p99 during an unchanged cycle 2.8 / 3.9 / 6.5 / 10.7 ms with 1 / 2 / 4 / 8 workers (idle about 1.7) | Mitigated by the default of 2 workers. Ruled out: the store's CPU (8 cores: 12.6 ms) and its buffer pool (sweep: 1 GB vs 128 MB, 24.3 / 12.4 vs 32.1 / 13.2 ms, within the run-to-run spread). Cause [UNVERIFIED]; read pacing not built | I3a Phase 6 -> Phase 8 -> sweep (open, investigation) |
+| The cost model underestimates one very heavy user (363 ms estimated, 444 measured for `usr-0000001` alone) | Its shard is the floor of a plan, so the floor is about 20% higher than planned; why exactly is [UNVERIFIED] | I3a Phase 2 |
+| Read p50 was lower while the old job ran (about 0.23 ms against 0.44-0.50 ms idle, 3 pairs) | Cause [UNVERIFIED] (guess: a busy VM keeps its CPUs out of deep idle); does not change the p99 reading | I3a Phase 1 |
+| PostgreSQL p99 stalls at >= 20,000/s on 2 cores overlapped a checkpoint | Cause [UNVERIFIED] (checkpoint and full-page writes likely) | I2 Phase 2 |
+
+### Kept by decision (the reason is in the row)
 | Issue | Impact | Where |
 |---|---|---|
 | Single-flight is per JVM | Kept by decision (sweep): N instances cost at most N database loads per cold key per TTL, spread by jitter; a distributed lock would add a Redis round trip to every miss to save cheap point reads | Phase 3 |
-| Seconds-long tail stalls on one core at 3,000/s (metastable overload); trigger [UNVERIFIED] (JIT/GC bursts are candidates; the audit showed the extra CPU is in request threads, not JIT or GC threads, and that Redis timeouts and deoptimisation deepen but do not start a freeze) | Capacity within the p99 SLO is noisy (2× between two runs of one build); production needs headroom, load shedding and more cores | Phase 8 |
-| No load shedding or concurrency limit: under overload requests queue in Tomcat (up to 200 threads) instead of being rejected fast | Owner: Initiative 4 (overload scenarios). Changing overload behaviour now would invalidate the Phase 8 measurements | Phase 8 / Initiative 4 |
-| The load generator's own limit is about 5,300-5,500/s (k6 at 60% of 5 cores); the fixed build's ceiling is above what was reached ([TBD]) | Capacity above 6,000/s cannot be measured on this laptop | Phase 8 |
 | Memory for the Initiative 2 stack (PostgreSQL, Redis, Kafka, ScyllaDB, Dragonfly, Prometheus, Grafana) | It fitted. `docker stats` on 2026-12-03 20:20 IST with the app stopped: about 2.3 GiB of the 8 GB Docker VM (ScyllaDB 1.36 GiB of its 2 GiB limit, Kafka 427 MiB, PostgreSQL 177 MiB, Grafana 147 MiB, Prometheus 114 MiB, Redis and Dragonfly about 19 MiB each). The rule that stays: no Testcontainers suite while a drill runs | Initiative 2 |
-| Read-to-write ratio of the workload unknown | The read skew is the model's, not measured traffic ([TBD]); the Phase 2 benchmark assumed 95/5 | I2 Phase 1 |
-| Tombstone purge on ScyllaDB 2026.3.6 not understood: a tombstone survived compaction with `gc_grace_seconds = 0` and no propagation delay | Narrowed in the sweep (d9dc520): the commit-log hypothesis was tested and does not hold (64 MB elsewhere + full flush: still not purged). Cause still [UNVERIFIED] | I2 Phase 2 |
-| No repair schedule | Needed at least once per `gc_grace_seconds` with RF > 1 | I2 Phase 2 → Initiative 4 |
-| Benchmark gaps: one node per store, data in memory, 2 runs, assumed 95/5 mix, untuned PostgreSQL, no scale-out, no money cost; neither CQL store used both cores at 40,000/s ([UNVERIFIED] why) | The store decision rests partly on the plan's premise, not on our numbers | I2 Phase 2 |
-| ScyllaDB's ONE vs LOCAL_QUORUM latency not measured | [TBD]; needs separate machines | I2 Phase 2 |
-| PostgreSQL p99 stalls at >= 20,000/s on 2 cores overlapped a checkpoint | Cause [UNVERIFIED] (checkpoint and full-page writes likely) | I2 Phase 2 |
-| One backfill job copies the whole key space sequentially | Stays open (scale): about 280 s for 5.6 million rows here; billions need parallel key ranges | I2 Phase 3 |
-| ScyllaDB runs as one replica with `commitlog_sync: periodic` | An unclean stop lost 225 acknowledged writes (repaired by the sweep); production needs RF 3 + quorum, or batch sync | I2 Phase 4 |
-| The full scan is one process with no checkpoint, and not a snapshot | Stays open (scale): about 2 minutes for 5.6 million rows here; billions need parallel ranges and a checkpoint | I2 Phase 5 |
 | Index `entitlements_user_hash_idx` (V9) exists only for the sampler | One more index write per entitlement write, 120 MB. It is needed until the snapshot is purged (a restore needs the sampler again); dropping it goes with the contract deploy below | I2 Phase 5 → contract deploy |
 | The contract step is not done: the PostgreSQL code paths (OLD_ONLY, DUAL_*), the `entitlements` table and its index stay | The plan's step 8 (stop writes, keep a snapshot for a period, delete) is built and was rehearsed end to end (drill 5), then rolled back so the next initiatives start from the documented baseline. Production would stay decommissioned and, after the purge, ship a release without the old code and a migration that drops the table | I2 completion audit |
-| `DELETE FROM entitlements` (no WHERE) is not guarded, only TRUNCATE | A person could still empty the old store during the migration with a DELETE; a statement-level trigger refusing every DELETE outside OLD_ONLY would close it, after checking that no test or script deletes rows then | I2 completion audit |
-| Snapshot files sit in a local directory | The database fixes the record's retention (V14), not the file's: a person can delete the file, and a restore then refuses. Production writes to object storage with a retention lock | I2 completion audit |
 | The safety window is a time only (24 hours, 30 days for the snapshot) | Chosen as one daily and one monthly cycle, not derived from a business rule. The guard checks time and a parity PASS; that the window's error and latency metrics were clean is still read by a person | I2 completion audit |
-| The parity alerts go nowhere (no Alertmanager locally) | Visible at http://127.0.0.1:9090/alerts only | I2 Phase 5 / Initiative 4 |
 | VS Code's Java extension compiles into the same `target/classes` and lacked the new dependency | It wrote broken classes that Maven then tested or packaged; drills and the final verification build in a separate git worktree. Refresh the editor's Java project | I2 Phase 4 |
-| Plan failure experiments not done yet: connection churn, memory leak, duplicate discount (drop UNIQUE), alert gap, killed consumer (the killed backfill was done in I2 Phase 8) | Scheduled in Initiative 4 | — |
 | Only one RUNNING experiment (V5 index); no layers | Experiments run one after another | Phase 6 |
 | Exposures are not "triggered" (a user is exposed even when the variant cannot change their page) | Stays open (beyond the plan): the plan specifies the exposure at assignment; triggering changes the experiment design | Phase 6 |
 | Analysis is fixed-horizon: no sequential testing, no multiple-comparison correction, no revenue metric | Peeking or many arms inflate false positives | Phase 6 |
-| The kill switch needs PostgreSQL and takes up to about 5 s per instance; it is not a hard bound | During a database outage, instances keep the last flags they loaded and cannot be switched | Phase 7 |
-| No automatic canary analysis or rollback: a human reads the mismatch, error and latency metrics | A bad step stays live until someone acts | Phase 7 |
-| Losing Redis itself loses the in-flight reservation entries (open-issue sweep, #1) | A reservation that then commits can still overspend by its amount; only a Redis loss, not a reload | Sweep → Initiative 4 |
-| The parity gate trusts any PASS: it does not check which keyspace was scanned | A PASS against another keyspace would open the gate (the keyspace is recorded, not compared) | I2 Phase 6 |
-| Cache-aside race: a reader that loaded before a write can put the older value after the write's eviction (plain `SET`) | Stale for up to the cache TTL, rare; a version-checked put (compare-and-set in Lua) would close it for both stores | Found in I2 Phase 6; exists since I1 Phase 4 (evict after commit) |
-| Dragonfly's multi-threaded capacity was not measured (one thread on one core; at 2,000 requests/s the cache used about 5% of a core) | The A/B shows "not slower" and 20% less memory per key, not the throughput gain that is the usual reason to choose Dragonfly; a capacity test needs many cores and a cache-level load generator | I2 Phase 7 |
 | The optional Redis budget ledger was not moved between tiers live | Moving it is a config change per instance; with several instances two servers could hold budget keys at once, so all instances must move together (the guard then reloads every campaign from PostgreSQL). The SQL ledger, the default, is unaffected | I2 Phase 7 |
-| `kv.py compare` reports TTL differences for copies made by dual writes | Each tier's fill draws its own TTL jitter, so under `BOTH` TTLs differ by design (27,221 of 36,443 keys in the drill); only values and key sets are meaningful there. A `--no-ttl` option would make that explicit | I2 Phase 7 |
-| Rows written with server-clock timestamps (plain CQL, a buggy tool) can only be fixed by rebuilding ScyllaDB (TRUNCATE + backfill) | Their cells beat every versioned repair; a targeted fix needs a tombstone purge, which did not happen on this version (row above). Prevention (CQL roles: only the migration's writers may write) is not set up locally | I2 Phase 8 |
-| Under +500 ms ScyllaDB latency the old read path collapsed far beyond the expected concurrency (k6 p99 18.9 s, 223/s); with the 50 ms timeout p99 is about 3x the timeout (149 ms) | Both causes [UNVERIFIED] (thread dumps under the fault would show where requests wait); a circuit breaker on ScyllaDB reads stays an option | I2 Phase 8 |
-| `entitlement_store_new_connected` means "has a session", not "can reach ScyllaDB" (it stayed 1 for a 120 s outage) | A dashboard reader can be misled; the failed-writes and outbox panels show an outage. A reachability probe would be clearer | I2 Phase 8 |
-| `backfill.durability-window` (15 s) is tied to ScyllaDB's `commitlog_sync_period_in_ms` (10 s) | A changed sync period needs a changed window; nothing checks the two together | I2 Phase 8 |
-| ~~A refresh rewrites rows whose content did not change~~ Resolved in I3a Phase 5 for the pipeline (an unchanged cycle: 0 rows, 2.2 MB WAL); the old job keeps its rule (old job: 4,948,945 equal rows per run, only `updated_at` new) | 3.2-3.4 GB of WAL per run, about 4.9 million dead rows, `entitlements` 532 MB -> 1,414 MB on the local stack; under a dual strategy every such row would also be a ScyllaDB write | I3a Phase 1 -> Phase 5 (idempotent writes) |
-| The refresh (old job and pipeline) does not evict the cache entry of a row it changes | Decided in I3a Phase 5: a changed entitlement is stale in the cache for at most the TTL (10 minutes); a normal cycle changes no rows, the drift test 0.3% of users. Evicting would couple the pipeline to the service's cache keys and tiers | I3a Phase 1 -> Phase 5 (decided, kept open) |
+| The refresh (old job and pipeline) does not evict the cache entry of a row it changes | Decided in I3a Phase 5 (unchanged by the sweep's cache fence, which is for the service's own writers): a changed entitlement is stale in the cache for at most the TTL (10 minutes); a normal cycle changes no rows, the drift test 0.3% of users. Evicting would couple the pipeline to the service's cache keys and tiers | I3a Phase 1 -> Phase 5 (decided, kept open) |
 | Local ScyllaDB differs from PostgreSQL in `updated_at` on about 4.9 million rows after the old-job runs | Expected under OLD_ONLY (ScyllaDB is not written). An I2 drill or a parity scan now needs a backfill or reconcile first | I3a Phase 1 (local stack) |
-| Why HOT updates stay rare (13-66 of 4.9 million per run) even after autovacuum ran | [UNVERIFIED]; the guess (full pages: fillfactor 100 after I2's VACUUM FULL) was not tested | I3a Phase 1 |
-| Read p50 was lower while the old job ran (about 0.23 ms against 0.44-0.50 ms idle, 3 pairs) | Cause [UNVERIFIED] (guess: a busy VM keeps its CPUs out of deep idle); does not change the p99 reading | I3a Phase 1 |
-| Planning reads every user's order count (15.7-16.3 s for 20 million rows; Phase 8: median 16.4 s over 39 plans) | By EXTRAPOLATION about 5.5 minutes at 100 million, most of an unchanged cycle there (73% on an 8-core store); at scale use table statistics, a sample, or the previous cycle's shard timings | I3a Phase 2 -> Phase 8 (measured, kept open) |
-| The cost model underestimates one very heavy user (363 ms estimated, 444 measured for `usr-0000001` alone) | Its shard is the floor of a plan, so the floor is about 20% higher than planned; why exactly is [UNVERIFIED] | I3a Phase 2 |
+| Planning reads every user's order count twice (two sequential aggregates; median 16.4 s at 5 million) | Kept: fine at 5 million; by EXTRAPOLATION about 5.5 minutes at 100 million. When it matters: the previous cycle's shard timings or table statistics instead of a full count | I3a Phase 2 -> Phase 8 -> sweep (kept) |
 | Random one-off slow shards (up to 51% over the same shard's other run; correlation between runs -0.10) | No plan can predict them; dynamic assignment (many shards, workers pulling the next) must absorb them | I3a Phase 2 -> Phase 3 |
-| Calibration and measure-plan write real rows (idempotent, `updated_at` only) | More WAL and dead rows on the lab store; production would calibrate from each cycle's own shard timings or a dry run | I3a Phase 2 |
+| The write throttle's cap is per process (two processes: twice the cap) | Kept: a shared budget needs a shared counter on the store's hot path; the AIMD part makes processes back off together on the same latency. Runbook rule: per-process cap = the budget / the number of processes | I3a Phase 6 -> sweep (kept) |
+| Which cost model to plan with: calibration on unchanged data measures 3.27 us per user (read only); model 2 (27 us, write-heavy) plans every measured cycle | Kept model 2 so all Phase 2-8 measurements stay comparable; a cycle expected to change many rows plans better with a write-heavy model | Sweep after I3a |
+
+### Limits of the lab (facts about one laptop, not debt; each phase's "Where it differs from production" names them)
+| Issue | Impact | Where |
+|---|---|---|
+| The load generator's own limit is about 5,300-5,500/s (k6 at 60% of 5 cores); the fixed build's ceiling is above what was reached ([TBD]) | Capacity above 6,000/s cannot be measured on this laptop | Phase 8 |
+| Read-to-write ratio of the workload unknown | The read skew is the model's, not measured traffic ([TBD]); the Phase 2 benchmark assumed 95/5 | I2 Phase 1 |
+| Benchmark gaps: one node per store, data in memory, 2 runs, assumed 95/5 mix, untuned PostgreSQL, no scale-out, no money cost; neither CQL store used both cores at 40,000/s ([UNVERIFIED] why) | The store decision rests partly on the plan's premise, not on our numbers | I2 Phase 2 |
+| ScyllaDB's ONE vs LOCAL_QUORUM latency not measured | [TBD]; needs separate machines | I2 Phase 2 |
+| One backfill job copies the whole key space sequentially | Stays open (scale): about 280 s for 5.6 million rows here; billions need parallel key ranges | I2 Phase 3 |
+| ScyllaDB runs as one replica with `commitlog_sync: periodic` | An unclean stop lost 225 acknowledged writes (repaired by the sweep); production needs RF 3 + quorum, or batch sync | I2 Phase 4 |
+| The full scan is one process with no checkpoint, and not a snapshot | Stays open (scale): about 2 minutes for 5.6 million rows here; billions need parallel ranges and a checkpoint | I2 Phase 5 |
+| Snapshot files sit in a local directory | The database fixes the record's retention (V14), not the file's: a person can delete the file, and a restore then refuses. Production writes to object storage with a retention lock | I2 completion audit |
+| Dragonfly's multi-threaded capacity was not measured (one thread on one core; at 2,000 requests/s the cache used about 5% of a core) | The A/B shows "not slower" and 20% less memory per key, not the throughput gain that is the usual reason to choose Dragonfly; a capacity test needs many cores and a cache-level load generator | I2 Phase 7 |
+| The throttle's numbers (cap 10,000, 100 us/row) were tuned on this laptop's 2-core store, single runs | The 8-core store wrote 85,400 rows/s unthrottled, 8.5x the cap (I3a Phase 8); another store or machine needs its own sweep (`rate_sweep.sh`, the DEBUG window lines) | I3a Phase 6 |
+| The read probe (pgbench) runs inside the postgres container | Under a CPU limit on that container the probe is starved too, so its latencies overstate a reader's; fine for comparing runs, not as absolute numbers | I3a Phase 6 |
+| The capacity extrapolation assumes the data stays in memory | 3.4 GB here becomes about 68 GB at 100 million users against an 8 GB VM; reads from disk would cost more, by how much is [UNVERIFIED]. Measure at a larger scale before trusting any 100-million number | I3a Phase 8 |
+| Measurements with the JVM on the host include Docker Desktop's port forwarding | 30-40% of an unchanged cycle's time (30.2 vs 18.3 s with one worker); compare runs only with the same client placement (`capacity_run.sh IN_DOCKER=1`) | I3a Phase 8 |
+
+### Resolved (kept for the record)
+| Issue | Impact | Where |
+|---|---|---|
+| ~~A refresh rewrites rows whose content did not change~~ Resolved in I3a Phase 5 for the pipeline (an unchanged cycle: 0 rows, 2.2 MB WAL); the old job keeps its rule (old job: 4,948,945 equal rows per run, only `updated_at` new) | 3.2-3.4 GB of WAL per run, about 4.9 million dead rows, `entitlements` 532 MB -> 1,414 MB on the local stack; under a dual strategy every such row would also be a ScyllaDB write | I3a Phase 1 -> Phase 5 (idempotent writes) |
 | ~~More workers do not finish sooner: 2 workers 1.8x faster than 1, flat from there~~ Explained in I3a Phase 8: the postgres container is pinned to 2 cores (`cpuset 1-2`); the store's CPU is the ceiling (1.86 of 2 cores busy; 8 cores: 10.2 -> 6.2 s) | `work.workers` defaults to 2 (the knee); size workers to the store's cores | I3a Phase 3 -> Phase 8 (done) |
 | ~~A worker stops on an unexpected failure; no bounded retries, no "failed" shard state~~ Resolved in I3a Phase 4: FAILED after 3 failures, `--work.retry-failed` | A poison shard stops at most 3 workers, then leaves the cycle | I3a Phase 3 -> Phase 4 (done) |
-| Lease ttl and poll interval are laptop values; no jitter on idle polling | Many idle workers would poll in step | I3a Phase 3 |
 | ~~No metrics endpoint for the pipeline yet~~ Resolved in I3a Phase 8: `/metrics` on 9466, the outcome pushed to a Pushgateway, Grafana "Refresh pipeline" | - | I3a Phase 3 -> Phase 8 (done) |
 | ~~FAILED shards are reported only by `work`'s exit code and log~~ Resolved in I3a Phase 8: alert `RefreshShardsFailed` on the live or pushed count (keeps firing after the exit), runbook | No Alertmanager locally: the alert is visible, nobody is paged | I3a Phase 4 -> Phase 8 (done) |
 | ~~With no writes, the pipeline still stops scaling after about 2 workers~~ Explained in I3a Phase 8: the store's 2 cores (not the port forwarding, not WAL flushes; both tested) | - | I3a Phase 5 -> Phase 8 (done) |
 | ~~A rule change that alters many rows brings back write volume in proportion~~ Resolved in I3a Phase 6: the write throttle (cap 10,000 rows/s per process, AIMD on write latency) | Measured: 1.24 million rows at 10,000/s took 124 s with read p99 2.6 ms (unthrottled 40 s, 11.4 ms) | I3a Phase 5 -> Phase 6 |
-| A cycle's READS are not paced: readers' p99 during an unchanged cycle 2.8 / 3.9 / 6.5 / 10.7 ms with 1 / 2 / 4 / 8 workers (idle about 1.7), and 12.6 ms with 8 workers on 8 store cores | Measured in I3a Phase 8; mitigated by the default of 2 workers. More store cores did not help; the cause is [UNVERIFIED] (buffer-pool eviction of the readers' pages, the VM's scheduling). Read pacing not built | I3a Phase 6 -> Phase 8 (measured, kept open) |
-| The write throttle's cap is per process (two processes: twice the cap) | The adaptive part makes them back off together on the same latency, but the hard cap does not add up; a shared budget would need a shared counter | I3a Phase 6 |
-| The throttle's numbers (cap 10,000, 100 us/row) were tuned on this laptop's 2-core store, single runs | The 8-core store wrote 85,400 rows/s unthrottled, 8.5x the cap (I3a Phase 8); another store or machine needs its own sweep (`rate_sweep.sh`, the DEBUG window lines) | I3a Phase 6 |
-| The postgres container has Docker's default 64 MB `/dev/shm` | A manual parallel VACUUM fails (`could not resize shared memory segment ... No space left on device`); runs with `max_parallel_maintenance_workers = 0`. Compose `shm_size` would fix it | I3a Phase 6 |
-| The read probe (pgbench) runs inside the postgres container | Under a CPU limit on that container the probe is starved too, so its latencies overstate a reader's; fine for comparing runs, not as absolute numbers | I3a Phase 6 |
 | ~~A worker frozen inside its write batch keeps its shard (and the write-strategy row) locked past its lease~~ Resolved in I3a Phase 7: `idle_in_transaction_session_timeout` = the lease ttl on every work session | Was: shard stuck and strategy switches blocked for the life of the session (up to 2 h with default TCP keepalive); now ended after one lease (measured 10 s) | I3a Phase 3 -> Phase 7 |
 | ~~The full output check recomputes every user~~ I3a Phase 8: `verify_sample.sql` (cycle DONE, shards tiling, a random 1% of the shards) in about 1 s; the full check (10.3 s here, about 3.5 minutes at 100 million by EXTRAPOLATION) after a change of code or rules | - | I3a Phase 7 -> Phase 8 (done) |
-| Not tested: a PostgreSQL restart or failover in the middle of a cycle; a real network partition (only SIGSTOP) | The session timeout is a server-side timer and should cover a partition the same way ([UNVERIFIED]) | I3a Phase 7 |
-| The capacity extrapolation assumes the data stays in memory | 3.4 GB here becomes about 68 GB at 100 million users against an 8 GB VM; reads from disk would cost more, by how much is [UNVERIFIED]. Measure at a larger scale before trusting any 100-million number | I3a Phase 8 |
-| Measurements with the JVM on the host include Docker Desktop's port forwarding | 30-40% of an unchanged cycle's time (30.2 vs 18.3 s with one worker); compare runs only with the same client placement (`capacity_run.sh IN_DOCKER=1`) | I3a Phase 8 |
-| One Pushgateway group for the cycle's outcome | Two processes ending at the same moment can push in either order; the next push corrects it | I3a Phase 8 |
-| `verify_cycle.sql` check 9 (the shards' `changed_rows`) fails for cycles run before refresh V6 (the column was NULL) | Only for re-verifying old cycles 1-46 | I3a Phase 8 |
-| The dry run compares counts, not a per-user diff | A wrong count shows that something differs, not which users; production would keep a sample of differing users per shard | I3a Phase 8 |
+| ~~Tombstone purge on ScyllaDB not understood~~ Sweep after I3a: with every table flushed, a major compaction purges the tombstone (gc_grace 0) and the deleted row comes back ON DISK (read with BYPASS CACHE); a normal read still says "no row" because the ROW CACHE keeps the purged tombstone. The first sweep read through the cache. `TombstoneExperiment` shows both | Flushing only the table: kept on the busy local node (4 of 5 runs), purged on a fresh node; that difference is [UNVERIFIED] (row in the open table). Node default `tombstone_gc` mode is `repair` | I2 Phase 2 -> sweep after I3a (`docs/data/sweep-2-tombstones-2026-12-06.txt`) |
+| ~~`DELETE FROM entitlements` is not guarded~~ Sweep after I3a: discount-service V18, a statement-level trigger refuses DELETE under DUAL_* (no cost per row); NEW_ONLY stays allowed (the decommission guards compare with the snapshot) | `SweepGuardsIT` | I2 completion audit -> sweep after I3a |
+| ~~The parity gate trusts any PASS~~ Sweep after I3a: V17, setting `parity-gate-keyspace`; a PASS of another keyspace cannot be recorded or relabelled | `SweepGuardsIT`; the toolkit's parity tests point the gate at their keyspace | I2 Phase 6 -> sweep after I3a |
+| ~~Cache-aside race: an older fill after the write's eviction~~ Sweep after I3a: writers set `__fence__:<version>` after the commit; every fill is one Lua script refusing a fence or a cached value of a higher version, on Redis and Dragonfly | `CacheTiersIT` on both servers; the I1 Phase 8 latency was not re-measured (a miss now runs EVALSHA; hits unchanged) | I2 Phase 6 -> sweep after I3a |
+| ~~`kv.py compare` reports TTL differences for dual-write copies~~ Sweep after I3a: `--no-ttl` | Checked with one key, TTL 600 vs 300 s: ttl_diff=1 without, skipped with | I2 Phase 7 -> sweep after I3a |
+| ~~`connected` means "has a session"~~ Sweep after I3a: gauge `entitlement.store.new.nodes.up` (the driver's UP nodes; heartbeat 5 s), on the migration-parity dashboard | `DualWriteIT`: ScyllaDB paused, the session stays, nodes.up 1 -> 0 -> 1 | I2 Phase 8 -> sweep after I3a |
+| ~~The durability window is not checked against the commit-log sync period~~ Sweep after I3a: the backfill reads `system.config` and refuses a window not longer than the period (10 s here) | `BackfillCommandsIT`: 10 s and 5 s refused | I2 Phase 8 -> sweep after I3a |
+| ~~Why HOT updates stay rare~~ Sweep after I3a: page space. Only `user_id` is indexed, so indexes never block HOT; a full-page rewrite at fillfactor 100 gave 0.1% HOT, fillfactor 70 gave 43.5% (200,000-row copies) | Cumulative on the live table: 33% HOT (rewrites after VACUUM freed space). Fillfactor left at 100: the pipeline rewrites only changed rows | I3a Phase 1 -> sweep after I3a |
+| ~~Calibration writes real rows~~ Sweep after I3a: since Phase 5's write rule it writes nothing on rows equal to the history (0 row writes, 58 kB WAL) | It now measures 3.27 us per user (read only) instead of 27; which model to plan with is a decision (kept table) | I3a Phase 2 -> sweep after I3a |
+| ~~No jitter on idle polling~~ Sweep after I3a: idle polls spread over 0.5-1.5 intervals (`WorkerJitterTest`) | The ttl and interval stay laptop values (settings) | I3a Phase 3 -> sweep after I3a |
+| ~~The postgres container has a 64 MB `/dev/shm`~~ Sweep after I3a: Compose `shm_size: 256mb` (container recreated, volume kept); a parallel VACUUM launched its worker | The workaround setting in older scripts is now unnecessary, and harmless | I3a Phase 6 -> sweep after I3a |
+| ~~Not tested: a PostgreSQL restart mid-cycle~~ Sweep after I3a: tested 3 times. Before: every worker failed its shard and both processes exited (data still exact). Fixed: a store outage (SQLSTATE 08, 57P01-57P03) is waited out recording nothing (`work.store-outage-wait` 2m), and a failed rollback no longer hides the error that caused it. Run 3: both processes rode it out, 0 failures, PASS | A real network partition is still only simulated by SIGSTOP (I3a Phase 7) | I3a Phase 7 -> sweep after I3a |
+| ~~One Pushgateway group, pushes in either order~~ Sweep after I3a: read and push under a PostgreSQL advisory lock | - | I3a Phase 8 -> sweep after I3a |
+| ~~`verify_cycle.sql` check 9 fails before V6~~ Sweep after I3a: reported as n/a (cycle 46 PASS) | - | I3a Phase 8 -> sweep after I3a |
+| ~~The dry run compares counts only~~ Sweep after I3a: refresh V7 `dry_run_samples`, the first differing user of each batch with its stored and computed row | `DryRunAndSliceIT` | I3a Phase 8 -> sweep after I3a |

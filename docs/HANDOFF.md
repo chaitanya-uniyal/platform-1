@@ -1,9 +1,10 @@
 # Handoff
 
-**Status (2026-12-06, 00:45 IST):** Initiatives 1, 2 and **3a are done** (3a Phases 1-8 and its retrospective in
-`docs/HANDBOOK.md`). **Waiting for the user** before anything else: the stretch modules 3b (repeat-buyer scoring) and
-3c (Kafka-to-lake ingestion) need the user's explicit yes; otherwise Initiative 4 comes next (also after the user's
-"go"). Do not start either without it.
+**Status (2026-12-06, 12:30 IST):** Initiatives 1, 2 and **3a are done**, followed by the **open-issue sweep after
+Initiative 3a** (HANDBOOK section of that name, before the Glossary): 57 open rows resolved, measured, or given an
+owner or a reason; the open-issues table is now split into open (with an owner), kept by decision, limits of the lab,
+resolved. **Waiting for the user**: the stretch modules 3b and 3c need an explicit yes; otherwise Initiative 4 is next
+(also after the user's "go"). Initiative 4 owns most of what is still open.
 
 **Goal.** Build the Promotions Platform from `docs/PLAN.md` at production quality so the user can defend every part.
 Rules: `CLAUDE.md`. Learning record: `docs/HANDBOOK.md` (Start here with the status table; Initiative 2 sections after
@@ -86,17 +87,17 @@ yet (the earlier ones were made at the user's request after each initiative; ask
 <new-run-name>` (never edit a script while bash runs it; a run name must be new: event IDs are deduplicated). Drills
 start from and return to the baseline switches and restore them on failure (drills 2, 4 and 5).
 
-**Local stack** (2026-12-06): postgres (5,599,962 SYNTHETIC entitlement rows, Flyway V16; schema `refresh` V6 with
-20,000,300 SYNTHETIC orders; cycles 1-95, all DONE; entitlements equal the history again except the 50,999 rows newer
-than it, after cycle 95; event versions up to 93,017,004: later events use `max(version) + 1`; snapshot 1 recorded by
-drill 5, kept until 2027-01-02, backs no deletion), ScyllaDB (CQL V3; far behind PostgreSQL in `updated_at` after the
-refresh runs under OLD_ONLY: run a backfill or reconcile before any I2 drill or parity scan), redis, dragonfly, kafka,
-prometheus (reloaded with the refresh jobs and rules), grafana, pushgateway running; app and toxiproxy stopped.
-Postgres is `cpuset 1-2` (restored after every Phase 8 series) with `--cpus 10` (a quota only); `docker update --cpus 0`
-cannot remove a quota: only recreating the container (`docker compose -f infra/docker-compose.yml up -d
---force-recreate postgres`, data kept in the volume) does. Baseline switches: OLD_ONLY, new-store-reads 0% shadow off,
-cache-writes REDIS_ONLY. Tombstones exist for stray IDs `drill-*`, `drill8-*-stray-*` (never reuse). Never `down -v`.
-Do not commit the user's `.vscode/settings.json`. Phase 8 ran on battery (recorded in the data files).
+**Local stack** (2026-12-06 12:30): postgres RECREATED in the sweep (volume kept: 5,599,962 SYNTHETIC entitlement
+rows; `/dev/shm` 256 MB; the old `--cpus` quota gone; still `cpuset 1-2`, two cores; shared_buffers 128 MB, reset after
+the sweep's test); discount-service Flyway at V16 locally: V17 (parity-gate-keyspace) and V18 (DELETE guard) are applied
+the next time discount-service starts against it; schema `refresh` V7 (cost models 1-2; model 3 from the sweep's
+calibrate was deleted), cycles 1-98 all DONE, entitlements equal the history except the 50,999 rows newer than it; event
+versions up to 93,017,004 (later events use `max(version) + 1`); snapshot 1 recorded by drill 5, kept until
+2027-01-02, backs no deletion. ScyllaDB (CQL V3) far behind PostgreSQL in `updated_at` (OLD_ONLY refresh runs): run a
+backfill or reconcile before any I2 drill or parity scan. redis, dragonfly, kafka, prometheus (refresh jobs and rules
+loaded), grafana, pushgateway running; app and toxiproxy stopped. Baseline switches: OLD_ONLY, new-store-reads 0%
+shadow off, cache-writes REDIS_ONLY. Tombstones exist for stray IDs `drill-*`, `drill8-*-stray-*` (never reuse). Never
+`down -v`. Do not commit the user's `.vscode/settings.json`.
 
 **Rebuilding a book:** `build.sh` re-stamps the PDF, so its bytes change on every run; if nothing else changed,
 restore it with `git checkout -- <pdf>`. Never `pgrep -f` for a drill from a loop whose own command line contains the
@@ -106,8 +107,8 @@ same text (it matches itself and never ends).
 drills and final verification in a git worktree. A partial build needs `-Djacoco.skip=true`. Do not run Testcontainers
 while a drill runs (8 GB Docker VM).
 
-**Next action:** none until the user answers. Initiative 3a closed at 5fb0286 (+ this handoff); the user was asked
-whether to build the stretch modules 3b and 3c or go to Initiative 4. For 3b/3c, read their sections in `docs/PLAN.md`
+**Next action:** none until the user answers. Initiative 3a closed at 5fb0286; the sweep after it ended with this
+handoff. The user was asked whether to build the stretch modules 3b and 3c or go to Initiative 4. For 3b/3c, read their sections in `docs/PLAN.md`
 (Initiative 3) and follow CLAUDE.md's loop with a new HANDBOOK section per phase. For Initiative 4, read its section
 (scenarios a-g) the same way.
 Experiment practice that worked in 3a: jars built in a clean git worktree; scripts run from a scratchpad copy (never
