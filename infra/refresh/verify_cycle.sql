@@ -12,7 +12,8 @@
 -- No duplicates: the cycle stamped exactly `expected` rows and exactly `expected` row writes committed: a row written
 --                twice would make `written` larger.
 -- Events kept:   the rows newer than the history are still newer, and the cycle stamped none of them.
--- Counted:       the shards' changed_rows (added in each committed batch) equal `expected`.
+-- Counted:       the shards' changed_rows (added in each committed batch) equal `expected` ('n/a' for a cycle run
+--                before refresh V6, which kept no count).
 -- DRY_RUN:       nothing written (0 stamped, 0 committed writes) and the `expected` rows still differ: the dry run
 --                counted exactly the rows a real cycle would change.
 \set ON_ERROR_STOP on
@@ -31,7 +32,7 @@ tiling AS (
                                OR (i > 1 AND start_key IS DISTINCT FROM prev_end)
                                OR (i = n AND end_key IS DISTINCT FROM (SELECT to_key FROM cycle))
                                OR (i < n AND end_key IS NULL)) AS seams_wrong,
-           (SELECT coalesce(sum(changed_rows), 0) FROM refresh.shards WHERE cycle_id = :cycle) AS counted
+           (SELECT sum(changed_rows) FROM refresh.shards WHERE cycle_id = :cycle) AS counted
     FROM s),
 implied AS (
     SELECT o.user_id,
@@ -62,7 +63,9 @@ checks(no, name, actual, wanted) AS (
                      CASE WHEN (SELECT dry FROM cycle) THEN '0' ELSE :'expected' END
     UNION ALL SELECT 7, 'events: rows newer than history', (SELECT newer FROM outcome)::text, :'newer'
     UNION ALL SELECT 8, 'events: newer rows stamped', (SELECT newer_stamped FROM outcome)::text, '0'
-    UNION ALL SELECT 9, 'count: shards'' changed_rows', (SELECT counted FROM tiling)::text, :'expected'),
+    -- NULL for every shard = a cycle run before refresh V6 (no count kept): reported, not judged.
+    UNION ALL SELECT 9, 'count: shards'' changed_rows', coalesce((SELECT counted FROM tiling)::text, 'n/a'),
+                     CASE WHEN (SELECT counted FROM tiling) IS NULL THEN 'n/a' ELSE :'expected' END),
 r AS (SELECT no, name, actual, wanted, actual IS NOT DISTINCT FROM wanted AS ok FROM checks)
 SELECT line FROM (
     SELECT no, 'CHECK ' || rpad(name, 36) || ' ' || rpad(coalesce(actual, 'NULL'), 10) || ' wanted ' || rpad(wanted, 10)
