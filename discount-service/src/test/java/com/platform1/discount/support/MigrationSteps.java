@@ -43,10 +43,13 @@ public final class MigrationSteps {
                 .param("p", pct).param("s", shadow).update();
     }
 
+    /** A scan of the keyspace the gate is for (V17 refuses a PASS of any other). */
+    static final String GATE_KEYSPACE = "(SELECT setting_value FROM migration_settings WHERE setting_key = 'parity-gate-keyspace')";
+
     public void recordScan(String verdict, Instant finishedAt) {
         long mismatches = verdict.equals("PASS") ? 0 : 1;
         jdbc.sql("INSERT INTO parity_scan_runs (started_at, finished_at, verdict, keys_old, keys_new, mismatches, unchecked, "
-                        + "keyspace, report) VALUES (:s, :f, :v, 0, 0, :m, 0, 'test', 'test')")
+                        + "keyspace, report) VALUES (:s, :f, :v, 0, 0, :m, 0, " + GATE_KEYSPACE + ", 'test')")
                 .param("s", OffsetDateTime.ofInstant(finishedAt.minusSeconds(1), ZoneOffset.UTC))
                 .param("f", OffsetDateTime.ofInstant(finishedAt, ZoneOffset.UTC))
                 .param("v", verdict).param("m", mismatches).update();
@@ -59,7 +62,8 @@ public final class MigrationSteps {
      */
     public void recordScanAtDatabaseTime(String verdict, Duration startedAgo) {
         jdbc.sql("INSERT INTO parity_scan_runs (started_at, finished_at, verdict, keys_old, keys_new, mismatches, unchecked, "
-                        + "keyspace, report) VALUES (now() - make_interval(secs => :ago), now(), :v, 0, 0, :m, 0, 'test', 'test')")
+                        + "keyspace, report) VALUES (now() - make_interval(secs => :ago), now(), :v, 0, 0, :m, 0, " + GATE_KEYSPACE
+                        + ", 'test')")
                 .param("ago", startedAgo.toNanos() / 1e9).param("v", verdict).param("m", verdict.equals("PASS") ? 0 : 1).update();
     }
 

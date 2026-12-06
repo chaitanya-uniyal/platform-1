@@ -229,7 +229,8 @@ class DecommissionIT {
 
     void scan(String verdict) {
         sql("INSERT INTO parity_scan_runs (started_at, finished_at, verdict, keys_old, keys_new, mismatches, unchecked, keyspace, report) "
-                + "VALUES (now(), now(), '" + verdict + "', 0, 0, " + (verdict.equals("PASS") ? 0 : 1) + ", 0, 'test', 'test')");
+                + "VALUES (now(), now(), '" + verdict + "', 0, 0, " + (verdict.equals("PASS") ? 0 : 1) + ", 0, "
+                + "(SELECT setting_value FROM migration_settings WHERE setting_key = 'parity-gate-keyspace'), 'test')");   // the gate's keyspace (V17)
     }
 
     void propagation(String interval) {

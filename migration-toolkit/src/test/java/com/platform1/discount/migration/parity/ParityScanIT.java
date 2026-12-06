@@ -59,6 +59,8 @@ class ParityScanIT {
 
     @BeforeEach
     void freshStores() throws Exception {
+        // V17: the gate accepts a PASS only for its keyspace; this test's scans compare KS.
+        execute("UPDATE migration_settings SET setting_value = '" + KS + "' WHERE setting_key = 'parity-gate-keyspace'");
         execute("TRUNCATE entitlements, known_users");
         new EntitlementSeeder(source).seed(POP, false);
         new CqlMigrator(cql, KS, 1, TestScylla.DATACENTER).migrate(CqlMigrator.load(CqlMigrator.DEFAULT_LOCATION, KS));
