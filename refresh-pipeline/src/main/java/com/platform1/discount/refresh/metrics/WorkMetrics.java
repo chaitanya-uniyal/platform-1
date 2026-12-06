@@ -120,6 +120,11 @@ public final class WorkMetrics implements WorkerEvents {
     }
 
     @Override
+    public void storeOutage() {
+        registry.counter("refresh.store.outages").increment();
+    }
+
+    @Override
     public void shardFailed(String newState) {
         registry.counter("refresh.shard.failures", "state", newState).increment();
     }

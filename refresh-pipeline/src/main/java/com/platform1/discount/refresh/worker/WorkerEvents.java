@@ -19,4 +19,8 @@ public interface WorkerEvents {
     /** A failed attempt recorded against a shard; {@code newState} is PENDING (retried) or FAILED. */
     default void shardFailed(String newState) {
     }
+
+    /** The store became unavailable (a restart, a failover); the worker waits it out, recording nothing. */
+    default void storeOutage() {
+    }
 }

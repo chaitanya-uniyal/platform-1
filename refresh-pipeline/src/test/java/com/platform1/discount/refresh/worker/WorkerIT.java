@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
 
 class WorkerIT {
 
@@ -198,11 +199,91 @@ class WorkerIT {
         assertThat(leases.progress(cycle)).isEqualTo(new LeaseStore.Progress(2, 0, 0, 0, 2));   // one failure: PENDING
     }
 
+    /**
+     * Sweep after I3a (row 52): an unavailable store (here a connection error, SQLSTATE 08003, as after a PostgreSQL
+     * restart) is waited out: no failure is recorded against the shard, and the worker completes it.
+     */
+    @Test
+    void aStoreOutageIsWaitedOutAndRecordsNoFailure() throws Exception {
+        long cycle = plan(2);
+        LeaseStore leases = new LeaseStore(dataSource, Duration.ofMillis(300));
+        assertThat(leases.start(cycle)).isTrue();
+        RangeWork processor = new RangeProcessor(dataSource, BATCHES_OF_100, Clock.fixed(B_TIME, ZoneOffset.UTC), cycle);
+        AtomicInteger calls = new AtomicInteger();
+        RangeWork flaky = (start, resume, end, guard) -> {
+            if (calls.incrementAndGet() == 1) {
+                throw new IllegalStateException("range failed", new SQLException("Connection is closed", "08003"));
+            }
+            return processor.process(start, resume, end, guard);
+        };
+        RecordedEvents events = new RecordedEvents();
+        Worker.Report r = new Worker("w", cycle, leases, flaky, Duration.ofMillis(50), 3, events, Duration.ofSeconds(30))
+                .call();
+
+        assertThat(r.stoppedBy()).isEqualTo("all shards completed");
+        assertThat(r.completed()).isEqualTo(2);
+        assertThat(events.outages).hasValue(1);
+        assertThat(events.failures).isEmpty();
+        assertThat(TestPopulation.count(dataSource, "SELECT sum(failures) FROM refresh.shards WHERE cycle_id = " + cycle))
+                .isZero();
+        assertThat(writtenAt(B_TIME)).isEqualTo(2_000);
+    }
+
+    /** A store that stays unreachable (claims fail too) ends the worker after work.store-outage-wait. */
+    @Test
+    void aStoreThatStaysDownEndsTheWorkerAfterTheWait() throws Exception {
+        long cycle = plan(1);
+        PGSimpleDataSource unreachable = new PGSimpleDataSource();
+        unreachable.setUrl("jdbc:postgresql://127.0.0.1:1/none?connectTimeout=1");
+        LeaseStore down = new LeaseStore(unreachable, Duration.ofSeconds(30));
+        RecordedEvents events = new RecordedEvents();
+        RangeWork never = (start, resume, end, guard) -> {
+            throw new AssertionError("nothing can be claimed");
+        };
+        long t0 = System.nanoTime();
+        Worker.Report r = new Worker("w", cycle, down, never, Duration.ofMillis(50), 3, events, Duration.ofMillis(500))
+                .call();
+        assertThat(r.stoppedBy()).startsWith("failed: the store was unavailable for longer than");
+        assertThat(events.outages).hasValue(1);
+        assertThat((System.nanoTime() - t0) / 1_000_000).isBetween(500L, 10_000L);
+    }
+
+    /**
+     * A shard that keeps breaking its connection while claims work is the shard's fault: after OUTAGE_STRIKES in a row
+     * it is recorded as failures like any other error, and ends FAILED (no endless retry).
+     */
+    @Test
+    void aShardThatKeepsBreakingItsConnectionIsRecordedAsFailing() throws Exception {
+        long cycle = plan(1);
+        LeaseStore leases = new LeaseStore(dataSource, Duration.ofMillis(200));
+        assertThat(leases.start(cycle)).isTrue();
+        RangeWork breaks = (start, resume, end, guard) -> {
+            throw new IllegalStateException("range failed", new SQLException("the database system is shutting down",
+                    "57P03"));
+        };
+        RecordedEvents events = new RecordedEvents();
+        Worker.Report r = new Worker("w", cycle, leases, breaks, Duration.ofMillis(50), 1, events, Duration.ofSeconds(30))
+                .call();
+        assertThat(r.stoppedBy()).startsWith("failed:");
+        assertThat(events.failures).containsExactly("FAILED");
+        assertThat(TestPopulation.count(dataSource, "SELECT failures FROM refresh.shards WHERE cycle_id = " + cycle))
+                .isEqualTo(1);
+        assertThat(Worker.storeUnavailable(new IllegalStateException(new SQLException("x", "57P01")))).isTrue();
+        assertThat(Worker.storeUnavailable(new IllegalStateException(new SQLException("x", "23505")))).isFalse();
+        assertThat(Worker.storeUnavailable(new IllegalStateException(new SQLException("x")))).isFalse();
+    }
+
     /** What a worker reported, for the metrics' contract. */
     static final class RecordedEvents implements WorkerEvents {
         final List<RangeResult> completed = new CopyOnWriteArrayList<>();
         final AtomicInteger lost = new AtomicInteger();
         final List<String> failures = new CopyOnWriteArrayList<>();
+        final AtomicInteger outages = new AtomicInteger();
+
+        @Override
+        public void storeOutage() {
+            outages.incrementAndGet();
+        }
 
         @Override
         public void shardCompleted(RangeResult result) {

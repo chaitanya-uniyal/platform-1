@@ -7,6 +7,8 @@ import com.platform1.discount.refresh.process.RefreshRefusedException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadLocalRandom;
@@ -47,6 +49,14 @@ public final class Worker implements Callable<Worker.Report> {
     private final Duration pollInterval;
     private final int maxFailures;
     private final WorkerEvents events;
+    private final Duration storeOutageWait;
+    private long outageStart = -1;   // System.nanoTime() of the first failed store call in a row; -1 = none
+    /** Store-unavailable errors per shard, in a row: a shard that keeps breaking its connection is the shard's fault. */
+    private final Map<Integer, Integer> outageStrikes = new HashMap<>();
+    static final int OUTAGE_STRIKES = 3;
+
+    /** The default {@code work.store-outage-wait}. */
+    public static final Duration DEFAULT_STORE_OUTAGE_WAIT = Duration.ofMinutes(2);
 
     public Worker(String owner, long cycleId, LeaseStore leases, RangeWork work, Duration pollInterval, int maxFailures) {
         this(owner, cycleId, leases, work, pollInterval, maxFailures, WorkerEvents.NONE);
@@ -55,6 +65,15 @@ public final class Worker implements Callable<Worker.Report> {
     /** @param events told about every completed shard, lost lease and failure (the work command's metrics) */
     public Worker(String owner, long cycleId, LeaseStore leases, RangeWork work, Duration pollInterval, int maxFailures,
                   WorkerEvents events) {
+        this(owner, cycleId, leases, work, pollInterval, maxFailures, events, DEFAULT_STORE_OUTAGE_WAIT);
+    }
+
+    /**
+     * @param storeOutageWait how long the worker waits out an unavailable store (a restart, a failover) before it
+     *                        gives up; meanwhile it records nothing against any shard
+     */
+    public Worker(String owner, long cycleId, LeaseStore leases, RangeWork work, Duration pollInterval, int maxFailures,
+                  WorkerEvents events, Duration storeOutageWait) {
         this.owner = owner;
         this.cycleId = cycleId;
         this.leases = leases;
@@ -62,6 +81,47 @@ public final class Worker implements Callable<Worker.Report> {
         this.pollInterval = pollInterval;
         this.maxFailures = maxFailures;
         this.events = events;
+        this.storeOutageWait = storeOutageWait;
+    }
+
+    /**
+     * The store, not the shard, is the problem (sweep after I3a, row 52: a PostgreSQL restart mid-cycle made every
+     * worker record a failure against its innocent shard and stop): a connection error (SQLSTATE class 08) or the
+     * server shutting down or not yet accepting connections (57P01-57P03), anywhere in the cause chain.
+     */
+    static boolean storeUnavailable(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof SQLException s && s.getSQLState() != null
+                    && (s.getSQLState().startsWith("08") || s.getSQLState().matches("57P0[123]"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Waits out an unavailable store: nothing is recorded (a lease it held simply expires, and a checkpoint is never
+     * ahead of the committed work), then the loop asks again.
+     *
+     * @return false once the store has been unavailable for longer than {@code storeOutageWait}
+     * @throws RuntimeException {@code e} itself when it is not a store outage
+     */
+    private boolean waitOutStore(RuntimeException e) throws InterruptedException {
+        if (!storeUnavailable(e)) {
+            throw e;
+        }
+        long now = System.nanoTime();
+        if (outageStart < 0) {
+            outageStart = now;
+            events.storeOutage();
+            log.warn("the store is unavailable ({}); waiting up to {} for it, recording nothing", e.getMessage(),
+                    storeOutageWait);
+        }
+        if (now - outageStart > storeOutageWait.toNanos()) {
+            return false;
+        }
+        Thread.sleep(Math.max(200, jittered(pollInterval)));
+        return true;
     }
 
     /**
@@ -71,6 +131,11 @@ public final class Worker implements Callable<Worker.Report> {
     static long jittered(Duration interval) {
         long ms = interval.toMillis();
         return ms <= 1 ? ms : ms / 2 + ThreadLocalRandom.current().nextLong(ms);
+    }
+
+    private Report outageReport(int completed, int lost, long users, long orders) {
+        return new Report(owner, completed, lost, users, orders,
+                "failed: the store was unavailable for longer than " + storeOutageWait);
     }
 
     /** Every batch renews the lease, moves the checkpoint and adds its changed rows, in the batch's transaction. */
@@ -97,9 +162,24 @@ public final class Worker implements Callable<Worker.Report> {
         long orders = 0;
         try {
             while (true) {
-                Optional<ShardLease> claimed = leases.claim(cycleId, owner);
+                Optional<ShardLease> claimed;
+                LeaseStore.Progress p = null;
+                try {
+                    claimed = leases.claim(cycleId, owner);
+                    if (claimed.isEmpty()) {
+                        p = leases.progress(cycleId);
+                    }
+                } catch (RuntimeException e) {
+                    if (!waitOutStore(e)) {
+                        return outageReport(completed, lost, users, orders);
+                    }
+                    continue;
+                }
+                if (outageStart >= 0) {
+                    log.info("the store is back after {} ms", (System.nanoTime() - outageStart) / 1_000_000);
+                    outageStart = -1;
+                }
                 if (claimed.isEmpty()) {
-                    LeaseStore.Progress p = leases.progress(cycleId);
                     if (p.claimable() == 0 && p.leased() == 0) {   // nothing left that anyone could take
                         return new Report(owner, completed, lost, users, orders,
                                 p.done() ? "all shards completed" : "only FAILED shards left");
@@ -118,6 +198,7 @@ public final class Worker implements Callable<Worker.Report> {
                     RangeResult r = work.process(lease.startKey(), lease.lastKey(), lease.endKey(), guard(lease));
                     if (leases.complete(lease, r.totalNanos() / 1_000_000, r.users(), r.orders())) {
                         completed++;
+                        outageStrikes.remove(lease.shardNo());
                         events.shardCompleted(r);
                         users += r.users();
                         orders += r.orders();
@@ -137,7 +218,23 @@ public final class Worker implements Callable<Worker.Report> {
                     log.error("stopping: {}", e.getMessage());
                     return new Report(owner, completed, lost, users, orders, "refused: " + e.getMessage());
                 } catch (RuntimeException e) {
-                    Optional<String> state = leases.fail(lease, String.valueOf(e.getMessage()), maxFailures);
+                    // A restart breaks the connections of every shard in flight once; a shard that breaks its
+                    // connection OUTAGE_STRIKES times in a row while claims keep working is failing on its own.
+                    if (storeUnavailable(e) && outageStrikes.merge(lease.shardNo(), 1, Integer::sum) < OUTAGE_STRIKES) {
+                        if (!waitOutStore(e)) {
+                            return outageReport(completed, lost, users, orders);
+                        }
+                        continue;
+                    }
+                    Optional<String> state;
+                    try {
+                        state = leases.fail(lease, String.valueOf(e.getMessage()), maxFailures);
+                    } catch (RuntimeException failing) {
+                        if (!waitOutStore(failing)) {
+                            return outageReport(completed, lost, users, orders);
+                        }
+                        continue;
+                    }
                     if (state.isEmpty()) {
                         lost++;
                         events.leaseLost();

@@ -67,8 +67,10 @@ public class WorkCommand implements PipelineCommand {
     @Override
     public int run() {
         if (work.workers() < 1 || work.leaseTtl() == null || work.leaseTtl().isZero() || work.leaseTtl().isNegative()
-                || work.pollInterval() == null || work.pollInterval().isNegative() || work.maxFailures() < 1) {
-            log.error("work.workers and work.max-failures must be >= 1, work.lease-ttl > 0 and work.poll-interval >= 0;"
+                || work.pollInterval() == null || work.pollInterval().isNegative() || work.maxFailures() < 1
+                || work.storeOutageWait().isNegative()) {
+            log.error("work.workers and work.max-failures must be >= 1, work.lease-ttl > 0, work.poll-interval >= 0 and "
+                    + "work.store-outage-wait >= 0;"
                     + " got {}", work);
             return USAGE;
         }
@@ -140,7 +142,7 @@ public class WorkCommand implements PipelineCommand {
         List<Future<Worker.Report>> futures = new ArrayList<>();
         for (int i = 1; i <= work.workers(); i++) {
             futures.add(pool.submit(new Worker(processName + ":w" + i, work.cycleId(), leases, processor, work.pollInterval(),
-                    work.maxFailures(), report.metrics())));
+                    work.maxFailures(), report.metrics(), work.storeOutageWait())));
         }
         List<Worker.Report> reports = new ArrayList<>();
         try {

@@ -101,6 +101,9 @@ work:
   poll-interval: 500ms          # an idle worker asks again while others hold the remaining shards
   max-failures: 3               # a shard that failed this many times is FAILED (out of the cycle until retry-failed)
   retry-failed: false           # true: FAILED shards of the cycle back to PENDING before starting
+  # A store restart or failover (SQLSTATE 08xxx, 57P01-57P03) is waited out, recording nothing against any shard; the
+  # worker gives up after this long (sweep after I3a: a PostgreSQL restart had made every worker fail its shard and stop)
+  store-outage-wait: 2m
 
 # Write throttle (Initiative 3a, Phase 6): `work`. PER PROCESS (its workers share one token bucket). A worker waits for
 # its batch's rows holding no transaction. work refuses a setting in which workers x process.batch-size rows at the

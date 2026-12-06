@@ -12,8 +12,13 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param pollInterval how often an idle worker asks again while other workers still hold the remaining shards
  * @param maxFailures  a shard that failed this many times is FAILED and taken out of the cycle
  * @param retryFailed  before starting, put the cycle's FAILED shards back to PENDING (after fixing the cause)
+ * @param storeOutageWait how long a worker waits out an unavailable store before it gives up (sweep after I3a)
  */
 @ConfigurationProperties("work")
 public record WorkProperties(long cycleId, int workers, Duration leaseTtl, Duration pollInterval, int maxFailures,
-                             boolean retryFailed) {
+                             boolean retryFailed, Duration storeOutageWait) {
+
+    public WorkProperties {
+        storeOutageWait = storeOutageWait == null ? Worker.DEFAULT_STORE_OUTAGE_WAIT : storeOutageWait;
+    }
 }
