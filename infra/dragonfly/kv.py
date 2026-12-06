@@ -5,9 +5,12 @@
                                                        the key and value shape the service caches (SYNTHETIC values)
   kv.py mem <host:port>                                one line: keys, used_memory, used_memory_rss (bytes)
   kv.py wait-sync <host:port> [timeout_s=300]          until the replica's link is up and no sync is in progress
-  kv.py compare <master host:port> <replica host:port> [match=*]
+  kv.py compare <master host:port> <replica host:port> [match=*] [--no-ttl]
                                                        every key on the master, read from both: type, value, TTL
-                                                       (within 2 s), then keys only on the replica; one RESULT line
+                                                       (within 2 s), then keys only on the replica; one RESULT line.
+                                                       --no-ttl: values and key sets only, for copies made by dual
+                                                       writes (cache-writes BOTH), where each tier's fill draws its
+                                                       own TTL jitter by design (ttl_diff=skipped)
 
 The comparison reads both servers while they may still change: run it on a quiet master, or treat a difference as
 a suspect and compare again.
@@ -151,7 +154,7 @@ def snapshot(r, keys):
     return out
 
 
-def compare(master, replica, match='*'):
+def compare(master, replica, match='*', check_ttl=True):
     m, s = Resp(master), Resp(replica)
     started, cursor = time.time(), b'0'
     keys = equal = missing = value_diff = type_diff = ttl_diff = 0
@@ -172,7 +175,7 @@ def compare(master, replica, match='*'):
                 elif va != vb:
                     value_diff += 1
                     kind = 'value'
-                elif (pa < 0) != (pb < 0) or abs(pa - pb) > 2000:
+                elif check_ttl and ((pa < 0) != (pb < 0) or abs(pa - pb) > 2000):
                     ttl_diff += 1
                     kind = 'ttl'
                 else:
@@ -184,7 +187,8 @@ def compare(master, replica, match='*'):
             break
     db_m, db_s = m.call('DBSIZE'), s.call('DBSIZE')
     print(f'RESULT compare master={master} replica={replica} match={match} keys={keys} equal={equal} missing={missing}'
-          f' value_diff={value_diff} type_diff={type_diff} ttl_diff={ttl_diff} dbsize_master={db_m} dbsize_replica={db_s}'
+          f' value_diff={value_diff} type_diff={type_diff} ttl_diff={ttl_diff if check_ttl else "skipped"}'
+          f' dbsize_master={db_m} dbsize_replica={db_s}'
           f' seconds={time.time() - started:.1f} examples={examples}')
 
 
@@ -197,7 +201,7 @@ def main(argv):
     elif cmd == 'wait-sync':
         wait_sync(args[0], *(int(a) for a in args[1:]))
     elif cmd == 'compare':
-        compare(*args)
+        compare(*[a for a in args if a != '--no-ttl'], check_ttl='--no-ttl' not in args)
     else:
         raise SystemExit(__doc__)
 
