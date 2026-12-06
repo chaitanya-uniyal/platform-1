@@ -7,6 +7,8 @@
 #                    <seconds> (a worker slow but not dead: a GC pause, a hung host), then let it go on (SIGCONT)
 #   expire <rounds>  every 2 s, expire every live lease of the cycle while its owner keeps working (a lease expiring
 #                    on purpose): the next claimer takes the shard, two workers on one shard, the old one must be fenced
+#   restart          restart the PostgreSQL container at 40% of the shards DONE (sweep after I3a): what the running
+#                    processes do, then process C finishes the cycle
 # AUDIT=1: a temporary trigger (schema lab_audit, dropped on exit) records every COMMITTED row write of entitlements,
 # so "no row written twice" is counted exactly; pg_stat_user_tables' counters also count writes that rolled back.
 # Output: infra/refresh/results/ (git-ignored).
@@ -23,7 +25,10 @@ elapsed() { echo $(( $(date +%s) - t0 )); }
 
 # 1. A SYNTHETIC rule change: rows the cycle must rewrite, and the expectation for the verifier.
 docker exec -i $C psql -U discount -d discount -At -q -v action=change -v percent=25 -f - < "$here/rule_change.sql" > "$base.change" 2>&1
-docker exec -i $C psql -U discount -d discount -q -c "SET max_parallel_maintenance_workers = 0" -c "VACUUM (ANALYZE) entitlements"
+# Since the sweep after I3a the container has a 256 MB /dev/shm: a parallel VACUUM works (VERBOSE shows its workers).
+docker exec -i $C psql -U discount -d discount -q -c "VACUUM (ANALYZE, VERBOSE) entitlements" > "$base.vacuum" 2>&1 \
+  || { echo "VACUUM failed:"; tail -3 "$base.vacuum"; exit 1; }
+echo "VACUUM: $(grep -o 'launched [0-9]* parallel vacuum workers[^(]*' "$base.vacuum" | head -1)"
 IFS='|' read -r _ expected newer < <(grep -E '^[0-9]+\|[0-9]+\|[0-9]+$' "$base.change")
 "$JAVA_HOME/bin/java" -jar "$JAR" plan --plan.shards=1000 --spring.profiles.active=local > "$base.plan" 2>&1 || { echo "plan failed"; exit 1; }
 cycle=$(grep -o 'RESULT plan cycle_id=[0-9]*' "$base.plan" | grep -o '[0-9]*$')
@@ -104,7 +109,18 @@ case $mode in
       sleep 2
     done
     ;;
-  *) echo "mode must be kill, pause or expire"; exit 2 ;;
+  restart)
+    start A; start B
+    wait_done 400
+    echo "  $(elapsed) s: docker restart $C at $(done_) shards DONE"
+    docker restart $C >/dev/null
+    until docker exec $C pg_isready -U discount -d discount -q 2>/dev/null; do sleep 0.5; done
+    echo "  $(elapsed) s: PostgreSQL accepting connections again; $(done_) shards DONE; A alive: $(kill -0 "$pid_A" 2>/dev/null && echo yes || echo no), B alive: $(kill -0 "$pid_B" 2>/dev/null && echo yes || echo no)"
+    sleep 15
+    echo "  $(elapsed) s: 15 s later: $(done_) shards DONE; A alive: $(kill -0 "$pid_A" 2>/dev/null && echo yes || echo no), B alive: $(kill -0 "$pid_B" 2>/dev/null && echo yes || echo no)"
+    start C
+    ;;
+  *) echo "mode must be kill, pause, expire or restart"; exit 2 ;;
 esac
 for t in $tags; do
   p=$(pidof_ "$t")

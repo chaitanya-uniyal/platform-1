@@ -22,6 +22,9 @@ services:
   postgres:
     image: postgres:16-alpine
     cpuset: "1-2"
+    # Docker's default /dev/shm is 64 MB: a parallel VACUUM of entitlements failed with "could not resize shared memory
+    # segment ... No space left on device" (I3a Phase 6). 256 MB covers its dynamic shared memory (sweep after I3a).
+    shm_size: 256mb
     environment:
       POSTGRES_DB: discount
       POSTGRES_USER: discount
