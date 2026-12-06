@@ -7,6 +7,7 @@
 #                    <seconds> (a worker slow but not dead: a GC pause, a hung host), then let it go on (SIGCONT)
 #   expire <rounds>  every 2 s, expire every live lease of the cycle while its owner keeps working (a lease expiring
 #                    on purpose): the next claimer takes the shard, two workers on one shard, the old one must be fenced
+#   none             no fault: the same two processes run the cycle undisturbed (the drills' baseline time)
 #   restart          restart the PostgreSQL container at 40% of the shards DONE (sweep after I3a): what the running
 #                    processes do, then process C finishes the cycle
 # AUDIT=1: a temporary trigger (schema lab_audit, dropped on exit) records every COMMITTED row write of entitlements,
@@ -109,6 +110,9 @@ case $mode in
       sleep 2
     done
     ;;
+  none)
+    start A; start B
+    ;;
   restart)
     start A; start B
     wait_done 400
@@ -120,7 +124,7 @@ case $mode in
     echo "  $(elapsed) s: 15 s later: $(done_) shards DONE; A alive: $(kill -0 "$pid_A" 2>/dev/null && echo yes || echo no), B alive: $(kill -0 "$pid_B" 2>/dev/null && echo yes || echo no)"
     start C
     ;;
-  *) echo "mode must be kill, pause, expire or restart"; exit 2 ;;
+  *) echo "mode must be kill, pause, expire, restart or none"; exit 2 ;;
 esac
 for t in $tags; do
   p=$(pidof_ "$t")
