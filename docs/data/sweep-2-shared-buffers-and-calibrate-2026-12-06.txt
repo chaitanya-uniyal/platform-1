@@ -1,0 +1,38 @@
+Open-issue sweep after Initiative 3a: readers' harm vs shared_buffers (row 47) and whether calibrate writes rows (row 45).
+SYNTHETIC data, Apple M4, Docker Desktop VM (10 CPUs, 8 GB), postgres:16-alpine cpuset 1-2, /dev/shm 256 MB, on AC,
+2026-12-06 11:50-12:05 IST, jar da8f51e (clean worktree).
+
+== Readers' p99 during an unchanged cycle (8 workers, JVM on the host), shared_buffers 128 MB vs 1 GB
+Script: ALTER SYSTEM SET shared_buffers (or RESET), docker restart, warm both tables with count(*), then
+infra/refresh/throttle_run.sh 8 <name> 70 (read probe: pgbench inside the container, 4 clients, 1,000 point reads/s);
+order 128 MB, 1 GB, 128 MB, 1 GB; reset to 128 MB at the end.
+== sb128-a: shared_buffers 128MB
+cycle DONE in 19.4 s
+PROBE sb128-a before   reads= 19371 p50_ms=0.493 p99_ms=2.062 p999_ms=6.834 max_ms=19.872
+PROBE sb128-a during   reads= 21727 p50_ms=0.735 p99_ms=32.100 p999_ms=128.128 max_ms=146.377
+PROBE sb128-a after    reads= 28693 p50_ms=0.473 p99_ms=2.177 p999_ms=6.866 max_ms=15.511
+== sb1g-a: shared_buffers 1GB
+cycle DONE in 18.6 s
+PROBE sb1g-a before   reads= 19716 p50_ms=0.477 p99_ms=2.099 p999_ms=10.456 max_ms=26.296
+PROBE sb1g-a during   reads= 19944 p50_ms=0.959 p99_ms=24.280 p999_ms=81.771 max_ms=95.492
+PROBE sb1g-a after    reads= 30330 p50_ms=0.462 p99_ms=2.564 p999_ms=50.607 max_ms=72.363
+== sb128-b: shared_buffers 128MB
+cycle DONE in 15.9 s
+PROBE sb128-b before   reads= 19733 p50_ms=0.484 p99_ms=1.996 p999_ms=6.566 max_ms=15.660
+PROBE sb128-b during   reads= 16881 p50_ms=0.767 p99_ms=13.170 p999_ms=54.605 max_ms=67.886
+PROBE sb128-b after    reads= 32946 p50_ms=0.457 p99_ms=1.921 p999_ms=13.722 max_ms=41.273
+== sb1g-b: shared_buffers 1GB
+cycle DONE in 16.6 s
+PROBE sb1g-b before   reads= 19491 p50_ms=0.478 p99_ms=2.069 p999_ms=6.359 max_ms=22.335
+PROBE sb1g-b during   reads= 18990 p50_ms=0.772 p99_ms=12.437 p999_ms=32.349 max_ms=54.864
+PROBE sb1g-b after    reads= 31828 p50_ms=0.458 p99_ms=2.218 p999_ms=9.727 max_ms=35.756
+reset: shared_buffers 128MB
+Reading: during the cycle p99 was 32.1 / 13.2 ms at 128 MB and 24.3 / 12.4 ms at 1 GB; the two runs at one setting differ
+more than the settings do. A larger buffer pool does not remove the harm; its cause stays [UNVERIFIED].
+
+== calibrate (row 45), 12:10 IST
+Command: java -jar refresh-pipeline.jar calibrate --spring.profiles.active=local (entitlements already equal the history)
+entitlement row writes during calibrate (pg_stat_user_tables n_tup_ins + n_tup_upd): 0; WAL 58 kB; exit 0
+RESULT calibrate model_id=3 per_range_us=9493.1 per_user_us=3.272 per_order_us=0.4171 r2=0.9297 samples=51
+cost models: 1 (2026-12-05) 26.26 us/user, 0.316 us/order; 2 (2026-12-05) 26.98 / 0.388; 3 (this run) 3.27 / 0.417.
+Model 3 (no cycle used it) was deleted afterwards, so later plans keep model 2, which every Phase 2-8 measurement used.
